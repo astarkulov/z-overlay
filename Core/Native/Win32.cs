@@ -1,5 +1,7 @@
 using System;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
+using System.Text;
 
 namespace ApexHUD.Core.Native;
 
@@ -27,6 +29,9 @@ internal static class Win32
 
     public const uint SYNCHRONIZE = 0x00100000;
     public const uint WAIT_OBJECT_0 = 0x00000000;
+
+    private const uint GW_HWNDNEXT = 2;
+    private const int DWMWA_EXTENDED_FRAME_BOUNDS = 9;
 
     [DllImport("user32.dll", SetLastError = true)]
     public static extern int GetWindowLong(IntPtr hWnd, int nIndex);
@@ -57,6 +62,18 @@ internal static class Win32
         public int Y;
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    public struct RECT
+    {
+        public int Left;
+        public int Top;
+        public int Right;
+        public int Bottom;
+
+        public int Width => Right - Left;
+        public int Height => Bottom - Top;
+    }
+
     [DllImport("user32.dll")]
     public static extern bool GetCursorPos(out POINT lpPoint);
 
@@ -69,44 +86,228 @@ internal static class Win32
     [DllImport("user32.dll")]
     public static extern bool IsIconic(IntPtr hWnd);
 
-    private static IntPtr _cachedFgHwnd;
-    private static bool _cachedIsIRacing;
-    private static bool _cachedIsSelf;
+    [DllImport("user32.dll")]
+    public static extern bool IsWindow(IntPtr hWnd);
 
-    public static (bool IsIRacing, bool IsSelf) GetForegroundAppState()
+    [DllImport("user32.dll")]
+    public static extern bool IsWindowVisible(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
+
+    [DllImport("user32.dll")]
+    public static extern IntPtr GetWindow(IntPtr hWnd, uint uCmd);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern int GetClassName(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);
+
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmGetWindowAttribute(IntPtr hwnd, int dwAttribute, out RECT pvAttribute, int cbAttribute);
+
+    private static IntPtr _cachedFgHwnd;
+    private static bool _cachedFgIsIRacing;
+    private static bool _cachedFgIsSelf;
+    private static bool _cachedFgIsDesktop;
+
+    private static IntPtr _cachedIRacingHwnd;
+    private static long _lastIRacingScanTick;
+
+    /// <summary>
+    /// Returns whether iRacing is currently visible and uncovered on its monitor (even if the user
+    /// clicks Discord, Chrome, or the desktop on a secondary monitor!), plus whether the foreground
+    /// window belongs to ApexHUD itself.
+    /// </summary>
+    public static (bool IsIRacingVisible, bool IsSelf) GetForegroundAppState()
     {
         IntPtr fg = GetForegroundWindow();
-        if (fg == IntPtr.Zero || IsIconic(fg))
-            return (false, false);
+        bool fgValid = fg != IntPtr.Zero && !IsIconic(fg);
 
-        if (fg == _cachedFgHwnd)
-            return (_cachedIsIRacing, _cachedIsSelf);
+        bool fgIsIRacing = false;
+        bool fgIsSelf = false;
+        bool fgIsDesktop = false;
 
-        _cachedFgHwnd = fg;
-        _cachedIsIRacing = false;
-        _cachedIsSelf = false;
-
-        GetWindowThreadProcessId(fg, out uint pid);
-        if (pid == 0) return (false, false);
-
-        if (pid == (uint)Environment.ProcessId)
+        if (fgValid)
         {
-            _cachedIsSelf = true;
-            return (false, true);
+            if (fg == _cachedFgHwnd)
+            {
+                fgIsIRacing = _cachedFgIsIRacing;
+                fgIsSelf = _cachedFgIsSelf;
+                fgIsDesktop = _cachedFgIsDesktop;
+            }
+            else
+            {
+                _cachedFgHwnd = fg;
+                _cachedFgIsIRacing = false;
+                _cachedFgIsSelf = false;
+                _cachedFgIsDesktop = false;
+
+                GetWindowThreadProcessId(fg, out uint pid);
+                if (pid == (uint)Environment.ProcessId)
+                {
+                    _cachedFgIsSelf = true;
+                }
+                else if (pid != 0)
+                {
+                    if (IsIRacingProcess(pid))
+                    {
+                        _cachedFgIsIRacing = true;
+                        _cachedIRacingHwnd = fg;
+                    }
+                    else
+                    {
+                        _cachedFgIsDesktop = IsDesktopShellWindow(fg);
+                    }
+                }
+
+                fgIsIRacing = _cachedFgIsIRacing;
+                fgIsSelf = _cachedFgIsSelf;
+                fgIsDesktop = _cachedFgIsDesktop;
+            }
         }
+
+        // Case 1: iRacing itself is the active foreground window
+        if (fgIsIRacing)
+            return (true, false);
+
+        // Case 2: Check if iRacing is still running, visible, and NOT minimized on its monitor
+        IntPtr irHwnd = ResolveIRacingWindow();
+        if (irHwnd == IntPtr.Zero || !IsWindowVisible(irHwnd) || IsIconic(irHwnd))
+            return (false, fgIsSelf);
+
+        // If nothing is foreground (or foreground window is minimized), iRacing is still visible
+        if (!fgValid)
+            return (true, fgIsSelf);
+
+        // Case 3: User clicked the Windows Desktop (Progman / WorkerW) on another monitor.
+        // Keep visible unless Win+D raised the desktop ABOVE iRacing in Z-order!
+        if (fgIsDesktop)
+        {
+            bool desktopCoversIRacing = IsWindowAbove(fg, irHwnd);
+            return (!desktopCoversIRacing, fgIsSelf);
+        }
+
+        // Case 4: User clicked another app (Discord, browser, OBS, secondary taskbar, etc.).
+        // Compare visible window rectangles: if the active window does NOT overlap iRacing's monitor/area,
+        // iRacing is completely uncovered on its monitor -> KEEP overlays visible!
+        if (TryGetVisibleRect(irHwnd, out RECT irRect) && TryGetVisibleRect(fg, out RECT fgRect))
+        {
+            // Deflate foreground rect slightly so invisible resize borders on a maximized secondary-monitor
+            // window don't bleed by a few pixels onto the iRacing monitor.
+            int padX = Math.Min(14, Math.Max(0, fgRect.Width / 4));
+            int padY = Math.Min(14, Math.Max(0, fgRect.Height / 4));
+            int fgL = fgRect.Left + padX;
+            int fgR = fgRect.Right - padX;
+            int fgT = fgRect.Top + padY;
+            int fgB = fgRect.Bottom - padY;
+
+            int overlapW = Math.Min(fgR, irRect.Right) - Math.Max(fgL, irRect.Left);
+            int overlapH = Math.Min(fgB, irRect.Bottom) - Math.Max(fgT, irRect.Top);
+
+            if (overlapW <= 0 || overlapH <= 0)
+            {
+                // Foreground window is on another monitor -> iRacing stays completely visible!
+                return (true, fgIsSelf);
+            }
+        }
+
+        // Foreground window overlaps iRacing on the same monitor (user Alt+Tabbed over iRacing)
+        return (false, fgIsSelf);
+    }
+
+    private static IntPtr ResolveIRacingWindow()
+    {
+        if (_cachedIRacingHwnd != IntPtr.Zero && IsWindow(_cachedIRacingHwnd))
+        {
+            GetWindowThreadProcessId(_cachedIRacingHwnd, out uint cachedPid);
+            if (cachedPid != 0)
+                return _cachedIRacingHwnd;
+        }
+
+        _cachedIRacingHwnd = IntPtr.Zero;
+
+        long now = Environment.TickCount64;
+        if (now - _lastIRacingScanTick < 1000)
+            return IntPtr.Zero;
+        _lastIRacingScanTick = now;
 
         try
         {
-            using var proc = System.Diagnostics.Process.GetProcessById((int)pid);
-            if (proc.ProcessName.StartsWith("iRacingSim", StringComparison.OrdinalIgnoreCase))
-                _cachedIsIRacing = true;
+            foreach (var proc in Process.GetProcesses())
+            {
+                try
+                {
+                    if (proc.ProcessName.StartsWith("iRacingSim", StringComparison.OrdinalIgnoreCase))
+                    {
+                        IntPtr mainHwnd = proc.MainWindowHandle;
+                        if (mainHwnd != IntPtr.Zero
+                            && IsWindow(mainHwnd)
+                            && IsWindowVisible(mainHwnd)
+                            && TryGetVisibleRect(mainHwnd, out RECT r)
+                            && r.Width >= 320 && r.Height >= 240)
+                        {
+                            _cachedIRacingHwnd = mainHwnd;
+                            return mainHwnd;
+                        }
+                    }
+                }
+                catch { }
+                finally
+                {
+                    proc.Dispose();
+                }
+            }
+        }
+        catch { }
+
+        return IntPtr.Zero;
+    }
+
+    private static bool IsIRacingProcess(uint pid)
+    {
+        try
+        {
+            using var proc = Process.GetProcessById((int)pid);
+            return proc.ProcessName.StartsWith("iRacingSim", StringComparison.OrdinalIgnoreCase);
         }
         catch
         {
-            // Process may have exited or denied query
+            return false;
         }
+    }
 
-        return (_cachedIsIRacing, _cachedIsSelf);
+    private static bool IsDesktopShellWindow(IntPtr hwnd)
+    {
+        var sb = new StringBuilder(64);
+        int len = GetClassName(hwnd, sb, sb.Capacity);
+        if (len <= 0) return false;
+        string cls = sb.ToString();
+        return string.Equals(cls, "Progman", StringComparison.Ordinal)
+            || string.Equals(cls, "WorkerW", StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// Returns true if <paramref name="upper"/> is above <paramref name="lower"/> in Z-order.
+    /// </summary>
+    private static bool IsWindowAbove(IntPtr upper, IntPtr lower)
+    {
+        IntPtr cur = GetWindow(upper, GW_HWNDNEXT);
+        int guard = 0;
+        while (cur != IntPtr.Zero && guard++ < 512)
+        {
+            if (cur == lower) return true;
+            cur = GetWindow(cur, GW_HWNDNEXT);
+        }
+        return false;
+    }
+
+    private static bool TryGetVisibleRect(IntPtr hwnd, out RECT rect)
+    {
+        if (DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, out rect, Marshal.SizeOf<RECT>()) == 0
+            && rect.Width > 0 && rect.Height > 0)
+        {
+            return true;
+        }
+        return GetWindowRect(hwnd, out rect) && rect.Width > 0 && rect.Height > 0;
     }
 
     [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]

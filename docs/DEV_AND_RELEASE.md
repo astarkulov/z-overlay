@@ -7,7 +7,7 @@
 ## 1. Окружение на этой машине
 
 - **Проект:** `C:\Users\Aktan\Documents\ApexHUD` (не в `C:\Program Files\Setuper`, там нет прав записи без UAC).
-- **SDK:** `.NET 6.0.428` SDK (`dotnet` в `PATH`). Node / Python / `ffmpeg` не установлены (и не нужны).
+- **SDK:** `.NET 10.0.404` LTS SDK (`dotnet` в `PATH`). Node / Python / `ffmpeg` не установлены (и не нужны).
 - **Inno Setup 6:** `C:\Users\Aktan\AppData\Local\Programs\Inno Setup 6\ISCC.exe`
 - **GitHub CLI:** `gh` (авторизован под `astarkulov`, репозиторий `astarkulov/z-overlay`, ветка `main`).
 - **Shell нюансы (Windows PowerShell 5.1):**

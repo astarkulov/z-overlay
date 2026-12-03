@@ -1,13 +1,13 @@
 # Z-Overlay (ApexHUD) — Native Telemetry Overlay for iRacing
 
-![.NET 6](https://img.shields.io/badge/.NET-6.0%20Windows-512BD4?style=flat-square)
+![.NET 10](https://img.shields.io/badge/.NET-10.0%20LTS%20Windows-512BD4?style=flat-square)
 ![Platform](https://img.shields.io/badge/Platform-Windows%20x64-0078D6?style=flat-square)
 ![Telemetry](https://img.shields.io/badge/Telemetry-60%20Hz%20Native%20IRSDK-22C55E?style=flat-square)
 ![Skins](https://img.shields.io/badge/Skins-iRacing%20Native%20%7C%20Apex%20Carbon-F2B830?style=flat-square)
-![Size](https://img.shields.io/badge/Portable%20EXE-~395%20KB-3B82F6?style=flat-square)
+![Size](https://img.shields.io/badge/Portable%20EXE-~400%20KB-3B82F6?style=flat-square)
 ![License](https://img.shields.io/badge/License-MIT-94A3B8?style=flat-square)
 
-Ультра-лёгкий, нативный и бесплатный оверлей телеметрии для **iRacing** на **C# / .NET 6 (WPF + прямое чтение Shared Memory на 60 Гц)** — без Electron, без Chromium, без подписок и без просадок FPS.
+Ультра-лёгкий, нативный и бесплатный оверлей телеметрии для **iRacing** на **C# / .NET 10 LTS (WPF + прямое чтение Shared Memory на 60 Гц)** — без Electron, без Chromium, без подписок и без просадок FPS.
 
 Поддерживает **2 темы оформления** в 1 клик: **iRacing Native** (бесшовная стилистика нового интерфейса iRacing 2026: матовый графит, золотой акцент, тонкие разделители и вертикальная классовая линия с нодами) и **Apex Carbon**.
 
@@ -83,9 +83,9 @@
 
 ## Быстрый старт
 
-1. Скачай из раздела **[Releases](https://github.com/astarkulov/z-overlay/releases/latest)** любой удобный вариант (требуется [.NET 6 Desktop Runtime](https://dotnet.microsoft.com/en-us/download/dotnet/6.0)):
-   - **`Z-Overlay-Setup-v1.1.12.exe`** — классический установщик Windows (Inno Setup: ярлык на рабочий стол, опция автозапуска с Windows, чистая деинсталляция);
-   - **`ApexHUD.exe`** — портативный однофайловый вариант (~395 КБ), работает без установки.
+1. Скачай из раздела **[Releases](https://github.com/astarkulov/z-overlay/releases/latest)** любой удобный вариант (требуется [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/en-us/download/dotnet/10.0)):
+   - **`Z-Overlay-Setup-v1.2.0.exe`** — классический установщик Windows (Inno Setup: ярлык на рабочий стол, опция автозапуска с Windows, чистая деинсталляция);
+   - **`ApexHUD.exe`** — портативный однофайловый вариант (~400 КБ), работает без установки.
 2. Запусти приложение — со старта включён **Демо-режим (60 Гц)**, чтобы сразу расставить виджеты, выбрать тему, масштаб, прозрачность и шрифты.
 3. Нажми **Закрепить для гонки (`Ctrl + Shift + L`)** — все виджеты станут click-through.
 4. Выключи **Демо-режим** в сайдбаре для перехода в **Live iRacing**.
@@ -97,7 +97,7 @@
 
 ## Сборка из исходников
 
-Требуется [.NET 6 SDK](https://dotnet.microsoft.com/en-us/download/dotnet/6.0) (Windows x64):
+Требуется [.NET 10 SDK](https://dotnet.microsoft.com/en-us/download/dotnet/10.0) (Windows x64):
 
 ```powershell
 git clone https://github.com/astarkulov/z-overlay.git
@@ -113,7 +113,7 @@ dotnet publish ApexHUD.csproj -c Release -r win-x64 --self-contained false -p:Pu
 .\installer\build-installer.ps1
 ```
 
-Установщик появится в `dist\Z-Overlay-Setup-v1.1.12.exe`.
+Установщик появится в `dist\Z-Overlay-Setup-v1.2.0.exe`.
 
 ---
 
