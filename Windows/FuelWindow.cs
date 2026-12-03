@@ -26,6 +26,7 @@ public sealed class FuelWindow : OverlayWindowBase
     private readonly TextBlock _remainCap, _remainVal, _lapsCap, _lapsVal, _finishCap, _finishVal;
     private readonly Grid _tankHost;
     private readonly Border _tankFill;
+    private readonly TextBlock _tankCap, _tankVal, _roomCap, _roomVal;
 
     private readonly StackPanel _tableHost;
     private readonly TableRow _avgRow, _maxRow, _lastRow;
@@ -80,10 +81,29 @@ public sealed class FuelWindow : OverlayWindowBase
         _root.Children.Add(big);
 
         // Tank meter
-        _tankHost = new Grid { Height = 5, Margin = new Thickness(10, 2, 10, 8), Background = LabTheme.Brush("#33FFFFFF") };
+        _tankHost = new Grid { Height = 5, Margin = new Thickness(10, 2, 10, 4), Background = LabTheme.Brush("#33FFFFFF") };
         _tankFill = new Border { HorizontalAlignment = HorizontalAlignment.Left, Width = 0, Background = LabTheme.Text };
         _tankHost.Children.Add(_tankFill);
         _root.Children.Add(_tankHost);
+
+        // Tank capacity (incl. BoP restriction) + how much fits in right now
+        var tankInfo = new Grid { Margin = new Thickness(10, 0, 10, 7) };
+        tankInfo.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        tankInfo.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        var tl = new StackPanel { Orientation = Orientation.Horizontal };
+        _tankCap = LabTheme.MakeCaption("TANK");
+        _tankVal = new TextBlock { Foreground = LabTheme.Text, FontWeight = FontWeights.Bold, VerticalAlignment = VerticalAlignment.Center };
+        tl.Children.Add(_tankCap);
+        tl.Children.Add(_tankVal);
+        tankInfo.Children.Add(tl);
+        var tr = new StackPanel { Orientation = Orientation.Horizontal };
+        _roomCap = LabTheme.MakeCaption("CAN ADD");
+        _roomVal = new TextBlock { Foreground = LabTheme.Text, FontWeight = FontWeights.Bold, VerticalAlignment = VerticalAlignment.Center };
+        tr.Children.Add(_roomCap);
+        tr.Children.Add(_roomVal);
+        Grid.SetColumn(tr, 1);
+        tankInfo.Children.Add(tr);
+        _root.Children.Add(tankInfo);
 
         // Strategy table
         _tableHost = new StackPanel();
@@ -221,6 +241,10 @@ public sealed class FuelWindow : OverlayWindowBase
         }
 
         _fillText.FontFamily = ui; _fillText.FontSize = FontSz(10.5);
+        _tankCap.FontFamily = ui; _tankCap.FontSize = FontSz(10);
+        _roomCap.FontFamily = ui; _roomCap.FontSize = FontSz(10);
+        _tankVal.FontFamily = num; _tankVal.FontSize = FontSz(12);
+        _roomVal.FontFamily = num; _roomVal.FontSize = FontSz(12);
         _saveText.FontFamily = ui; _saveText.FontSize = FontSz(10.5);
     }
 
@@ -243,6 +267,11 @@ public sealed class FuelWindow : OverlayWindowBase
 
         double barW = _tankHost.ActualWidth > 10 ? _tankHost.ActualWidth : 278;
         _tankFill.Width = Math.Clamp(f.FuelPct, 0f, 1f) * barW;
+
+        // FuelMaxLiters already includes the series / BoP tank restriction (DriverCarMaxFuelPct)
+        float room = Math.Max(0f, f.FuelMaxLiters - f.FuelLevelLiters);
+        _tankVal.Text = $"{f.FuelMaxLiters * mult:0.0} {unit}";
+        _roomVal.Text = $"{room * mult:0.0} {unit}";
 
         if (f.IsLowFuel)
         {
@@ -314,7 +343,9 @@ public sealed class FuelWindow : OverlayWindowBase
         else
         {
             r.Add.Text = $"+{add * mult:0.0}";
-            r.Add.Foreground = active ? LabTheme.Gold : LabTheme.Text;
+            // Red = more than fits in the tank right now (needs an extra stop)
+            bool fits = add <= Math.Max(0f, f.FuelMaxLiters - f.FuelLevelLiters) + 0.05f;
+            r.Add.Foreground = !fits ? LabTheme.Red : active ? LabTheme.Gold : LabTheme.Text;
         }
     }
 }

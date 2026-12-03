@@ -545,7 +545,7 @@
                     <Grid>
                         <TextBlock Text="iRacing: Borderless Windowed • Lock/Unlock: Ctrl + Shift + L"
                                    FontSize="11" Foreground="#FF64748B" VerticalAlignment="Center" />
-                        <TextBlock x:Name="FooterVersionText" Text="ApexHUD 1.2.1" FontFamily="{StaticResource HudMonoFont}" FontSize="10.5" Foreground="#FF475569" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                        <TextBlock x:Name="FooterVersionText" Text="ApexHUD 1.2.2" FontFamily="{StaticResource HudMonoFont}" FontSize="10.5" Foreground="#FF475569" HorizontalAlignment="Right" VerticalAlignment="Center" />
                     </Grid>
                 </Border>
             </Grid>

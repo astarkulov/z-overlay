@@ -5,7 +5,7 @@
 - **Репозиторий:** https://github.com/astarkulov/z-overlay (ветка `main`)
 - **Локальный путь проекта:** `C:\Users\Aktan\Documents\ApexHUD`
 - **Стек:** C# / .NET 10 LTS (`net10.0-windows`), WPF + минимальный WinForms (`NotifyIcon`, `Screen.AllScreens`), прямой бинарный ридер Shared Memory iRacing (`IRSDK`) — **0 внешних NuGet-зависимостей**.
-- **Текущая версия:** `v1.2.1`
+- **Текущая версия:** `v1.2.2`
 
 ---
 
