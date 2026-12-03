@@ -4,6 +4,7 @@ using System.Windows.Media;
 using ApexHUD.Controls;
 using ApexHUD.Core.Settings;
 using ApexHUD.Core.Telemetry;
+using ApexHUD.Core.Theme;
 
 namespace ApexHUD.Windows;
 
@@ -18,7 +19,7 @@ public sealed class RadarWindow : OverlayWindowBase
     private readonly TextBlock _calloutText;
 
     private static readonly SolidColorBrush SlateBg = FormatHelpers.GetFrozenBrush("#E01E2026");
-    private static readonly SolidColorBrush GoldBg = FormatHelpers.GetFrozenBrush("#FFF2B830");
+    private static readonly SolidColorBrush GoldBg = FormatHelpers.GetFrozenBrush("#FFF0B90B");
     private static readonly SolidColorBrush RedBg = FormatHelpers.GetFrozenBrush("#EBDC2626");
     private static readonly SolidColorBrush DarkText = FormatHelpers.GetFrozenBrush("#FF111318");
     private static readonly SolidColorBrush WhiteText = FormatHelpers.GetFrozenBrush("#FFF8FAFC");
@@ -66,7 +67,7 @@ public sealed class RadarWindow : OverlayWindowBase
 
     protected override void OnAppearanceUpdated()
     {
-        _radar?.SetBackdropOpacity(Settings.BackgroundOpacity, IsIRacingNative);
+        _radar?.SetBackdropOpacity(Settings.BackgroundOpacity);
         if (_calloutText != null) _calloutText.FontFamily = GetMonoFont();
     }
 

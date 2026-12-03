@@ -29,6 +29,16 @@ public sealed class IRacingSdkReader : IDisposable
     private readonly int[] _lastPitLap = new int[MaxCars];
     private readonly int[] _startClassPos = new int[MaxCars];
     private readonly bool[] _prevOnPitRoad = new bool[MaxCars];
+    private bool _pitStateSeeded;
+
+    // Live race order (iRacing only updates CarIdxClassPosition at timing lines and reports 0 before the start)
+    private const int SessionStateRacing = 4;
+    private const int SessionStateCheckered = 5;
+    private readonly int[] _liveClassPos = new int[MaxCars];
+    private readonly double[] _lastProgress = new double[MaxCars];
+    private readonly int[] _progressHold = new int[MaxCars];
+    private readonly int[] _irDelta = new int[MaxCars];
+    private readonly bool[] _hasIrDelta = new bool[MaxCars];
 
     private int _lastSessionInfoUpdate = -1;
     private int _lastSessionNum = -1;
@@ -107,6 +117,8 @@ public sealed class IRacingSdkReader : IDisposable
         Array.Clear(_lastPitLap);
         Array.Clear(_startClassPos);
         Array.Clear(_prevOnPitRoad);
+        _pitStateSeeded = false;
+        ResetRaceOrder();
 
         if (_dataEvent != IntPtr.Zero)
         {
@@ -150,7 +162,8 @@ public sealed class IRacingSdkReader : IDisposable
                     _view.ReadArray(yamlOffset, yamlBytes, 0, yamlLen);
                     int nul = Array.IndexOf(yamlBytes, (byte)0);
                     string yaml = Encoding.Latin1.GetString(yamlBytes, 0, nul >= 0 ? nul : yamlLen);
-                    _yamlMeta = IRacingYamlParser.Parse(yaml);
+                    try { _yamlMeta = IRacingYamlParser.Parse(yaml); }
+                    catch { /* malformed SessionInfo: keep the previous metadata instead of dropping the connection */ }
                     _lastSessionInfoUpdate = sessionInfoUpdate;
                 }
             }
@@ -160,31 +173,50 @@ public sealed class IRacingSdkReader : IDisposable
             int bufLen = _view.ReadInt32(36);
             if (bufLen <= 0 || bufLen > 1_000_000) return null;
 
-            int latestTick = int.MinValue;
-            int latestOffset = -1;
-            for (int i = 0; i < numBuf; i++)
-            {
-                int entryPos = 48 + i * 16;
-                int tick = _view.ReadInt32(entryPos);
-                int offset = _view.ReadInt32(entryPos + 4);
-                if (tick > latestTick && offset > 0)
-                {
-                    latestTick = tick;
-                    latestOffset = offset;
-                }
-            }
-
-            if (latestOffset <= 0) return null;
             if (_frameBuffer.Length != bufLen)
                 _frameBuffer = new byte[bufLen];
 
-            _view.ReadArray(latestOffset, _frameBuffer, 0, bufLen);
+            // Copy the newest buffer, then re-check its tick (irsdk reference): if iRacing rewrote it while
+            // we were copying, the frame is torn — retry up to twice.
+            bool gotFrame = false;
+            for (int attempt = 0; attempt < 3 && !gotFrame; attempt++)
+            {
+                int latestTick = int.MinValue;
+                int latestOffset = -1;
+                int latestEntry = -1;
+                for (int i = 0; i < numBuf; i++)
+                {
+                    int entryPos = 48 + i * 16;
+                    int tick = _view.ReadInt32(entryPos);
+                    int offset = _view.ReadInt32(entryPos + 4);
+                    if (tick > latestTick && offset > 0)
+                    {
+                        latestTick = tick;
+                        latestOffset = offset;
+                        latestEntry = entryPos;
+                    }
+                }
 
+                if (latestOffset <= 0) return null;
+                _view.ReadArray(latestOffset, _frameBuffer, 0, bufLen);
+                gotFrame = _view.ReadInt32(latestEntry) == latestTick;
+            }
+            if (!gotFrame) return null;
+        }
+        catch
+        {
+            // Shared-memory failure: the sim went away
+            Disconnect();
+            return null;
+        }
+
+        try
+        {
             return BuildSnapshot(fuelMarginLaps, fuelCalcMode, relativeEachSide, maxStandingsRows);
         }
         catch
         {
-            Disconnect();
+            // A bug while building the snapshot must not wipe fuel / pit / corner history via Disconnect()
             return null;
         }
     }
@@ -224,6 +256,8 @@ public sealed class IRacingSdkReader : IDisposable
             Array.Clear(_lastPitLap);
             Array.Clear(_startClassPos);
             Array.Clear(_prevOnPitRoad);
+            _pitStateSeeded = false;
+            ResetRaceOrder();
         }
 
         int playerIdx = ReadInt("PlayerCarIdx", _yamlMeta.DriverCarIdx);
@@ -248,19 +282,25 @@ public sealed class IRacingSdkReader : IDisposable
         ReadIntArray("CarIdxTrackSurface", _carTrackSurface);
         ReadIntArray("CarIdxTireCompound", _carTireCompound);
 
-        // Track pit stop entries, stint start lap, and starting class position baseline
+        // Track pit stop entries, stint start (lap at pit EXIT) and starting class position baseline.
+        // The first frame after connect / session change only seeds the pit-road state, so cars already
+        // sitting in their stall are not counted as a stop.
         for (int i = 0; i < MaxCars; i++)
         {
             if (_startClassPos[i] == 0 && _carClassPosition[i] > 0)
                 _startClassPos[i] = _carClassPosition[i];
 
-            if (_carOnPitRoad[i] && !_prevOnPitRoad[i] && _carLap[i] > 0)
+            if (_pitStateSeeded)
             {
-                _pitStops[i]++;
-                _lastPitLap[i] = _carLap[i];
+                if (_carOnPitRoad[i] && !_prevOnPitRoad[i] && _carLap[i] > 0)
+                    _pitStops[i]++;
+                // Lap counter at pit exit: on most tracks S/F is inside pit lane, so the lap at entry != out-lap
+                if (!_carOnPitRoad[i] && _prevOnPitRoad[i] && _carLap[i] > 0)
+                    _lastPitLap[i] = _carLap[i];
             }
             _prevOnPitRoad[i] = _carOnPitRoad[i];
         }
+        _pitStateSeeded = true;
 
         // Inputs + in-car electronics (BB / TC / ABS) + Live Lap Delta
         float rawClutch = ReadFloat("Clutch", 1f);
@@ -324,7 +364,7 @@ public sealed class IRacingSdkReader : IDisposable
         float fuelLiters = ReadFloat("FuelLevel");
         var fuel = _fuelTracker.Update(
             fuelLiters,
-            _yamlMeta.DriverCarFuelMaxLtr,
+            _yamlMeta.DriverCarFuelMaxLtr * _yamlMeta.DriverCarMaxFuelPct,
             currentLap,
             lapDistPct,
             isOnTrack,
@@ -337,6 +377,11 @@ public sealed class IRacingSdkReader : IDisposable
 
         string sessionType = _yamlMeta.SessionTypesByNum.TryGetValue(sessionNum, out var st) ? st : "SESSION";
         bool isRaceSession = sessionType.Contains("RACE", StringComparison.OrdinalIgnoreCase);
+        int sessionState = ReadInt("SessionState");
+
+        // Race: real on-track order (grid before green, live distance while racing, official after checkered)
+        if (isRaceSession) ComputeRaceClassPositions(sessionState, sessionNum);
+        else Array.Clear(_liveClassPos);
 
         // Standings grouped by class + SOF + projected +/- iR + intervals + purple best lap + tires
         var standings = BuildStandings(playerIdx, sessionNum, maxStandingsRows, isRaceSession, out int overallSof);
@@ -363,9 +408,11 @@ public sealed class IRacingSdkReader : IDisposable
                 TrackName = _yamlMeta.TrackDisplayName,
                 SessionType = sessionType,
                 IsRaceSession = isRaceSession,
+                IsQualifySession = sessionType.Contains("QUALIFY", StringComparison.OrdinalIgnoreCase),
+                SessionState = sessionState,
                 CurrentLap = Math.Max(0, currentLap),
                 TotalLaps = totalLaps,
-                TimeRemainingSeconds = Math.Max(0, timeRemain),
+                TimeRemainingSeconds = timeRemain >= 600000 ? 0 : Math.Max(0, timeRemain), // 604800 = unlimited sentinel
                 Incidents = ReadInt("PlayerCarMyIncidentCount"),
                 IncidentLimit = _yamlMeta.IncidentLimit,
                 OverallSof = overallSof,
@@ -382,10 +429,102 @@ public sealed class IRacingSdkReader : IDisposable
         };
     }
 
+    private void ResetRaceOrder()
+    {
+        Array.Clear(_liveClassPos);
+        Array.Clear(_lastProgress);
+        Array.Clear(_progressHold);
+    }
+
+    /// <summary>1-based starting class position: QualifyResultsInfo grid, else results of the last qualifying session.</summary>
+    private int GetGridClassPos(int carIdx, int raceSessionNum)
+    {
+        if (_yamlMeta.GridClassPosByIdx.TryGetValue(carIdx, out int grid) && grid > 0)
+            return grid;
+
+        for (int s = raceSessionNum - 1; s >= 0; s--)
+        {
+            if (!_yamlMeta.SessionTypesByNum.TryGetValue(s, out var type) ||
+                !type.Contains("QUALIFY", StringComparison.OrdinalIgnoreCase))
+                continue;
+            if (_yamlMeta.SessionResultsByNum.TryGetValue(s, out var res) &&
+                res.TryGetValue(carIdx, out var r) && r.ClassPosition >= 0)
+                return r.ClassPosition + 1;
+            return 0;
+        }
+        return 0;
+    }
+
+    /// <summary>
+    /// Distance-based race progress (laps + lap fraction). Holds the previous value for a few frames when
+    /// CarIdxLap and CarIdxLapDistPct update on different ticks at the start/finish line (prevents ±1 lap flicker).
+    /// </summary>
+    private double GetRaceProgress(int idx)
+    {
+        float pct = _carLapDistPct[idx];
+        double raw = pct >= 0f ? _carLap[idx] + pct : Math.Max(0, _carLapCompleted[idx]) + 1.0 - 0.001;
+        double prev = _lastProgress[idx];
+        bool nearLine = pct >= 0f && (pct < 0.05f || pct > 0.95f);
+        if (prev > 0 && nearLine && Math.Abs(raw - prev) > 0.5 && _progressHold[idx] < 10)
+        {
+            _progressHold[idx]++;
+            return prev;
+        }
+        _progressHold[idx] = 0;
+        _lastProgress[idx] = raw;
+        return raw;
+    }
+
+    private void ComputeRaceClassPositions(int sessionState, int sessionNum)
+    {
+        Array.Clear(_liveClassPos);
+        var byClass = new Dictionary<int, List<(int Idx, double Progress, int Grid, int Official)>>();
+
+        foreach (var meta in _yamlMeta.DriversByIdx.Values)
+        {
+            int idx = meta.CarIdx;
+            if (idx < 0 || idx >= MaxCars || meta.CarIsPaceCar == 1 || meta.IsSpectator == 1) continue;
+            if (!byClass.TryGetValue(meta.CarClassId, out var list))
+                byClass[meta.CarClassId] = list = new();
+            int grid = GetGridClassPos(idx, sessionNum);
+            list.Add((idx, GetRaceProgress(idx), grid > 0 ? grid : 999, _carClassPosition[idx] > 0 ? _carClassPosition[idx] : 999));
+        }
+
+        foreach (var list in byClass.Values)
+        {
+            bool hasGrid = list.Exists(c => c.Grid < 999);
+            if (sessionState >= SessionStateCheckered)
+            {
+                // Finished: official classification, unfinished cars by distance
+                list.Sort((a, b) => a.Official != b.Official ? a.Official.CompareTo(b.Official) : b.Progress.CompareTo(a.Progress));
+            }
+            else if (sessionState < SessionStateRacing && hasGrid)
+            {
+                // Gridding / pace laps: starting grid
+                list.Sort((a, b) => a.Grid != b.Grid ? a.Grid.CompareTo(b.Grid) : b.Progress.CompareTo(a.Progress));
+            }
+            else
+            {
+                // Racing: who is physically ahead on track (laps + distance), grid as tie-break
+                list.Sort((a, b) =>
+                {
+                    int c = b.Progress.CompareTo(a.Progress);
+                    if (c != 0) return c;
+                    c = a.Grid.CompareTo(b.Grid);
+                    return c != 0 ? c : a.Official.CompareTo(b.Official);
+                });
+            }
+
+            for (int i = 0; i < list.Count; i++)
+                _liveClassPos[list[i].Idx] = i + 1;
+        }
+    }
+
     private List<StandingsClassGroup> BuildStandings(int playerIdx, int sessionNum, int maxRows, bool isRaceSession, out int overallSof)
     {
         var activeDrivers = new List<StandingsEntry>();
         var allIRatings = new List<int>();
+        Array.Clear(_hasIrDelta);
         _yamlMeta.SessionResultsByNum.TryGetValue(sessionNum, out var yamlResults);
 
         foreach (var kv in _yamlMeta.DriversByIdx)
@@ -400,9 +539,11 @@ public sealed class IRacingSdkReader : IDisposable
             YamlSessionResult? yRes = null;
             yamlResults?.TryGetValue(idx, out yRes);
 
-            int classPos = _carClassPosition[idx] > 0
-                ? _carClassPosition[idx]
-                : (yRes != null && yRes.ClassPosition >= 0 ? yRes.ClassPosition + 1 : 99);
+            int classPos = isRaceSession && _liveClassPos[idx] > 0
+                ? _liveClassPos[idx]
+                : _carClassPosition[idx] > 0
+                    ? _carClassPosition[idx]
+                    : (yRes != null && yRes.ClassPosition >= 0 ? yRes.ClassPosition + 1 : 99);
             int overallPos = _carPosition[idx] > 0
                 ? _carPosition[idx]
                 : (yRes != null && yRes.Position > 0 ? yRes.Position : 99);
@@ -415,8 +556,10 @@ public sealed class IRacingSdkReader : IDisposable
                 : (yRes != null && yRes.LastTime > 10f ? yRes.LastTime : 0f);
 
             var (tireCode, tireColor) = MapTireCompound(_carTireCompound[idx]);
-            int stintLaps = Math.Max(0, _carLap[idx] - _lastPitLap[idx]);
-            int posDelta = (_startClassPos[idx] > 0 && classPos > 0 && classPos < 99) ? (_startClassPos[idx] - classPos) : 0;
+            int stintLaps = _carOnPitRoad[idx] ? 0 : Math.Max(0, _carLap[idx] - _lastPitLap[idx]);
+            int startPos = isRaceSession ? GetGridClassPos(idx, sessionNum) : 0;
+            if (startPos <= 0) startPos = _startClassPos[idx];
+            int posDelta = (startPos > 0 && classPos > 0 && classPos < 99) ? (startPos - classPos) : 0;
 
             activeDrivers.Add(new StandingsEntry
             {
@@ -488,7 +631,6 @@ public sealed class IRacingSdkReader : IDisposable
             int classSof = IRatingEstimator.CalculateSof(irList);
             int[] deltas = IRatingEstimator.EstimateDeltas(irList);
 
-            int leaderCompleted = ordered.Count > 0 ? _carLapCompleted[ordered[0].CarIdx] : 0;
             float leaderF2 = ordered.Count > 0 ? ordered[0].GapToLeaderSeconds : 0f;
             float leaderBest = ordered.Count > 0 ? ordered[0].BestLapSeconds : 0f;
 
@@ -508,6 +650,7 @@ public sealed class IRacingSdkReader : IDisposable
             for (int i = 0; i < ordered.Count; i++)
             {
                 ordered[i].ProjectedIRDelta = deltas[i];
+                if (isRaceSession) { _irDelta[ordered[i].CarIdx] = deltas[i]; _hasIrDelta[ordered[i].CarIdx] = true; }
                 if (i == 0)
                 {
                     ordered[i].GapToLeaderSeconds = 0f;
@@ -516,7 +659,8 @@ public sealed class IRacingSdkReader : IDisposable
                 }
                 else if (isRaceSession)
                 {
-                    int lapDiff = leaderCompleted - _carLapCompleted[ordered[i].CarIdx];
+                    // Distance-based: a car on the leader's lap is never "+1L" just because the leader crossed S/F first
+                    int lapDiff = (int)Math.Floor(_lastProgress[ordered[0].CarIdx] - _lastProgress[ordered[i].CarIdx] + 1e-6);
                     ordered[i].LapsDown = Math.Max(0, lapDiff);
                     ordered[i].GapToLeaderSeconds = Math.Max(0f, ordered[i].GapToLeaderSeconds - leaderF2);
                     ordered[i].IntervalSeconds = Math.Max(0f, ordered[i].GapToLeaderSeconds - ordered[i - 1].GapToLeaderSeconds);
@@ -633,12 +777,13 @@ public sealed class IRacingSdkReader : IDisposable
             float carLast = _carLastLap[idx] > 10f ? _carLastLap[idx] : 0f;
             bool hasPace = idx != playerIdx && carLast > 10f && playerLastLap > 10f;
             float paceDelta = hasPace ? (carLast - playerLastLap) : 0f; // + car is slower than you, - car is faster
-            bool isOutLap = !_carOnPitRoad[idx] && _lastPitLap[idx] > 0 && _carLap[idx] == _lastPitLap[idx] && pct < 0.85f;
+            bool isOutLap = !_carOnPitRoad[idx] && _lastPitLap[idx] > 0 && _carLap[idx] == _lastPitLap[idx];
 
             candidates.Add(new RelativeEntry
             {
                 CarIdx = idx,
-                ClassPosition = _carClassPosition[idx] > 0 ? _carClassPosition[idx] : _carPosition[idx],
+                ClassPosition = _liveClassPos[idx] > 0 ? _liveClassPos[idx]
+                    : _carClassPosition[idx] > 0 ? _carClassPosition[idx] : _carPosition[idx],
                 CarNumber = meta.CarNumber,
                 Brand = meta.Brand,
                 DriverName = !string.IsNullOrWhiteSpace(meta.UserName) ? meta.UserName : meta.AbbrevName,
@@ -646,6 +791,8 @@ public sealed class IRacingSdkReader : IDisposable
                 LicenseText = meta.LicString,
                 LicenseColorHex = meta.LicColorHex,
                 IRating = meta.IRating,
+                ProjectedIRDelta = _irDelta[idx],
+                HasIRDelta = _hasIrDelta[idx],
                 GapSeconds = gapSec,
                 LastLapSeconds = carLast,
                 PaceDeltaVsPlayerSec = paceDelta,

@@ -4,287 +4,224 @@ using System.Windows.Controls;
 using System.Windows.Media;
 using ApexHUD.Core.Settings;
 using ApexHUD.Core.Telemetry;
+using ApexHUD.Core.Theme;
 
 namespace ApexHUD.Windows;
 
 /// <summary>
-/// Racelab-grade Fuel Strategy widget:
-/// Mode badge (AVG/LAST/MAX), Pit Stops remaining, 3-column Refuel Matrix (MIN / TARGET / SAFE),
-/// Est. refuel time in seconds, save target, and dynamic fonts.
+/// Fuel strategy (Lab design): header bar (FUEL · mode · pit stops · status), three big numbers
+/// (remaining / laps on fuel / laps to finish), tank meter, and an AVG / MAX / LAST strategy table
+/// (burn per lap, laps on fuel, fuel to add incl. safety margin in laps) with the active mode highlighted.
+/// Footer: estimated refuel time and the per-lap burn needed to finish without stopping.
 /// </summary>
 public sealed class FuelWindow : OverlayWindowBase
 {
-    private readonly Border _outerBorder;
-    private readonly StackPanel _rootStack;
-    private readonly Grid _headerGrid;
-    private readonly TextBlock _titleText;
-    private readonly TextBlock _modeBadgeText;
-    private readonly TextBlock _stopsText;
-    private readonly Border _statusBadge;
+    private readonly Border _card;
+    private readonly StackPanel _root;
+    private readonly Grid _header;
+    private readonly TextBlock _title, _modeText, _stopsText;
+    private readonly Border _statusTag;
     private readonly TextBlock _statusText;
-    private readonly Border _fuelBarFill;
-    private readonly Grid _fuelBarHost;
 
-    private readonly TextBlock _fuelLevelVal;
-    private readonly TextBlock _estLapsVal;
-    private readonly TextBlock _raceLapsVal;
+    private readonly TextBlock _remainCap, _remainVal, _lapsCap, _lapsVal, _finishCap, _finishVal;
+    private readonly Grid _tankHost;
+    private readonly Border _tankFill;
 
-    private readonly TextBlock _lastBurnVal;
-    private readonly TextBlock _avgBurnVal;
-    private readonly TextBlock _maxBurnVal;
+    private readonly StackPanel _tableHost;
+    private readonly TableRow _avgRow, _maxRow, _lastRow;
+    private readonly TextBlock[] _tableCaps;
 
-    private readonly TextBlock _minAddVal;
-    private readonly TextBlock _targetAddLabel;
-    private readonly TextBlock _targetAddVal;
-    private readonly TextBlock _safeAddVal;
+    private readonly Grid _footer;
+    private readonly TextBlock _fillText, _saveText;
 
-    private readonly TextBlock _refuelTimeVal;
-    private readonly TextBlock _saveTargetVal;
-
-    private readonly TextBlock[] _allLabels;
-    private readonly TextBlock[] _allValues;
-
-    private static readonly SolidColorBrush Hairline = FormatHelpers.GetFrozenBrush("#22FFFFFF");
-    private static readonly SolidColorBrush TextWhite = FormatHelpers.GetFrozenBrush("#FFFFFF");
-    private static readonly SolidColorBrush TextMuted = FormatHelpers.GetFrozenBrush("#CBD5E1");
-    private static readonly SolidColorBrush AccentBlue = FormatHelpers.GetFrozenBrush("#3B82F6");
-    private static readonly SolidColorBrush AccentSky = FormatHelpers.GetFrozenBrush("#7DD3FC");
-    private static readonly SolidColorBrush AccentAmber = FormatHelpers.GetFrozenBrush("#FCD34D");
-    private static readonly SolidColorBrush IRacingGold = FormatHelpers.GetFrozenBrush("#F2B830");
-    private static readonly SolidColorBrush OkGreen = FormatHelpers.GetFrozenBrush("#4ADE80");
-    private static readonly SolidColorBrush DangerRed = FormatHelpers.GetFrozenBrush("#FF5A6E");
+    private sealed class TableRow
+    {
+        public Border Container = null!;
+        public Border Marker = null!;
+        public TextBlock Mode = null!;
+        public TextBlock Burn = null!;
+        public TextBlock Laps = null!;
+        public TextBlock Add = null!;
+    }
 
     public FuelWindow(AppSettings settings) : base("Fuel", settings)
     {
-        _outerBorder = new Border
+        _card = new Border { Width = 300, BorderThickness = new Thickness(1), SnapsToDevicePixels = true, ClipToBounds = true };
+        _root = new StackPanel();
+
+        // Header bar
+        _header = new Grid { Margin = new Thickness(10, 4, 10, 4) };
+        _header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        _header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        _header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        _title = new TextBlock { Text = "FUEL", Foreground = LabTheme.Text, FontWeight = FontWeights.Bold, VerticalAlignment = VerticalAlignment.Center };
+        _modeText = new TextBlock { Foreground = LabTheme.Muted, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 0, 0) };
+        var hl = new StackPanel { Orientation = Orientation.Horizontal };
+        hl.Children.Add(_title);
+        hl.Children.Add(_modeText);
+        _header.Children.Add(hl);
+
+        var hr = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        _stopsText = new TextBlock { FontWeight = FontWeights.Bold, VerticalAlignment = VerticalAlignment.Center };
+        hr.Children.Add(_stopsText);
+        (_statusTag, _statusText) = LabTheme.MakeStatusTag();
+        _statusTag.Margin = new Thickness(8, 0, 0, 0);
+        hr.Children.Add(_statusTag);
+        Grid.SetColumn(hr, 2);
+        _header.Children.Add(hr);
+        _root.Children.Add(_header);
+
+        // Big numbers
+        var big = new Grid { Margin = new Thickness(10, 6, 10, 4) };
+        for (int i = 0; i < 3; i++) big.ColumnDefinitions.Add(new ColumnDefinition());
+        (_remainCap, _remainVal) = AddBig(big, 0, "REMAINING", HorizontalAlignment.Left);
+        (_lapsCap, _lapsVal) = AddBig(big, 1, "LAPS ON FUEL", HorizontalAlignment.Center);
+        (_finishCap, _finishVal) = AddBig(big, 2, "TO FINISH", HorizontalAlignment.Right);
+        _root.Children.Add(big);
+
+        // Tank meter
+        _tankHost = new Grid { Height = 5, Margin = new Thickness(10, 2, 10, 8), Background = LabTheme.Brush("#33FFFFFF") };
+        _tankFill = new Border { HorizontalAlignment = HorizontalAlignment.Left, Width = 0, Background = LabTheme.Text };
+        _tankHost.Children.Add(_tankFill);
+        _root.Children.Add(_tankHost);
+
+        // Strategy table
+        _tableHost = new StackPanel();
+        Grid.SetIsSharedSizeScope(_tableHost, true);
+        var capsGrid = MakeTableGrid();
+        capsGrid.Margin = new Thickness(0, 0, 0, 2);
+        _tableCaps = new[]
         {
-            Width = 252,
-            BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(4),
-            SnapsToDevicePixels = true
+            AddCell(capsGrid, 2, "BURN / LAP", true),
+            AddCell(capsGrid, 3, "LAPS", true),
+            AddCell(capsGrid, 4, "ADD", true)
         };
+        _tableHost.Children.Add(capsGrid);
+        _avgRow = MakeTableRow("AVG");
+        _maxRow = MakeTableRow("MAX");
+        _lastRow = MakeTableRow("LAST");
+        _tableHost.Children.Add(_avgRow.Container);
+        _tableHost.Children.Add(_maxRow.Container);
+        _tableHost.Children.Add(_lastRow.Container);
+        _root.Children.Add(_tableHost);
 
-        var labels = new System.Collections.Generic.List<TextBlock>();
-        var values = new System.Collections.Generic.List<TextBlock>();
+        // Footer bar
+        _footer = new Grid { Margin = new Thickness(10, 4, 10, 5) };
+        _footer.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        _footer.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        _fillText = new TextBlock { Foreground = LabTheme.Muted, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center };
+        _saveText = new TextBlock { Foreground = LabTheme.Muted, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center };
+        Grid.SetColumn(_saveText, 1);
+        _footer.Children.Add(_fillText);
+        _footer.Children.Add(_saveText);
+        _root.Children.Add(_footer);
 
-        _rootStack = new StackPanel { Effect = GetActiveShadow() };
-        var root = _rootStack;
+        _card.Child = _root;
+        AttachOverlayRoot(_card, "Fuel");
+    }
 
-        // Header
-        _headerGrid = new Grid { Margin = new Thickness(4, 1, 4, 1) };
-        _headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        _headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        _headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+    private static (TextBlock Cap, TextBlock Val) AddBig(Grid g, int col, string caption, HorizontalAlignment align)
+    {
+        var sp = new StackPanel { HorizontalAlignment = align };
+        var cap = new TextBlock { Text = caption, Foreground = LabTheme.Muted, FontWeight = FontWeights.SemiBold, HorizontalAlignment = align };
+        var val = new TextBlock { Text = "--", Foreground = LabTheme.Text, FontWeight = FontWeights.Bold, HorizontalAlignment = align };
+        sp.Children.Add(cap);
+        sp.Children.Add(val);
+        Grid.SetColumn(sp, col);
+        g.Children.Add(sp);
+        return (cap, val);
+    }
 
-        _titleText = new TextBlock
+    private static Grid MakeTableGrid()
+    {
+        var g = new Grid();
+        g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(3) });                       // marker
+        g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto, SharedSizeGroup = "FMode" });
+        g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        return g;
+    }
+
+    private static TextBlock AddCell(Grid g, int col, string text, bool caption)
+    {
+        var tb = new TextBlock
         {
-            Text = "Fuel",
-            FontSize = 11.5,
-            FontWeight = FontWeights.SemiBold,
-            Foreground = TextWhite,
-            VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(0, 0, 5, 0)
-        };
-        labels.Add(_titleText);
-        _headerGrid.Children.Add(_titleText);
-
-        var hdrMeta = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        _modeBadgeText = new TextBlock
-        {
-            Text = "AVG",
-            FontSize = 11,
-            FontWeight = FontWeights.SemiBold,
-            Foreground = AccentSky,
-            Margin = new Thickness(0, 0, 5, 0),
-            VerticalAlignment = VerticalAlignment.Center
-        };
-        _stopsText = new TextBlock
-        {
-            Text = "NO STOP",
-            FontSize = 11,
-            Foreground = TextMuted,
-            VerticalAlignment = VerticalAlignment.Center
-        };
-        values.Add(_modeBadgeText);
-        values.Add(_stopsText);
-        hdrMeta.Children.Add(_modeBadgeText);
-        hdrMeta.Children.Add(_stopsText);
-        Grid.SetColumn(hdrMeta, 1);
-        _headerGrid.Children.Add(hdrMeta);
-
-        _statusText = new TextBlock
-        {
-            Text = "OK",
-            FontSize = 10,
-            FontWeight = FontWeights.Bold,
-            Foreground = TextWhite
-        };
-        labels.Add(_statusText);
-        _statusBadge = new Border
-        {
-            Background = OkGreen,
-            CornerRadius = new CornerRadius(2),
-            Padding = new Thickness(4, 0, 4, 0),
-            Margin = new Thickness(0, 1, 0, 1),
-            VerticalAlignment = VerticalAlignment.Center,
-            Child = _statusText
-        };
-        Grid.SetColumn(_statusBadge, 2);
-        _headerGrid.Children.Add(_statusBadge);
-        root.Children.Add(_headerGrid);
-
-        // Tank fill bar
-        _fuelBarHost = new Grid { Height = 2.5, Background = FormatHelpers.GetFrozenBrush("#1EFFFFFF") };
-        _fuelBarFill = new Border { Background = AccentBlue, HorizontalAlignment = HorizontalAlignment.Left, Width = 0 };
-        _fuelBarHost.Children.Add(_fuelBarFill);
-        root.Children.Add(_fuelBarHost);
-
-        // Row 1: Primary stats
-        var topMetrics = new Grid { Margin = new Thickness(6, 3, 6, 3) };
-        topMetrics.ColumnDefinitions.Add(new ColumnDefinition());
-        topMetrics.ColumnDefinitions.Add(new ColumnDefinition());
-        topMetrics.ColumnDefinitions.Add(new ColumnDefinition());
-
-        _fuelLevelVal = AddMetric(topMetrics, 0, "REMAIN", "0.0 L", 15, TextWhite, labels, values);
-        _estLapsVal = AddMetric(topMetrics, 1, "EST LAPS", "--", 15, AccentSky, labels, values);
-        _raceLapsVal = AddMetric(topMetrics, 2, "RACE REM", "--", 15, TextMuted, labels, values);
-        root.Children.Add(topMetrics);
-
-        root.Children.Add(new Border { Height = 1, Background = Hairline });
-
-        // Row 2: Burn rates
-        var burnGrid = new Grid { Margin = new Thickness(6, 2, 6, 2) };
-        burnGrid.ColumnDefinitions.Add(new ColumnDefinition());
-        burnGrid.ColumnDefinitions.Add(new ColumnDefinition());
-        burnGrid.ColumnDefinitions.Add(new ColumnDefinition());
-
-        _lastBurnVal = AddMetric(burnGrid, 0, "LAST /L", "--", 11.5, TextWhite, labels, values);
-        _avgBurnVal = AddMetric(burnGrid, 1, "AVG 5L", "--", 11.5, TextWhite, labels, values);
-        _maxBurnVal = AddMetric(burnGrid, 2, "MAX /L", "--", 11.5, TextMuted, labels, values);
-        root.Children.Add(burnGrid);
-
-        root.Children.Add(new Border { Height = 1, Background = Hairline });
-
-        // Row 3: Racelab 3-column Refuel Strategy Matrix (MIN | TARGET | SAFE)
-        var matrixGrid = new Grid { Margin = new Thickness(6, 3, 6, 3) };
-        matrixGrid.ColumnDefinitions.Add(new ColumnDefinition());
-        matrixGrid.ColumnDefinitions.Add(new ColumnDefinition());
-        matrixGrid.ColumnDefinitions.Add(new ColumnDefinition());
-
-        _minAddVal = AddMetric(matrixGrid, 0, "MIN (+0L)", "--", 12.5, TextMuted, labels, values);
-        (_targetAddLabel, _targetAddVal) = AddMetricWithLabel(matrixGrid, 1, "ADD (+0.5L)", "--", 14, AccentAmber, labels, values);
-        _safeAddVal = AddMetric(matrixGrid, 2, "SAFE (+1.5L)", "--", 12.5, TextWhite, labels, values);
-        root.Children.Add(matrixGrid);
-
-        root.Children.Add(new Border { Height = 1, Background = Hairline });
-
-        // Row 4: Refuel Time + Target Save Burn
-        var footerGrid = new Grid { Margin = new Thickness(6, 2, 6, 3) };
-        footerGrid.ColumnDefinitions.Add(new ColumnDefinition());
-        footerGrid.ColumnDefinitions.Add(new ColumnDefinition());
-
-        _refuelTimeVal = new TextBlock
-        {
-            Text = "PIT FILL: 0.0s",
-            FontSize = 10.5,
-            Foreground = TextMuted,
-            VerticalAlignment = VerticalAlignment.Center
-        };
-        values.Add(_refuelTimeVal);
-        Grid.SetColumn(_refuelTimeVal, 0);
-        footerGrid.Children.Add(_refuelTimeVal);
-
-        _saveTargetVal = new TextBlock
-        {
-            Text = "SAVE: -- /L",
-            FontSize = 10.5,
-            FontWeight = FontWeights.SemiBold,
-            Foreground = AccentSky,
+            Text = text,
+            Foreground = caption ? LabTheme.Muted : LabTheme.Text,
+            FontWeight = caption ? FontWeights.SemiBold : FontWeights.Bold,
             HorizontalAlignment = HorizontalAlignment.Right,
-            VerticalAlignment = VerticalAlignment.Center
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, col == 4 ? 10 : 0, 0)
         };
-        values.Add(_saveTargetVal);
-        Grid.SetColumn(_saveTargetVal, 1);
-        footerGrid.Children.Add(_saveTargetVal);
-        root.Children.Add(footerGrid);
+        Grid.SetColumn(tb, col);
+        g.Children.Add(tb);
+        return tb;
+    }
 
-        _allLabels = labels.ToArray();
-        _allValues = values.ToArray();
-
-        _outerBorder.Child = root;
-        AttachOverlayRoot(_outerBorder, "Fuel");
+    private static TableRow MakeTableRow(string mode)
+    {
+        var g = MakeTableGrid();
+        g.Height = 24;
+        var r = new TableRow { Marker = new Border() };
+        g.Children.Add(r.Marker);
+        r.Mode = new TextBlock { Text = mode, FontWeight = FontWeights.Bold, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(7, 0, 8, 0) };
+        Grid.SetColumn(r.Mode, 1);
+        g.Children.Add(r.Mode);
+        r.Burn = AddCell(g, 2, "--", false);
+        r.Laps = AddCell(g, 3, "--", false);
+        r.Add = AddCell(g, 4, "--", false);
+        r.Container = new Border { Child = g, Margin = new Thickness(0, 0, 0, 2) };
+        return r;
     }
 
     protected override void OnAppearanceUpdated()
     {
-        if (_outerBorder == null) return;
-        bool native = IsIRacingNative;
+        if (_card == null) return;
+        var ui = GetUiFont();
+        var num = GetMonoFont();
 
-        _outerBorder.Background = MakeBackdropBrush(1.0);
-        _outerBorder.BorderBrush = MakeBorderBrush();
-        _outerBorder.CornerRadius = GetCardRadius();
-        _rootStack.Effect = GetActiveShadow();
+        _card.Background = MakeBackdropBrush();
+        _card.BorderBrush = MakeBorderBrush();
+        _card.CornerRadius = GetCardRadius();
+        _tableHost.Background = MakeRowGapBrush();
 
-        // Unified matte charcoal card + iRacing Gold FUEL title in Native skin
-        _headerGrid.Background = native ? Brushes.Transparent : MakeBackdropBrush(1.18, 0x0F, 0x13, 0x1C);
-        _titleText.Text = native ? "FUEL" : "Fuel";
-        _titleText.Foreground = native ? IRacingGold : TextWhite;
-        _modeBadgeText.Foreground = native ? IRacingGold : AccentSky;
+        _title.FontFamily = ui; _title.FontSize = FontSz(13);
+        _modeText.FontFamily = ui; _modeText.FontSize = FontSz(10.5);
+        _stopsText.FontFamily = ui; _stopsText.FontSize = FontSz(11.5);
+        _statusText.FontFamily = ui; _statusText.FontSize = FontSz(10);
 
-        var uiFont = GetUiFont();
-        var monoFont = GetMonoFont();
-        foreach (var l in _allLabels) l.FontFamily = uiFont;
-        foreach (var v in _allValues) v.FontFamily = monoFont;
-
-        _titleText.FontSize = FontSz(11.5);
-        _modeBadgeText.FontSize = FontSz(11);
-        _stopsText.FontSize = FontSz(11);
-        _fuelLevelVal.FontSize = FontSz(15.5);
-        _estLapsVal.FontSize = FontSz(15.5);
-        _raceLapsVal.FontSize = FontSz(15.5);
-        _lastBurnVal.FontSize = FontSz(12);
-        _avgBurnVal.FontSize = FontSz(12);
-        _maxBurnVal.FontSize = FontSz(12);
-        _minAddVal.FontSize = FontSz(13);
-        _targetAddVal.FontSize = FontSz(14.5);
-        _safeAddVal.FontSize = FontSz(13);
-        _refuelTimeVal.FontSize = FontSz(10);
-        _saveTargetVal.FontSize = FontSz(10);
-    }
-
-    private static TextBlock AddMetric(
-        Grid g, int col, string label, string init, double size, Brush color,
-        System.Collections.Generic.List<TextBlock> labels,
-        System.Collections.Generic.List<TextBlock> values)
-        => AddMetricWithLabel(g, col, label, init, size, color, labels, values).Val;
-
-    private static (TextBlock Label, TextBlock Val) AddMetricWithLabel(
-        Grid g, int col, string label, string init, double size, Brush color,
-        System.Collections.Generic.List<TextBlock> labels,
-        System.Collections.Generic.List<TextBlock> values)
-    {
-        var sp = new StackPanel();
-        var lbl = new TextBlock
+        foreach (var c in new[] { _remainCap, _lapsCap, _finishCap })
         {
-            Text = label,
-            FontSize = 8.5,
-            FontWeight = FontWeights.SemiBold,
-            Foreground = TextMuted
-        };
-        var val = new TextBlock
+            c.FontFamily = ui;
+            c.FontSize = FontSz(9.5);
+        }
+        foreach (var v in new[] { _remainVal, _lapsVal, _finishVal })
         {
-            Text = init,
-            FontSize = size,
-            FontWeight = FontWeights.Bold,
-            Foreground = color
-        };
-        labels.Add(lbl);
-        values.Add(val);
-        sp.Children.Add(lbl);
-        sp.Children.Add(val);
-        Grid.SetColumn(sp, col);
-        g.Children.Add(sp);
-        return (lbl, val);
+            v.FontFamily = num;
+            v.FontSize = FontSz(22);
+        }
+        foreach (var c in _tableCaps)
+        {
+            c.FontFamily = ui;
+            c.FontSize = FontSz(9.5);
+        }
+
+        var rowA = MakeRowBrush(false);
+        foreach (var r in new[] { _avgRow, _maxRow, _lastRow })
+        {
+            r.Container.Tag = rowA;
+            ((Grid)r.Container.Child).Height = Math.Round(24 * Math.Max(1.0, Settings.HudFontScale * 0.95));
+            r.Mode.FontFamily = ui; r.Mode.FontSize = FontSz(11.5);
+            foreach (var t in new[] { r.Burn, r.Laps, r.Add })
+            {
+                t.FontFamily = num;
+                t.FontSize = FontSz(13);
+            }
+        }
+
+        _fillText.FontFamily = ui; _fillText.FontSize = FontSz(10.5);
+        _saveText.FontFamily = ui; _saveText.FontSize = FontSz(10.5);
     }
 
     public void UpdateData(TelemetrySnapshot snap)
@@ -293,71 +230,91 @@ public sealed class FuelWindow : OverlayWindowBase
         bool imp = Settings.UseImperialUnits;
         float mult = imp ? 0.264172f : 1f;
         string unit = imp ? "gal" : "L";
+        string mode = string.IsNullOrWhiteSpace(Settings.FuelCalcMode) ? "Avg" : Settings.FuelCalcMode;
+        double margin = Settings.FuelSafetyMarginLaps;
 
-        _modeBadgeText.Text = Settings.FuelCalcMode.ToUpperInvariant();
+        _modeText.Text = $"{mode.ToUpperInvariant()} · +{margin:0.0} LAP";
         _stopsText.Text = f.PitStopsRemaining == 0 ? "NO STOP" : $"{f.PitStopsRemaining} STOP{(f.PitStopsRemaining > 1 ? "S" : "")}";
+        _stopsText.Foreground = f.PitStopsRemaining == 0 ? LabTheme.Green : LabTheme.Gold;
 
-        _fuelLevelVal.Text = $"{f.FuelLevelLiters * mult:0.0} {unit}";
-        _estLapsVal.Text = f.HasReliableBurn ? $"{f.EstLapsOnFuel:0.0}" : "--";
-        _raceLapsVal.Text = f.RaceLapsRemaining > 0.05f ? $"{f.RaceLapsRemaining:0.0}" : "--";
+        _remainVal.Text = $"{f.FuelLevelLiters * mult:0.0} {unit}";
+        _lapsVal.Text = f.HasReliableBurn && f.EstLapsOnFuel > 0f ? $"{f.EstLapsOnFuel:0.0}" : "--";
+        _finishVal.Text = f.RaceLapsRemaining > 0.05f ? $"{f.RaceLapsRemaining:0.0}" : "--";
 
-        _lastBurnVal.Text = f.LastLapBurn > 0.05f ? $"{f.LastLapBurn * mult:0.00}" : "--";
-        _avgBurnVal.Text = f.AvgLapBurn > 0.05f ? $"{f.AvgLapBurn * mult:0.00}" : "--";
-        _maxBurnVal.Text = f.MaxLapBurn > 0.05f ? $"{f.MaxLapBurn * mult:0.00}" : "--";
-
-        _targetAddLabel.Text = $"ADD (+{Settings.FuelSafetyMarginLaps:0.0}L)";
-        if (!f.HasReliableBurn || f.RaceLapsRemaining <= 0.05f)
-        {
-            _minAddVal.Text = "--";
-            _targetAddVal.Text = "--";
-            _safeAddVal.Text = "--";
-            _targetAddVal.Foreground = TextMuted;
-        }
-        else
-        {
-            _minAddVal.Text = f.FuelToAddMinLiters <= 0.1f ? "0.0" : $"+{f.FuelToAddMinLiters * mult:0.0}";
-            _safeAddVal.Text = f.FuelToAddSafeLiters <= 0.1f ? "0.0" : $"+{f.FuelToAddSafeLiters * mult:0.0}";
-
-            if (f.FuelToAddLiters <= 0.1f)
-            {
-                _targetAddVal.Text = $"OK 0.0";
-                _targetAddVal.Foreground = OkGreen;
-            }
-            else
-            {
-                _targetAddVal.Text = $"+{f.FuelToAddLiters * mult:0.0} {unit}";
-                _targetAddVal.Foreground = AccentAmber;
-            }
-        }
-
-        _refuelTimeVal.Text = f.EstRefuelSeconds > 0.1f ? $"PIT FILL ~{f.EstRefuelSeconds:0.0}s" : "PIT FILL: 0.0s";
-        _saveTargetVal.Text = f.TargetBurnPerLap > 0.05f && f.RaceLapsRemaining > 0.1f
-            ? $"SAVE: {f.TargetBurnPerLap * mult:0.00} {unit}/L"
-            : "SAVE: --";
-
-        double barW = _fuelBarHost.ActualWidth > 10 ? _fuelBarHost.ActualWidth : 250;
-        _fuelBarFill.Width = Math.Clamp(f.FuelPct, 0f, 1f) * barW;
+        double barW = _tankHost.ActualWidth > 10 ? _tankHost.ActualWidth : 278;
+        _tankFill.Width = Math.Clamp(f.FuelPct, 0f, 1f) * barW;
 
         if (f.IsLowFuel)
         {
-            _fuelBarFill.Background = DangerRed;
-            _statusBadge.Background = DangerRed;
-            _statusText.Text = "LOW FUEL";
-            _estLapsVal.Foreground = DangerRed;
+            _tankFill.Background = LabTheme.Red;
+            _lapsVal.Foreground = LabTheme.Red;
+            SetTag("LOW", LabTheme.Red);
         }
         else if (f.IsPitWindowOpen)
         {
-            _fuelBarFill.Background = AccentAmber;
-            _statusBadge.Background = AccentAmber;
-            _statusText.Text = "PIT";
-            _estLapsVal.Foreground = AccentAmber;
+            _tankFill.Background = LabTheme.Gold;
+            _lapsVal.Foreground = LabTheme.Gold;
+            SetTag("BOX", LabTheme.Gold);
         }
         else
         {
-            _fuelBarFill.Background = AccentBlue;
-            _statusBadge.Background = FormatHelpers.GetFrozenBrush("#16A34A");
-            _statusText.Text = "OK";
-            _estLapsVal.Foreground = AccentSky;
+            _tankFill.Background = LabTheme.Text;
+            _lapsVal.Foreground = LabTheme.Text;
+            _statusTag.Visibility = Visibility.Collapsed;
+        }
+
+        UpdateRow(_avgRow, f.AvgLapBurn, mode.Equals("Avg", StringComparison.OrdinalIgnoreCase), f, mult, margin);
+        UpdateRow(_maxRow, f.MaxLapBurn, mode.Equals("Max", StringComparison.OrdinalIgnoreCase), f, mult, margin);
+        UpdateRow(_lastRow, f.LastLapBurn, mode.Equals("Last", StringComparison.OrdinalIgnoreCase), f, mult, margin);
+
+        _fillText.Text = f.EstRefuelSeconds > 0.1f ? $"PIT FILL ~{f.EstRefuelSeconds:0}s" : "PIT FILL --";
+        bool canSave = f.TargetBurnPerLap > 0.05f && f.RaceLapsRemaining > 0.1f && f.PitStopsRemaining > 0;
+        _saveText.Text = canSave ? $"NO-STOP BURN {f.TargetBurnPerLap * mult:0.00} {unit}/LAP" : "";
+    }
+
+    private void SetTag(string text, Brush brush)
+    {
+        _statusTag.BorderBrush = brush;
+        _statusText.Foreground = brush;
+        _statusText.Text = text;
+        _statusTag.Visibility = Visibility.Visible;
+    }
+
+    private static void UpdateRow(TableRow r, float burn, bool active, FuelTelemetry f, float mult, double marginLaps)
+    {
+        r.Container.Background = active ? LabTheme.PlayerRow : (Brush)r.Container.Tag;
+        r.Marker.Background = active ? LabTheme.Gold : Brushes.Transparent;
+        r.Mode.Foreground = active ? LabTheme.GoldText : LabTheme.Muted;
+
+        if (burn <= 0.05f)
+        {
+            r.Burn.Text = "--";
+            r.Laps.Text = "--";
+            r.Add.Text = "--";
+            r.Add.Foreground = LabTheme.Muted;
+            return;
+        }
+
+        r.Burn.Text = $"{burn * mult:0.00}";
+        r.Laps.Text = $"{f.FuelLevelLiters / burn:0.0}";
+
+        if (f.RaceLapsRemaining <= 0.05f)
+        {
+            r.Add.Text = "--";
+            r.Add.Foreground = LabTheme.Muted;
+            return;
+        }
+
+        float add = (float)Math.Max(0.0, (f.RaceLapsRemaining + marginLaps) * burn - f.FuelLevelLiters);
+        if (add <= 0.1f)
+        {
+            r.Add.Text = "OK";
+            r.Add.Foreground = LabTheme.Green;
+        }
+        else
+        {
+            r.Add.Text = $"+{add * mult:0.0}";
+            r.Add.Foreground = active ? LabTheme.Gold : LabTheme.Text;
         }
     }
 }

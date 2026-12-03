@@ -141,8 +141,8 @@ public partial class HubWindow : Window
             .OrderBy(f => f, StringComparer.OrdinalIgnoreCase)
             .ToList();
 
-        string[] priorityUi = { "Segoe UI Variable Text", "Bahnschrift", "Rajdhani", "Exo 2", "Segoe UI", "Calibri", "Arial", "Trebuchet MS", "Verdana" };
-        string[] priorityMono = { "Cascadia Mono", "Consolas", "Bahnschrift", "Rajdhani", "Exo 2", "Orbitron", "Cascadia Code", "Lucida Console" };
+        string[] priorityUi = { "Bahnschrift", "Segoe UI Variable Text", "Rajdhani", "Exo 2", "Segoe UI", "Calibri", "Arial", "Trebuchet MS", "Verdana" };
+        string[] priorityMono = { "Bahnschrift", "Cascadia Mono", "Consolas", "Rajdhani", "Exo 2", "Orbitron", "Cascadia Code", "Lucida Console" };
 
         var uiList = priorityUi.Where(p => installed.Contains(p, StringComparer.OrdinalIgnoreCase))
             .Concat(installed.Where(f => !priorityUi.Contains(f, StringComparer.OrdinalIgnoreCase)))
@@ -538,6 +538,7 @@ public partial class HubWindow : Window
             RelShowLicCheck.IsChecked = _settings.ShowRelativeLicense;
 
             StdShowHeaderCheck.IsChecked = _settings.ShowStandingsHeader;
+            StdHideQualiCheck.IsChecked = _settings.HideStandingsDuringQualify;
             StdShowNumCheck.IsChecked = _settings.ShowStandingsCarNumber;
             StdShowPosDeltaCheck.IsChecked = _settings.ShowStandingsPosDelta;
             StdShowTireCheck.IsChecked = _settings.ShowStandingsTireCompound;
@@ -577,7 +578,7 @@ public partial class HubWindow : Window
             AutoHideOutOfSimCheck.IsChecked = _settings.AutoHideOutOfSim;
             AutoCheckUpdatesCheck.IsChecked = _settings.AutoCheckUpdates;
             ImperialUnitsCheck.IsChecked = _settings.UseImperialUnits;
-            FuelMarginText.Text = $"+{_settings.FuelSafetyMarginLaps:0.0} L";
+            FuelMarginText.Text = $"+{_settings.FuelSafetyMarginLaps:0.0} кр";
             UpdateFuelModeButtons();
 
             UiFontCombo.SelectedItem = _settings.UiFontFamily;
@@ -776,6 +777,7 @@ public partial class HubWindow : Window
         _settings.ShowRelativeLicense = RelShowLicCheck.IsChecked == true;
 
         _settings.ShowStandingsHeader = StdShowHeaderCheck.IsChecked == true;
+        _settings.HideStandingsDuringQualify = StdHideQualiCheck.IsChecked == true;
         _settings.ShowStandingsCarNumber = StdShowNumCheck.IsChecked == true;
         _settings.ShowStandingsPosDelta = StdShowPosDeltaCheck.IsChecked == true;
         _settings.ShowStandingsTireCompound = StdShowTireCheck.IsChecked == true;
@@ -820,14 +822,14 @@ public partial class HubWindow : Window
     private void FuelMarginMinus_Click(object sender, RoutedEventArgs e)
     {
         _settings.FuelSafetyMarginLaps = Math.Max(0.0, Math.Round(_settings.FuelSafetyMarginLaps - 0.5, 1));
-        FuelMarginText.Text = $"+{_settings.FuelSafetyMarginLaps:0.0} L";
+        FuelMarginText.Text = $"+{_settings.FuelSafetyMarginLaps:0.0} кр";
         _onSettingsChanged();
     }
 
     private void FuelMarginPlus_Click(object sender, RoutedEventArgs e)
     {
         _settings.FuelSafetyMarginLaps = Math.Min(5.0, Math.Round(_settings.FuelSafetyMarginLaps + 0.5, 1));
-        FuelMarginText.Text = $"+{_settings.FuelSafetyMarginLaps:0.0} L";
+        FuelMarginText.Text = $"+{_settings.FuelSafetyMarginLaps:0.0} кр";
         _onSettingsChanged();
     }
 

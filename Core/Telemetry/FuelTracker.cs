@@ -63,7 +63,7 @@ public sealed class FuelTracker
             {
                 _lastLap = currentLap;
                 _lapStartFuel = fuelLiters;
-                _pittedOnCurrentLap = isOnPitRoad;
+                _pittedOnCurrentLap = isOnPitRoad || lapDistPct > 0.05f; // baseline taken mid-lap: first partial lap is not a full-lap burn
             }
             else if (currentLap > _lastLap)
             {
@@ -90,6 +90,7 @@ public sealed class FuelTracker
                 Reset();
                 _lastLap = currentLap;
                 _lapStartFuel = fuelLiters;
+                _pittedOnCurrentLap = isOnPitRoad || lapDistPct > 0.05f;
             }
         }
 
@@ -152,6 +153,13 @@ public sealed class FuelTracker
         // Fixed-lap race (iRacing uses 32767 for unlimited laps in timed races)
         if (sessionLapsRemain > 0 && sessionLapsRemain < 30000)
             return Math.Max(0f, (sessionLapsRemain - 1) + lapFractionLeft);
+
+        // Unlimited time sentinel (Test Drive / open practice reports ~604800 s)
+        if (sessionTimeRemainSec >= 600000) return 0f;
+
+        // Timed race: when the clock hits 0 you still have to finish the lap you are on
+        if (sessionTimeRemainSec <= 0 && sessionLapsRemain >= 30000 && estLapTimeSec > 10f)
+            return lapFractionLeft;
 
         // Timed race
         if (sessionTimeRemainSec > 0 && estLapTimeSec > 10f)

@@ -8,6 +8,7 @@ using System.Windows.Media;
 using System.Windows.Media.Effects;
 using ApexHUD.Core.Native;
 using ApexHUD.Core.Settings;
+using ApexHUD.Core.Theme;
 using Forms = System.Windows.Forms;
 
 namespace ApexHUD.Windows;
@@ -83,11 +84,9 @@ public abstract class OverlayWindowBase : Window
         return eff;
     }
 
-    protected bool IsIRacingNative =>
-        string.Equals(Settings.UiSkin, "IRacingNative", StringComparison.OrdinalIgnoreCase);
-
-    protected Effect? GetActiveShadow() => IsIRacingNative ? null : HudTextShadow;
-    protected CornerRadius GetCardRadius() => new(IsIRacingNative ? 6 : 4);
+    // Lab design is flat (no text shadow) with 6px card corners.
+    protected Effect? GetActiveShadow() => null;
+    protected CornerRadius GetCardRadius() => new(6);
 
     public event Action? LayoutChangedByUser;
     public event Action<string>? WidgetSelected;
@@ -417,6 +416,7 @@ public abstract class OverlayWindowBase : Window
         }
 
         ClampToMonitorBounds(saveToSettings: true);
+        PersistPositionIfNotShownYet();
         LayoutChangedByUser?.Invoke();
     }
 
@@ -436,7 +436,17 @@ public abstract class OverlayWindowBase : Window
         }
 
         ClampToMonitorBounds(saveToSettings: true);
+        PersistPositionIfNotShownYet();
         LayoutChangedByUser?.Invoke();
+    }
+
+    /// <summary>ClampToMonitorBounds is a no-op before the first Show(); still save Hub snap/nudge so it is not lost.</summary>
+    private void PersistPositionIfNotShownYet()
+    {
+        if (_initialized || double.IsNaN(Left) || double.IsNaN(Top)) return;
+        var layout = Settings.GetWidget(WidgetKey);
+        layout.Left = Left;
+        layout.Top = Top;
     }
 
     private Grid BuildResizeHandles()
@@ -597,40 +607,36 @@ public abstract class OverlayWindowBase : Window
 
     protected FontFamily GetUiFont()
     {
-        string f = string.IsNullOrWhiteSpace(Settings.UiFontFamily) ? "Segoe UI Variable Text" : Settings.UiFontFamily;
-        return new FontFamily($"{f}, Segoe UI");
+        string f = string.IsNullOrWhiteSpace(Settings.UiFontFamily) ? AppSettings.DefaultUiFont : Settings.UiFontFamily;
+        return new FontFamily($"{f}, Bahnschrift, Segoe UI");
     }
 
     protected FontFamily GetMonoFont()
     {
-        string f = string.IsNullOrWhiteSpace(Settings.MonoFontFamily) ? "Cascadia Mono" : Settings.MonoFontFamily;
-        return new FontFamily($"{f}, Consolas");
+        string f = string.IsNullOrWhiteSpace(Settings.MonoFontFamily) ? AppSettings.DefaultMonoFont : Settings.MonoFontFamily;
+        return new FontFamily($"{f}, Bahnschrift, Consolas");
     }
 
+    /// <summary>Panel/card background of the Lab design; alpha follows Settings.BackgroundOpacity.</summary>
     protected SolidColorBrush MakeBackdropBrush(double multiplier = 1.0, byte? r = null, byte? g = null, byte? b = null)
     {
-        byte cr = r ?? (byte)(IsIRacingNative ? 0x1E : 0x0B);
-        byte cg = g ?? (byte)(IsIRacingNative ? 0x20 : 0x0E);
-        byte cb = b ?? (byte)(IsIRacingNative ? 0x26 : 0x14);
-        double alpha = Math.Clamp(Settings.BackgroundOpacity * multiplier, 0.0, 0.96);
-        var brush = new SolidColorBrush(Color.FromArgb((byte)Math.Round(alpha * 255.0), cr, cg, cb));
-        brush.Freeze();
-        return brush;
+        double alpha = Math.Clamp(Settings.BackgroundOpacity * multiplier, 0.0, 0.97);
+        return LabTheme.Rgb(r ?? LabTheme.PanelR, g ?? LabTheme.PanelG, b ?? LabTheme.PanelB, alpha);
     }
 
-    protected SolidColorBrush MakeBorderBrush()
+    /// <summary>Row backgrounds stay a touch more opaque than the card so text keeps contrast over bright track.</summary>
+    protected SolidColorBrush MakeRowBrush(bool alternate)
     {
-        if (IsIRacingNative)
-        {
-            var b = new SolidColorBrush(Color.FromArgb(0xB8, 0x33, 0x37, 0x42));
-            b.Freeze();
-            return b;
-        }
-        double alpha = Math.Clamp(Settings.BackgroundOpacity * 0.34, 0.06, 0.28);
-        var brush = new SolidColorBrush(Color.FromArgb((byte)Math.Round(alpha * 255.0), 0xFF, 0xFF, 0xFF));
-        brush.Freeze();
-        return brush;
+        double alpha = Math.Clamp(Settings.BackgroundOpacity * 1.06 + 0.04, 0.0, 0.98);
+        return alternate
+            ? LabTheme.Rgb(LabTheme.Row2R, LabTheme.Row2G, LabTheme.Row2B, alpha)
+            : LabTheme.Rgb(LabTheme.RowR, LabTheme.RowG, LabTheme.RowB, alpha);
     }
+
+    protected SolidColorBrush MakeRowGapBrush()
+        => LabTheme.Rgb(LabTheme.LineR, LabTheme.LineG, LabTheme.LineB, Math.Clamp(Settings.BackgroundOpacity, 0.0, 0.97));
+
+    protected SolidColorBrush MakeBorderBrush() => LabTheme.CardEdge;
 
     protected virtual void OnAppearanceUpdated() { }
 

@@ -32,6 +32,8 @@ public partial class App : Application
     private DispatcherTimer? _topmostTimer;
     private DispatcherTimer? _focusPollTimer;
     private Mutex? _instanceMutex;
+    private bool _errorBoxOpen;
+    private DateTime _lastErrorBoxUtc = DateTime.MinValue;
     private EventWaitHandle? _showHubEvent;
     private EventWaitHandle? _quitEvent;
     private volatile bool _shuttingDown;
@@ -45,6 +47,7 @@ public partial class App : Application
     private int _frameCounter;
     private bool _lastConnected;
     private bool _lastIsDriving;
+    private bool _lastQualifyRunning;
 
     protected override void OnStartup(StartupEventArgs e)
     {
@@ -56,10 +59,21 @@ public partial class App : Application
 
         DispatcherUnhandledException += (_, exArgs) =>
         {
-            LogCrash(exArgs.Exception);
-            MessageBox.Show($"ApexHUD error:\n{exArgs.Exception.Message}\n\nLog: %AppData%\\ApexHUD\\crash.log",
-                "ApexHUD", MessageBoxButton.OK, MessageBoxImage.Error);
             exArgs.Handled = true;
+            LogCrash(exArgs.Exception);
+            // A per-frame exception must not stack modal boxes over iRacing: show at most one, then rate-limit.
+            if (_errorBoxOpen || (DateTime.UtcNow - _lastErrorBoxUtc).TotalSeconds < 60) return;
+            _errorBoxOpen = true;
+            try
+            {
+                MessageBox.Show($"ApexHUD error:\n{exArgs.Exception.Message}\n\nLog: %AppData%\\ApexHUD\\crash.log",
+                    "ApexHUD", MessageBoxButton.OK, MessageBoxImage.Error);
+            }
+            finally
+            {
+                _errorBoxOpen = false;
+                _lastErrorBoxUtc = DateTime.UtcNow;
+            }
         };
         AppDomain.CurrentDomain.UnhandledException += (_, exArgs) =>
         {
@@ -225,6 +239,11 @@ public partial class App : Application
         if (layout.HideWhenNotDriving && !_settings.DemoMode && _settings.Locked && !_lastIsDriving)
             return false;
 
+        // Qualifying in progress: no live standings, only the final classification after the session ends.
+        if (widgetKey == "Standings" && _settings.HideStandingsDuringQualify && _lastQualifyRunning
+            && !_settings.DemoMode && _settings.Locked)
+            return false;
+
         return true;
     }
 
@@ -237,6 +256,8 @@ public partial class App : Application
         bool wasDriving = _lastIsDriving;
         _lastConnected = snap.IsConnected;
         _lastIsDriving = snap.IsDriving;
+        _lastQualifyRunning = snap.IsConnected && !snap.IsDemo
+            && snap.Session.IsQualifySession && !snap.Session.IsSessionFinished;
 
         if (!wasDriving && snap.IsDriving && !snap.IsDemo)
             _inputsWin.ResetLiveTrace();
@@ -411,7 +432,15 @@ public partial class App : Application
                     {
                         try { if (!proc.HasExited) proc.Kill(); } catch { }
                     }
-                    _instanceMutex.WaitOne(1500);
+                    if (!_instanceMutex.WaitOne(1500))
+                    {
+                        // Old instance survived (elevated / hung): never run two overlay sets side by side
+                        _instanceMutex.Dispose();
+                        _instanceMutex = null;
+                        MessageBox.Show("ApexHUD is already running and could not be closed.\nClose it from the tray icon and start again.",
+                            "ApexHUD", MessageBoxButton.OK, MessageBoxImage.Warning);
+                        return false;
+                    }
                 }
             }
             catch (AbandonedMutexException)
@@ -449,7 +478,7 @@ public partial class App : Application
                 }
                 catch
                 {
-                    return true;
+                    // Can't inspect it (e.g. elevated): assume same build rather than killing it
                 }
             }
         }

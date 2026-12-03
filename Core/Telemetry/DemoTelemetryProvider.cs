@@ -171,6 +171,17 @@ public sealed class DemoTelemetryProvider
             BuildDemoGroup(1, "LMP2", "#38BDF8", _cars.Where(c => c.ClassId == 1).ToList())
         };
 
+        // Relative shows the same projected ±iR as Standings
+        var irDeltaByCar = standings.SelectMany(g => g.Drivers).ToDictionary(d => d.CarIdx, d => d.ProjectedIRDelta);
+        foreach (var r in relative)
+        {
+            if (irDeltaByCar.TryGetValue(r.CarIdx, out int d))
+            {
+                r.ProjectedIRDelta = d;
+                r.HasIRDelta = true;
+            }
+        }
+
         // Radar: cycle Rear Approach (golden dome) -> Car Right -> 3 Wide -> Car Left!
         double radarCycle = _simTime % 10.0;
         var radar = new RadarTelemetry();

@@ -30,8 +30,13 @@ public sealed class AppSettings
     public double HudFontScale { get; set; } = 1.05;      // 0.80 .. 1.35 internal font size multiplier
     public double BackgroundOpacity { get; set; } = 0.82;
     public string ThemePreset { get; set; } = "IRacingNative";
-    public string UiFontFamily { get; set; } = "Segoe UI Variable Text";
-    public string MonoFontFamily { get; set; } = "Cascadia Mono";
+    public const string DefaultUiFont = "Bahnschrift";
+    public const string DefaultMonoFont = "Bahnschrift";
+    /// <summary>Overlay design generation. 2 = "Lab" redesign (Bahnschrift, charcoal rows, chips).</summary>
+    public const int CurrentDesignVersion = 2;
+    public int DesignVersion { get; set; } = CurrentDesignVersion;
+    public string UiFontFamily { get; set; } = DefaultUiFont;
+    public string MonoFontFamily { get; set; } = DefaultMonoFont;
 
     // Units & Fuel Strategy
     public bool UseImperialUnits { get; set; } = false;
@@ -50,6 +55,8 @@ public sealed class AppSettings
     // Standings toggles
     public int StandingsMaxRows { get; set; } = 10;
     public bool ShowStandingsHeader { get; set; } = true;
+    /// <summary>Hide Standings while a qualifying session is running; show classification once it has finished.</summary>
+    public bool HideStandingsDuringQualify { get; set; } = true;
     public bool ShowStandingsCarNumber { get; set; } = true;
     public bool ShowStandingsPosDelta { get; set; } = true;
     public bool ShowStandingsTireCompound { get; set; } = true;
@@ -175,6 +182,7 @@ public sealed class AppSettings
                     if (!json.Contains("ShowRelativeCarNumber")) loaded.ShowRelativeCarNumber = true;
                     if (!json.Contains("ShowRelativePaceDelta")) loaded.ShowRelativePaceDelta = true;
                     if (!json.Contains("ShowStandingsHeader")) loaded.ShowStandingsHeader = true;
+                    if (!json.Contains("HideStandingsDuringQualify")) loaded.HideStandingsDuringQualify = true;
                     if (!json.Contains("ShowStandingsCarNumber")) loaded.ShowStandingsCarNumber = true;
                     if (!json.Contains("ShowStandingsIRating")) loaded.ShowStandingsIRating = true;
                     if (!json.Contains("ShowStandingsPosDelta")) loaded.ShowStandingsPosDelta = true;
@@ -185,8 +193,16 @@ public sealed class AppSettings
                     if (!json.Contains("ShowInputsElectronics")) loaded.ShowInputsElectronics = true;
                     if (!json.Contains("ShowInputsDeltaBar")) loaded.ShowInputsDeltaBar = true;
                     if (!json.Contains("ShowInputsCornerSpeed")) loaded.ShowInputsCornerSpeed = true;
-                    if (string.IsNullOrWhiteSpace(loaded.UiFontFamily)) loaded.UiFontFamily = "Segoe UI Variable Text";
-                    if (string.IsNullOrWhiteSpace(loaded.MonoFontFamily)) loaded.MonoFontFamily = "Cascadia Mono";
+                    if (string.IsNullOrWhiteSpace(loaded.UiFontFamily)) loaded.UiFontFamily = DefaultUiFont;
+                    if (string.IsNullOrWhiteSpace(loaded.MonoFontFamily)) loaded.MonoFontFamily = DefaultMonoFont;
+
+                    // One-time move to the Lab redesign: old default fonts (Segoe + Cascadia) -> Bahnschrift.
+                    if (!json.Contains("DesignVersion") || loaded.DesignVersion < CurrentDesignVersion)
+                    {
+                        if (loaded.UiFontFamily == "Segoe UI Variable Text") loaded.UiFontFamily = DefaultUiFont;
+                        if (loaded.MonoFontFamily == "Cascadia Mono") loaded.MonoFontFamily = DefaultMonoFont;
+                        loaded.DesignVersion = CurrentDesignVersion;
+                    }
                     if (string.IsNullOrWhiteSpace(loaded.FuelCalcMode)) loaded.FuelCalcMode = "Avg";
                     if (loaded.StandingsMaxRows < 4) loaded.StandingsMaxRows = 10;
                     if (loaded.RelativeCarsEachSide < 1) loaded.RelativeCarsEachSide = 4;
@@ -218,7 +234,10 @@ public sealed class AppSettings
                 Directory.CreateDirectory(dir);
 
             string json = JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true });
-            File.WriteAllText(SettingsPath, json);
+            // Atomic write: a crash mid-save must never leave truncated JSON (Load() would reset every layout)
+            string tmp = SettingsPath + ".tmp";
+            File.WriteAllText(tmp, json);
+            File.Move(tmp, SettingsPath, overwrite: true);
         }
         catch { }
     }

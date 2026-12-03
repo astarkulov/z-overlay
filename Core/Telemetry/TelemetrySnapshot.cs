@@ -114,6 +114,8 @@ public sealed class RelativeEntry
     public string LicenseText { get; set; } = "A 3.5";
     public string LicenseColorHex { get; set; } = "#2563EB";
     public int IRating { get; set; }
+    public int ProjectedIRDelta { get; set; }     // race only, same estimate as Standings
+    public bool HasIRDelta { get; set; }
     public float GapSeconds { get; set; }         // + ahead, - behind
     public float LastLapSeconds { get; set; }
     public float PaceDeltaVsPlayerSec { get; set; } // + slower than you, - faster than you
@@ -187,6 +189,10 @@ public sealed class SessionHeaderTelemetry
     public string TrackName { get; set; } = "Disconnected";
     public string SessionType { get; set; } = "WAIT";
     public bool IsRaceSession { get; set; } = true;
+    public bool IsQualifySession { get; set; }
+    /// <summary>irsdk_SessionState: 0 invalid, 1 get in car, 2 warmup, 3 parade laps, 4 racing, 5 checkered, 6 cool down.</summary>
+    public int SessionState { get; set; }
+    public bool IsSessionFinished => SessionState >= 5;
     public int CurrentLap { get; set; }
     public int TotalLaps { get; set; }
     public double TimeRemainingSeconds { get; set; }

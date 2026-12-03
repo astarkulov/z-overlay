@@ -41,7 +41,7 @@ public static class UpdateService
     public const string ReleasesPageUrl = $"https://github.com/{RepoOwner}/{RepoName}/releases/latest";
 
     private static readonly HttpClient ApiHttp = CreateHttpClient(TimeSpan.FromSeconds(8));
-    private static readonly HttpClient DownloadHttp = CreateHttpClient(TimeSpan.FromMinutes(3));
+    private static readonly HttpClient DownloadHttp = CreateHttpClient(TimeSpan.FromMinutes(15)); // self-contained exe is ~70 MB
 
     private static HttpClient CreateHttpClient(TimeSpan timeout)
     {

@@ -6,444 +6,247 @@ using System.Windows.Media;
 using ApexHUD.Controls;
 using ApexHUD.Core.Settings;
 using ApexHUD.Core.Telemetry;
+using ApexHUD.Core.Theme;
 
 namespace ApexHUD.Windows;
 
 /// <summary>
-/// Dynamic auto-width Relative overlay (zero wasted horizontal space via SharedSizeGroup),
-/// maximum-legibility bold typography scaled by HudFontScale, and full column/header modularity.
+/// Relative (Lab design): header bar (SOF / incidents / track / flag), pooled rows with dark position cell,
+/// slanted class stripe, car number, driver + PIT/OUT/OFF tag, split licence chip, white iRating chip with
+/// projected ±iR, pace delta and gap; footer bar with session clock and lap counter.
+/// Column widths are shared across rows (SharedSizeGroup) so names never truncate and nothing jumps.
 /// </summary>
 public sealed class RelativeWindow : OverlayWindowBase
 {
     private const int MaxRowPool = 13;
 
-    private readonly Border _outerBorder;
-    private readonly StackPanel _rootStack;
-    private readonly Border _headerHost;
-    private readonly Grid _headerGrid;
-    private readonly TextBlock _titleText;
-    private readonly TextBlock _sofText;
-    private readonly HudMetricIcon _incIcon;
-    private readonly TextBlock _incText;
-    private readonly TextBlock _trackTempText;
-    private readonly TextBlock _airTempText;
-    private readonly Border _wetBadge;
-    private readonly Border _flagBadge;
-    private readonly HudMetricIcon _flagIcon;
-    private readonly TextBlock _flagText;
+    private readonly Border _card;
+    private readonly StackPanel _root;
+    private readonly Grid _header;
+    private readonly Grid _footer;
+    private readonly StackPanel _rowsHost;
     private readonly List<RowVisual> _rows = new(MaxRowPool);
 
-    private static readonly SolidColorBrush BgPlayerCarbon = FormatHelpers.GetFrozenBrush("#4D2563EB");
-    private static readonly SolidColorBrush BgPlayerNative = FormatHelpers.GetFrozenBrush("#22F2B830");
-    private static readonly SolidColorBrush BgRowAltCarbon = FormatHelpers.GetFrozenBrush("#12FFFFFF");
-    private static readonly SolidColorBrush NativeRowDivider = FormatHelpers.GetFrozenBrush("#FF2C303A");
-    private static readonly SolidColorBrush Hairline = FormatHelpers.GetFrozenBrush("#22FFFFFF");
-    private static readonly SolidColorBrush TextWhite = FormatHelpers.GetFrozenBrush("#FFFFFF");
-    private static readonly SolidColorBrush TextSoft = FormatHelpers.GetFrozenBrush("#E6EDF7");
-    private static readonly SolidColorBrush TextMuted = FormatHelpers.GetFrozenBrush("#CBD5E1");
-    private static readonly SolidColorBrush NativeCarNumMuted = FormatHelpers.GetFrozenBrush("#9CA3AF");
-    private static readonly SolidColorBrush DarkText = FormatHelpers.GetFrozenBrush("#111318");
-    private static readonly SolidColorBrush IRacingGold = FormatHelpers.GetFrozenBrush("#F2B830");
-    private static readonly SolidColorBrush IRacingGoldBright = FormatHelpers.GetFrozenBrush("#F5C84C");
-    private static readonly SolidColorBrush LapAheadBrush = FormatHelpers.GetFrozenBrush("#FF6B81");
-    private static readonly SolidColorBrush LapDownBrush = FormatHelpers.GetFrozenBrush("#60A5FA");
-    private static readonly SolidColorBrush PlayerAccentCarbon = FormatHelpers.GetFrozenBrush("#93C5FD");
-    private static readonly SolidColorBrush FasterRed = FormatHelpers.GetFrozenBrush("#FF5A6E");
-    private static readonly SolidColorBrush SlowerGreen = FormatHelpers.GetFrozenBrush("#4ADE80");
-    private static readonly SolidColorBrush PitTagBg = FormatHelpers.GetFrozenBrush("#FFF2B830");
-    private static readonly SolidColorBrush OutTagBg = FormatHelpers.GetFrozenBrush("#FF0284C7");
-    private static readonly SolidColorBrush OffTagBg = FormatHelpers.GetFrozenBrush("#FFDC2626");
-    private static readonly SolidColorBrush AmberText = FormatHelpers.GetFrozenBrush("#FCD34D");
-    private static readonly SolidColorBrush CarNumBoxBg = FormatHelpers.GetFrozenBrush("#24FFFFFF");
+    private readonly TextBlock _sofCap, _sofVal, _incCap, _incVal, _trackCap, _trackVal, _wetTag, _flagText;
+    private readonly TextBlock _sessCap, _sessVal, _lapCap, _lapVal;
 
     private sealed class RowVisual
     {
         public Border Container = null!;
-        public Grid RowGrid = null!;
-        public Border ClassBar = null!;
-        public Border PosPill = null!;
+        public Grid Grid = null!;
+        public Border PosCell = null!;
         public TextBlock Pos = null!;
-        public Border CarNumBox = null!;
+        public Border Stripe = null!;
         public TextBlock CarNum = null!;
-        public CarBrandIcon BrandIcon = null!;
+        public CarBrandIcon Brand = null!;
         public TextBlock Name = null!;
-        public Border StatusBadge = null!;
-        public HudMetricIcon StatusIcon = null!;
-        public TextBlock StatusText = null!;
-        public Border LicBadge = null!;
-        public TextBlock LicText = null!;
-        public TextBlock IRating = null!;
-        public TextBlock PaceDelta = null!;
+        public Border Tag = null!;
+        public TextBlock TagText = null!;
+        public Border LicChip = null!;
+        public TextBlock LicSr = null!;
+        public Border LicLetterBox = null!;
+        public TextBlock LicLetter = null!;
+        public Border IrChip = null!;
+        public TextBlock Ir = null!;
+        public TextBlock IrDelta = null!;
+        public TextBlock Pace = null!;
         public TextBlock Gap = null!;
     }
 
     public RelativeWindow(AppSettings settings) : base("Relative", settings)
     {
-        _outerBorder = new Border
-        {
-            BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(4),
-            SnapsToDevicePixels = true
-        };
+        _card = new Border { BorderThickness = new Thickness(1), SnapsToDevicePixels = true, ClipToBounds = true };
+        _root = new StackPanel();
+        Grid.SetIsSharedSizeScope(_root, true);
 
-        _rootStack = new StackPanel { Effect = GetActiveShadow() };
-        Grid.SetIsSharedSizeScope(_rootStack, true);
+        // Header bar: SOF · INC ........ TRACK · WET · FLAG
+        _header = MakeBar();
+        var hl = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        (_sofCap, _sofVal) = AddMetric(hl, "SOF");
+        (_incCap, _incVal) = AddMetric(hl, "INC");
+        Grid.SetColumn(hl, 0);
+        _header.Children.Add(hl);
 
-        _headerGrid = new Grid { Margin = new Thickness(3, 1, 3, 1) };
-        _headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        _headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        _headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        _headerGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        var hr = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        (_trackCap, _trackVal) = AddMetric(hr, "TRACK");
+        _wetTag = new TextBlock { Text = "WET", Foreground = LabTheme.BlueText, FontWeight = FontWeights.Bold, Margin = new Thickness(0, 0, 10, 0), Visibility = Visibility.Collapsed, VerticalAlignment = VerticalAlignment.Center };
+        hr.Children.Add(_wetTag);
+        _flagText = new TextBlock { FontWeight = FontWeights.Bold, VerticalAlignment = VerticalAlignment.Center };
+        hr.Children.Add(_flagText);
+        Grid.SetColumn(hr, 2);
+        _header.Children.Add(hr);
+        _root.Children.Add(_header);
 
-        _titleText = new TextBlock
-        {
-            Text = "Relative",
-            FontSize = 12,
-            FontWeight = FontWeights.Bold,
-            Foreground = TextWhite,
-            VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(1, 0, 6, 0)
-        };
-        Grid.SetColumn(_titleText, 0);
-        _headerGrid.Children.Add(_titleText);
-
-        var metaPanel = new StackPanel
-        {
-            Orientation = Orientation.Horizontal,
-            VerticalAlignment = VerticalAlignment.Center
-        };
-
-        _sofText = MakeHeaderText("--");
-        metaPanel.Children.Add(MakeIconMetric(new HudMetricIcon(HudIconKind.Trophy, "#FCD34D", 12), _sofText));
-
-        _incIcon = new HudMetricIcon(HudIconKind.Warning, "#CBD5E1", 12);
-        _incText = MakeHeaderText("0/17");
-        metaPanel.Children.Add(MakeIconMetric(_incIcon, _incText));
-
-        _trackTempText = MakeHeaderText("--°");
-        metaPanel.Children.Add(MakeIconMetric(new HudMetricIcon(HudIconKind.TrackTemp, "#FB923C", 12), _trackTempText));
-
-        _airTempText = MakeHeaderText("--°");
-        metaPanel.Children.Add(MakeIconMetric(new HudMetricIcon(HudIconKind.AirTemp, "#67E8F9", 12), _airTempText));
-
-        Grid.SetColumn(metaPanel, 1);
-        _headerGrid.Children.Add(metaPanel);
-
-        var wetStack = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        wetStack.Children.Add(new HudMetricIcon(HudIconKind.Raindrop, "#FFFFFF", 10.5) { Margin = new Thickness(0, 0, 2, 0) });
-        wetStack.Children.Add(new TextBlock { Text = "WET", FontSize = 10.5, FontWeight = FontWeights.Bold, Foreground = TextWhite, VerticalAlignment = VerticalAlignment.Center });
-        _wetBadge = new Border
-        {
-            Background = FormatHelpers.GetFrozenBrush("#2563EB"),
-            CornerRadius = new CornerRadius(2),
-            Padding = new Thickness(4, 0, 4, 0),
-            Margin = new Thickness(3, 1, 0, 1),
-            VerticalAlignment = VerticalAlignment.Center,
-            Visibility = Visibility.Collapsed,
-            Child = wetStack
-        };
-        Grid.SetColumn(_wetBadge, 2);
-        _headerGrid.Children.Add(_wetBadge);
-
-        _flagIcon = new HudMetricIcon(HudIconKind.Flag, "#FFFFFF", 10.5) { Margin = new Thickness(0, 0, 3, 0) };
-        _flagText = new TextBlock
-        {
-            Text = "LIVE",
-            FontSize = 11,
-            FontWeight = FontWeights.Bold,
-            Foreground = TextWhite,
-            VerticalAlignment = VerticalAlignment.Center
-        };
-        var flagStack = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        flagStack.Children.Add(_flagIcon);
-        flagStack.Children.Add(_flagText);
-        _flagBadge = new Border
-        {
-            CornerRadius = new CornerRadius(2),
-            Padding = new Thickness(4, 1, 4, 1),
-            Margin = new Thickness(3, 1, 0, 1),
-            VerticalAlignment = VerticalAlignment.Center,
-            Child = flagStack
-        };
-        Grid.SetColumn(_flagBadge, 3);
-        _headerGrid.Children.Add(_flagBadge);
-
-        _headerHost = new Border
-        {
-            BorderBrush = Hairline,
-            BorderThickness = new Thickness(0, 0, 0, 1),
-            Child = _headerGrid
-        };
-        _rootStack.Children.Add(_headerHost);
-
-        var rowsHost = new StackPanel { Margin = new Thickness(0) };
+        _rowsHost = new StackPanel();
         for (int i = 0; i < MaxRowPool; i++)
         {
-            var rv = CreateRowVisual();
+            var rv = CreateRow();
             _rows.Add(rv);
-            rowsHost.Children.Add(rv.Container);
+            _rowsHost.Children.Add(rv.Container);
         }
-        _rootStack.Children.Add(rowsHost);
+        _root.Children.Add(_rowsHost);
 
-        _outerBorder.Child = _rootStack;
-        AttachOverlayRoot(_outerBorder, "Relative");
+        // Footer bar: RACE 37:16 ........ LAP 11 / 27
+        _footer = MakeBar();
+        var fl = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        (_sessCap, _sessVal) = AddMetric(fl, "RACE");
+        Grid.SetColumn(fl, 0);
+        _footer.Children.Add(fl);
+        var fr = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        (_lapCap, _lapVal) = AddMetric(fr, "LAP", last: true);
+        Grid.SetColumn(fr, 2);
+        _footer.Children.Add(fr);
+        _root.Children.Add(_footer);
+
+        _card.Child = _root;
+        AttachOverlayRoot(_card, "Relative");
     }
 
-    private static StackPanel MakeIconMetric(HudMetricIcon icon, TextBlock tb)
+    private static Grid MakeBar()
     {
-        icon.Margin = new Thickness(0, 0, 2, 0);
-        var sp = new StackPanel
+        var g = new Grid { Margin = new Thickness(9, 3, 9, 3) };
+        g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star), MinWidth = 12 });
+        g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        return g;
+    }
+
+    private static (TextBlock Cap, TextBlock Val) AddMetric(Panel host, string caption, bool last = false)
+    {
+        var cap = LabTheme.MakeCaption(caption);
+        var val = new TextBlock
         {
-            Orientation = Orientation.Horizontal,
+            Foreground = LabTheme.Text,
+            FontWeight = FontWeights.Bold,
             VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(0, 0, 6, 0)
+            Margin = new Thickness(0, 0, last ? 0 : 12, 0)
         };
-        sp.Children.Add(icon);
-        sp.Children.Add(tb);
-        return sp;
+        host.Children.Add(cap);
+        host.Children.Add(val);
+        return (cap, val);
     }
 
-    private static TextBlock MakeHeaderText(string text) => new()
+    private static RowVisual CreateRow()
     {
-        Text = text,
-        FontSize = 12.5,
-        FontWeight = FontWeights.Bold,
-        Foreground = TextSoft,
-        VerticalAlignment = VerticalAlignment.Center
-    };
+        var rv = new RowVisual();
+        var g = new Grid { Height = 26 };
+        void Col(string group) => g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto, SharedSizeGroup = group });
+        Col("RPos"); Col("RStripe"); Col("RNum"); Col("RBrand"); Col("RName"); Col("RLic"); Col("RIr"); Col("RPace"); Col("RGap");
+        rv.Grid = g;
+
+        (rv.PosCell, rv.Pos) = LabTheme.MakePosCell();
+        Grid.SetColumn(rv.PosCell, 0);
+        g.Children.Add(rv.PosCell);
+
+        rv.Stripe = LabTheme.MakeClassStripe();
+        Grid.SetColumn(rv.Stripe, 1);
+        g.Children.Add(rv.Stripe);
+
+        rv.CarNum = new TextBlock { Foreground = LabTheme.Muted, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center, MinWidth = 30, Margin = new Thickness(0, 0, 4, 0) };
+        Grid.SetColumn(rv.CarNum, 2);
+        g.Children.Add(rv.CarNum);
+
+        rv.Brand = new CarBrandIcon { Width = 16, Height = 14, Margin = new Thickness(0, 0, 6, 0), VerticalAlignment = VerticalAlignment.Center };
+        Grid.SetColumn(rv.Brand, 3);
+        g.Children.Add(rv.Brand);
+
+        rv.Name = new TextBlock { FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center, MaxWidth = 210, TextTrimming = TextTrimming.CharacterEllipsis };
+        (rv.Tag, rv.TagText) = LabTheme.MakeStatusTag();
+        var nameStack = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0) };
+        nameStack.Children.Add(rv.Name);
+        nameStack.Children.Add(rv.Tag);
+        Grid.SetColumn(nameStack, 4);
+        g.Children.Add(nameStack);
+
+        (rv.LicChip, rv.LicSr, rv.LicLetterBox, rv.LicLetter) = LabTheme.MakeLicenseChip();
+        Grid.SetColumn(rv.LicChip, 5);
+        g.Children.Add(rv.LicChip);
+
+        (rv.IrChip, rv.Ir, rv.IrDelta) = LabTheme.MakeIrChip();
+        Grid.SetColumn(rv.IrChip, 6);
+        g.Children.Add(rv.IrChip);
+
+        rv.Pace = new TextBlock { FontWeight = FontWeights.Bold, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 0, 0) };
+        Grid.SetColumn(rv.Pace, 7);
+        g.Children.Add(rv.Pace);
+
+        rv.Gap = new TextBlock { FontWeight = FontWeights.Bold, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center, MinWidth = 46, TextAlignment = TextAlignment.Right, Margin = new Thickness(6, 0, 10, 0) };
+        Grid.SetColumn(rv.Gap, 8);
+        g.Children.Add(rv.Gap);
+
+        rv.Container = new Border { Child = g, Margin = new Thickness(0, 0, 0, 2), Visibility = Visibility.Collapsed };
+        return rv;
+    }
 
     protected override void OnAppearanceUpdated()
     {
-        if (_outerBorder == null) return;
-        bool native = IsIRacingNative;
+        if (_card == null) return;
 
-        _outerBorder.Background = MakeBackdropBrush(1.0);
-        _outerBorder.BorderBrush = MakeBorderBrush();
-        _outerBorder.CornerRadius = GetCardRadius();
-        _rootStack.Effect = GetActiveShadow();
+        _card.Background = MakeBackdropBrush();
+        _card.BorderBrush = MakeBorderBrush();
+        _card.CornerRadius = GetCardRadius();
+        _rowsHost.Background = MakeRowGapBrush();
+        _rowsHost.Margin = new Thickness(0);
 
-        // In iRacing Native: unified seamless charcoal card with gold uppercase title (no harsh dark header bar!)
-        _headerGrid.Background = native ? Brushes.Transparent : MakeBackdropBrush(1.18, 0x0F, 0x13, 0x1C);
-        _headerHost.BorderThickness = new Thickness(0, 0, 0, native ? 0 : 1);
-        _headerHost.Visibility = Settings.ShowRelativeHeader ? Visibility.Visible : Visibility.Collapsed;
+        bool bars = Settings.ShowRelativeHeader;
+        _header.Visibility = bars ? Visibility.Visible : Visibility.Collapsed;
+        _footer.Visibility = bars ? Visibility.Visible : Visibility.Collapsed;
 
-        var uiFont = GetUiFont();
-        var monoFont = GetMonoFont();
-
-        _titleText.Text = native ? "RELATIVE" : "Relative";
-        _titleText.Foreground = native ? IRacingGold : TextWhite;
-        _titleText.FontFamily = uiFont;
-        _titleText.FontSize = FontSz(12);
-        _sofText.FontFamily = monoFont;
-        _sofText.FontSize = FontSz(12.5);
-        _incText.FontFamily = monoFont;
-        _incText.FontSize = FontSz(12.5);
-        _trackTempText.FontFamily = monoFont;
-        _trackTempText.FontSize = FontSz(12.5);
-        _airTempText.FontFamily = monoFont;
-        _airTempText.FontSize = FontSz(12.5);
-        _flagText.FontFamily = uiFont;
-        _flagText.FontSize = FontSz(10.5);
-
-        double rowH = Math.Round(21 * Math.Max(1.0, Settings.HudFontScale * 0.92));
-
-        foreach (var rv in _rows)
+        var ui = GetUiFont();
+        var num = GetMonoFont();
+        foreach (var t in new[] { _sofCap, _incCap, _trackCap, _sessCap, _lapCap })
         {
-            rv.RowGrid.Height = rowH;
-            rv.CarNumBox.Visibility = Settings.ShowRelativeCarNumber ? Visibility.Visible : Visibility.Collapsed;
-            rv.CarNumBox.Background = native ? Brushes.Transparent : CarNumBoxBg;
-            rv.CarNumBox.Padding = native ? new Thickness(1, 0, 1, 0) : new Thickness(3, 0, 3, 0);
-            rv.BrandIcon.Visibility = Settings.ShowCarBrandIcons ? Visibility.Visible : Visibility.Collapsed;
-            rv.LicBadge.Visibility = Settings.ShowRelativeLicense ? Visibility.Visible : Visibility.Collapsed;
-            rv.IRating.Visibility = Settings.ShowRelativeIRating ? Visibility.Visible : Visibility.Collapsed;
-            rv.PaceDelta.Visibility = Settings.ShowRelativePaceDelta ? Visibility.Visible : Visibility.Collapsed;
-
-            rv.Name.FontFamily = uiFont;
-            rv.Name.FontSize = FontSz(12.5);
-            rv.StatusText.FontFamily = uiFont;
-            rv.StatusText.FontSize = FontSz(9.5);
-            rv.Pos.FontFamily = monoFont;
-            rv.Pos.FontSize = FontSz(12);
-            rv.CarNum.FontFamily = monoFont;
-            rv.CarNum.FontSize = FontSz(11.5);
-            rv.LicText.FontFamily = monoFont;
-            rv.LicText.FontSize = FontSz(10.5);
-            rv.IRating.FontFamily = monoFont;
-            rv.IRating.FontSize = FontSz(12);
-            rv.PaceDelta.FontFamily = monoFont;
-            rv.PaceDelta.FontSize = FontSz(11.5);
-            rv.Gap.FontFamily = monoFont;
-            rv.Gap.FontSize = FontSz(13);
+            t.FontFamily = ui;
+            t.FontSize = FontSz(10.5);
         }
-    }
-
-    private static RowVisual CreateRowVisual()
-    {
-        var rv = new RowVisual();
-
-        var grid = new Grid { Height = 20 };
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(3) });
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto, SharedSizeGroup = "RelPos" });
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto, SharedSizeGroup = "RelNum" });
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto, SharedSizeGroup = "RelBrand" });
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto, SharedSizeGroup = "RelName" });
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto, SharedSizeGroup = "RelStatus" });
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto, SharedSizeGroup = "RelLic" });
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto, SharedSizeGroup = "RelIR" });
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto, SharedSizeGroup = "RelPace" });
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto, SharedSizeGroup = "RelGap" });
-        rv.RowGrid = grid;
-
-        rv.ClassBar = new Border { Width = 3, Margin = new Thickness(0, 1, 0, 1), CornerRadius = new CornerRadius(1) };
-        Grid.SetColumn(rv.ClassBar, 0);
-        grid.Children.Add(rv.ClassBar);
-
-        rv.Pos = new TextBlock
+        foreach (var t in new[] { _sofVal, _incVal, _trackVal, _sessVal, _lapVal, _flagText, _wetTag })
         {
-            FontWeight = FontWeights.Bold,
-            HorizontalAlignment = HorizontalAlignment.Center,
-            VerticalAlignment = VerticalAlignment.Center
-        };
-        rv.PosPill = new Border
-        {
-            CornerRadius = new CornerRadius(2),
-            MinWidth = 18,
-            Padding = new Thickness(3, 0, 3, 0),
-            Margin = new Thickness(2, 1, 2, 1),
-            Child = rv.Pos
-        };
-        Grid.SetColumn(rv.PosPill, 1);
-        grid.Children.Add(rv.PosPill);
+            t.FontFamily = num;
+            t.FontSize = FontSz(12.5);
+        }
 
-        rv.CarNum = new TextBlock
+        double rowH = Math.Round(26 * Math.Max(1.0, Settings.HudFontScale * 0.95));
+        var rowA = MakeRowBrush(false);
+        var rowB = MakeRowBrush(true);
+        for (int i = 0; i < _rows.Count; i++)
         {
-            FontWeight = FontWeights.Bold,
-            Foreground = TextSoft,
-            HorizontalAlignment = HorizontalAlignment.Center,
-            VerticalAlignment = VerticalAlignment.Center
-        };
-        rv.CarNumBox = new Border
-        {
-            Background = FormatHelpers.GetFrozenBrush("#24FFFFFF"),
-            CornerRadius = new CornerRadius(2),
-            Padding = new Thickness(3, 0, 3, 0),
-            Margin = new Thickness(0, 1, 2, 1),
-            Child = rv.CarNum
-        };
-        Grid.SetColumn(rv.CarNumBox, 2);
-        grid.Children.Add(rv.CarNumBox);
+            var rv = _rows[i];
+            rv.Grid.Height = rowH;
+            rv.Container.Tag = i % 2 == 1 ? rowB : rowA;
+            rv.CarNum.Visibility = Settings.ShowRelativeCarNumber ? Visibility.Visible : Visibility.Collapsed;
+            rv.Brand.Visibility = Settings.ShowCarBrandIcons ? Visibility.Visible : Visibility.Collapsed;
+            rv.LicChip.Visibility = Settings.ShowRelativeLicense ? Visibility.Visible : Visibility.Collapsed;
+            rv.IrChip.Visibility = Settings.ShowRelativeIRating ? Visibility.Visible : Visibility.Collapsed;
+            rv.Pace.Visibility = Settings.ShowRelativePaceDelta ? Visibility.Visible : Visibility.Collapsed;
 
-        rv.BrandIcon = new CarBrandIcon { Width = 16, Height = 14, Margin = new Thickness(0, 0, 3, 0) };
-        Grid.SetColumn(rv.BrandIcon, 3);
-        grid.Children.Add(rv.BrandIcon);
-
-        rv.Name = new TextBlock
-        {
-            FontWeight = FontWeights.SemiBold,
-            VerticalAlignment = VerticalAlignment.Center,
-            MaxWidth = 190,
-            TextTrimming = TextTrimming.CharacterEllipsis,
-            Margin = new Thickness(0, 0, 5, 0)
-        };
-        Grid.SetColumn(rv.Name, 4);
-        grid.Children.Add(rv.Name);
-
-        rv.StatusIcon = new HudMetricIcon(HudIconKind.Wrench, "#FCD34D", 9) { Margin = new Thickness(0, 0, 2, 0) };
-        rv.StatusText = new TextBlock
-        {
-            FontWeight = FontWeights.Bold,
-            VerticalAlignment = VerticalAlignment.Center
-        };
-        var stStack = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        stStack.Children.Add(rv.StatusIcon);
-        stStack.Children.Add(rv.StatusText);
-        rv.StatusBadge = new Border
-        {
-            CornerRadius = new CornerRadius(2),
-            Padding = new Thickness(3, 0, 3, 0),
-            Margin = new Thickness(0, 1, 3, 1),
-            Visibility = Visibility.Collapsed,
-            Child = stStack
-        };
-        Grid.SetColumn(rv.StatusBadge, 5);
-        grid.Children.Add(rv.StatusBadge);
-
-        rv.LicText = new TextBlock
-        {
-            FontWeight = FontWeights.Bold,
-            Foreground = TextWhite,
-            HorizontalAlignment = HorizontalAlignment.Center,
-            VerticalAlignment = VerticalAlignment.Center
-        };
-        rv.LicBadge = new Border
-        {
-            CornerRadius = new CornerRadius(2),
-            Padding = new Thickness(3, 0, 3, 0),
-            Margin = new Thickness(0, 1, 3, 1),
-            Child = rv.LicText
-        };
-        Grid.SetColumn(rv.LicBadge, 6);
-        grid.Children.Add(rv.LicBadge);
-
-        rv.IRating = new TextBlock
-        {
-            FontWeight = FontWeights.SemiBold,
-            Foreground = TextSoft,
-            HorizontalAlignment = HorizontalAlignment.Right,
-            VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(0, 0, 4, 0)
-        };
-        Grid.SetColumn(rv.IRating, 7);
-        grid.Children.Add(rv.IRating);
-
-        rv.PaceDelta = new TextBlock
-        {
-            FontWeight = FontWeights.Bold,
-            HorizontalAlignment = HorizontalAlignment.Right,
-            VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(0, 0, 4, 0)
-        };
-        Grid.SetColumn(rv.PaceDelta, 8);
-        grid.Children.Add(rv.PaceDelta);
-
-        rv.Gap = new TextBlock
-        {
-            FontWeight = FontWeights.Bold,
-            HorizontalAlignment = HorizontalAlignment.Right,
-            VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(0, 0, 3, 0)
-        };
-        Grid.SetColumn(rv.Gap, 9);
-        grid.Children.Add(rv.Gap);
-
-        rv.Container = new Border
-        {
-            Child = grid,
-            Visibility = Visibility.Collapsed
-        };
-
-        return rv;
+            rv.Pos.FontFamily = num; rv.Pos.FontSize = FontSz(14);
+            rv.CarNum.FontFamily = num; rv.CarNum.FontSize = FontSz(12.5);
+            rv.Name.FontFamily = ui; rv.Name.FontSize = FontSz(14.5);
+            rv.TagText.FontFamily = ui; rv.TagText.FontSize = FontSz(10.5);
+            rv.LicSr.FontFamily = num; rv.LicSr.FontSize = FontSz(11.5);
+            rv.LicLetter.FontFamily = ui; rv.LicLetter.FontSize = FontSz(11.5);
+            rv.Ir.FontFamily = num; rv.Ir.FontSize = FontSz(12);
+            rv.IrDelta.FontFamily = num; rv.IrDelta.FontSize = FontSz(11.5);
+            rv.Pace.FontFamily = num; rv.Pace.FontSize = FontSz(12);
+            rv.Gap.FontFamily = num; rv.Gap.FontSize = FontSz(15);
+        }
     }
 
     public void UpdateData(TelemetrySnapshot snap)
     {
-        _sofText.Text = snap.Session.OverallSof > 0
-            ? FormatHelpers.FormatIRating(snap.Session.OverallSof)
-            : "--";
+        var s = snap.Session;
+        _sofVal.Text = s.OverallSof > 0 ? FormatHelpers.FormatIRating(s.OverallSof) : "--";
+        _incVal.Text = s.IncidentLimit > 0 ? $"{s.Incidents} / {s.IncidentLimit}" : $"{s.Incidents}x";
+        _incVal.Foreground = s.IncidentLimit > 0 && s.Incidents >= s.IncidentLimit - 4 ? LabTheme.Red
+            : s.Incidents > 0 ? LabTheme.Gold : LabTheme.Text;
+        _trackVal.Text = $"{s.TrackTempC:0}°";
+        _wetTag.Visibility = s.IsWetTrack ? Visibility.Visible : Visibility.Collapsed;
+        UpdateFlag(snap);
 
-        _incText.Text = $"{snap.Session.Incidents}/{snap.Session.IncidentLimit}x";
-        bool incHigh = snap.Session.IncidentLimit > 0 && snap.Session.Incidents >= snap.Session.IncidentLimit - 4;
-        var incBrush = incHigh ? FasterRed : snap.Session.Incidents > 0 ? AmberText : TextSoft;
-        _incIcon.Tint = incBrush;
-        _incText.Foreground = incBrush;
+        _sessCap.Text = string.IsNullOrWhiteSpace(s.SessionType) ? "SESSION" : s.SessionType;
+        _sessVal.Text = FormatHelpers.FormatTimeRemaining(s.TimeRemainingSeconds);
+        _lapVal.Text = s.TotalLaps > 0 ? $"{s.CurrentLap} / {s.TotalLaps}" : $"{s.CurrentLap}";
 
-        _trackTempText.Text = $"{snap.Session.TrackTempC:0}°";
-        _airTempText.Text = $"{snap.Session.AirTempC:0}°";
-        _wetBadge.Visibility = snap.Session.IsWetTrack ? Visibility.Visible : Visibility.Collapsed;
-
-        UpdateFlagBadge(snap);
-
-        bool native = IsIRacingNative;
         int count = Math.Min(MaxRowPool, snap.Relative.Count);
         for (int i = 0; i < MaxRowPool; i++)
         {
@@ -456,143 +259,82 @@ public sealed class RelativeWindow : OverlayWindowBase
 
             var e = snap.Relative[i];
             rv.Container.Visibility = Visibility.Visible;
+            rv.Container.Background = e.IsPlayer ? LabTheme.PlayerRow : (Brush)rv.Container.Tag;
+            rv.Container.Opacity = !e.IsPlayer && (e.IsOnPitRoad || e.IsOutLap) ? LabTheme.FadedOpacity : 1.0;
 
-            rv.Container.Background = e.IsPlayer
-                ? (native ? BgPlayerNative : BgPlayerCarbon)
-                : (native ? Brushes.Transparent : (i % 2 == 1 ? BgRowAltCarbon : Brushes.Transparent));
-            rv.Container.BorderBrush = native && i < count - 1 ? NativeRowDivider : Brushes.Transparent;
-            rv.Container.BorderThickness = new Thickness(0, 0, 0, native && i < count - 1 ? 1 : 0);
-
-            rv.ClassBar.Background = FormatHelpers.GetFrozenBrush(e.ClassColorHex);
             rv.Pos.Text = e.ClassPosition > 0 ? e.ClassPosition.ToString() : "-";
-            rv.CarNum.Text = string.IsNullOrEmpty(e.CarNumber) ? "--" : (native ? $"#{e.CarNumber}" : e.CarNumber);
-            rv.CarNum.Foreground = native ? IRacingGold : TextSoft;
-            rv.BrandIcon.Brand = e.Brand;
+            rv.PosCell.Background = e.IsPlayer ? LabTheme.Gold : LabTheme.Cell;
+            rv.Pos.Foreground = e.IsPlayer ? LabTheme.PlayerCellText : LabTheme.Text;
+
+            rv.Stripe.Background = LabTheme.Brush(e.ClassColorHex);
+            rv.CarNum.Text = string.IsNullOrEmpty(e.CarNumber) ? "" : $"#{e.CarNumber}";
+            rv.CarNum.Foreground = e.IsPlayer ? LabTheme.GoldText : LabTheme.Muted;
+            rv.Brand.Brand = e.Brand;
+
+            Brush nameBrush = e.IsPlayer ? LabTheme.Text : e.LapRelation switch
+            {
+                LapRelation.LapAhead => LabTheme.AheadLap,
+                LapRelation.LapDown => LabTheme.BehindLap,
+                _ => LabTheme.Text
+            };
             rv.Name.Text = e.DriverName;
+            rv.Name.Foreground = nameBrush;
+            rv.Name.FontWeight = e.IsPlayer ? FontWeights.Bold : FontWeights.SemiBold;
 
-            if (native && e.IsPlayer)
+            LabTheme.SetStatus(rv.Tag, rv.TagText,
+                e.IsOnPitRoad ? "PIT" : e.IsOutLap ? "OUT" : e.IsOffTrack ? "OFF" : null);
+
+            var (letter, sr) = LabTheme.SplitLicense(e.LicenseText);
+            rv.LicLetter.Text = letter;
+            rv.LicSr.Text = sr;
+            rv.LicLetterBox.Background = LabTheme.Brush(e.LicenseColorHex);
+
+            rv.Ir.Text = FormatHelpers.FormatIRating(e.IRating);
+            if (e.HasIRDelta && e.ProjectedIRDelta != 0)
             {
-                rv.PosPill.Background = IRacingGold;
-                rv.Pos.Foreground = DarkText;
+                rv.IrDelta.Visibility = Visibility.Visible;
+                rv.IrDelta.Text = e.ProjectedIRDelta > 0 ? $"+{e.ProjectedIRDelta}" : e.ProjectedIRDelta.ToString();
+                rv.IrDelta.Foreground = e.ProjectedIRDelta > 0 ? LabTheme.IrChipUp : LabTheme.IrChipDown;
             }
             else
             {
-                rv.PosPill.Background = Brushes.Transparent;
-                rv.Pos.Foreground = native ? TextSoft : (e.IsPlayer ? PlayerAccentCarbon : TextSoft);
+                rv.IrDelta.Visibility = Visibility.Collapsed;
             }
-
-            Brush nameColor = e.IsPlayer
-                ? (native ? IRacingGoldBright : TextWhite)
-                : e.LapRelation switch
-                {
-                    LapRelation.LapAhead => LapAheadBrush,
-                    LapRelation.LapDown => LapDownBrush,
-                    _ => TextWhite
-                };
-
-            rv.Name.Foreground = e.IsOnPitRoad && !e.IsPlayer ? TextMuted : nameColor;
-            rv.Name.FontWeight = e.IsPlayer ? FontWeights.SemiBold : (native ? FontWeights.Normal : FontWeights.SemiBold);
-
-            if (e.IsOnPitRoad)
-            {
-                rv.StatusBadge.Visibility = Visibility.Visible;
-                rv.StatusBadge.Background = PitTagBg;
-                rv.StatusIcon.Kind = HudIconKind.Wrench;
-                rv.StatusIcon.Tint = DarkText;
-                rv.StatusText.Text = "PIT";
-                rv.StatusText.Foreground = DarkText;
-            }
-            else if (e.IsOutLap)
-            {
-                rv.StatusBadge.Visibility = Visibility.Visible;
-                rv.StatusBadge.Background = OutTagBg;
-                rv.StatusIcon.Kind = HudIconKind.OutLap;
-                rv.StatusIcon.Tint = TextWhite;
-                rv.StatusText.Text = "OUT";
-                rv.StatusText.Foreground = TextWhite;
-            }
-            else if (e.IsOffTrack)
-            {
-                rv.StatusBadge.Visibility = Visibility.Visible;
-                rv.StatusBadge.Background = OffTagBg;
-                rv.StatusIcon.Kind = HudIconKind.Warning;
-                rv.StatusIcon.Tint = TextWhite;
-                rv.StatusText.Text = "OFF";
-                rv.StatusText.Foreground = TextWhite;
-            }
-            else
-            {
-                rv.StatusBadge.Visibility = Visibility.Collapsed;
-            }
-
-            rv.LicBadge.Background = FormatHelpers.GetFrozenBrush(e.LicenseColorHex, "#2563EB");
-            rv.LicText.Text = e.LicenseText;
-            rv.IRating.Text = FormatHelpers.FormatIRating(e.IRating);
 
             if (e.IsPlayer || !e.HasPaceDelta || Math.Abs(e.PaceDeltaVsPlayerSec) > 15f)
             {
-                rv.PaceDelta.Text = "";
+                rv.Pace.Text = "";
             }
             else
             {
-                float d = e.PaceDeltaVsPlayerSec;
-                rv.PaceDelta.Text = d >= 0 ? $"▲{d:0.0}s" : $"▼{Math.Abs(d):0.0}s";
-                rv.PaceDelta.Foreground = d < -0.15f ? FasterRed : d > 0.15f ? SlowerGreen : TextMuted;
+                float d = e.PaceDeltaVsPlayerSec; // + slower than you, - faster than you
+                rv.Pace.Text = d >= 0 ? $"▲{d:0.0}" : $"▼{Math.Abs(d):0.0}";
+                rv.Pace.Foreground = d < -0.15f ? LabTheme.Red : d > 0.15f ? LabTheme.Green : LabTheme.Muted;
             }
 
             rv.Gap.Text = e.IsPlayer ? "0.0" : FormatHelpers.FormatGap(e.GapSeconds, signed: true);
-            rv.Gap.Foreground = e.IsPlayer ? (native ? IRacingGoldBright : PlayerAccentCarbon) : nameColor;
+            rv.Gap.Foreground = e.IsPlayer ? LabTheme.Text : nameBrush;
         }
     }
 
-    private void UpdateFlagBadge(TelemetrySnapshot snap)
+    private void UpdateFlag(TelemetrySnapshot snap)
     {
-        if (!snap.IsConnected)
-        {
-            _flagBadge.Background = FormatHelpers.GetFrozenBrush("#334155");
-            _flagText.Text = "WAIT";
-            _flagText.Foreground = TextSoft;
-            _flagIcon.Tint = TextSoft;
-            return;
-        }
+        if (!snap.IsConnected) { SetFlag("WAIT", LabTheme.Muted); return; }
+        if (snap.IsDemo) { SetFlag("DEMO", LabTheme.BlueText); return; }
 
         var f = snap.Session.Flags;
-        if (f.HasFlag(SessionFlagMask.Yellow) || f.HasFlag(SessionFlagMask.YellowWaving) || f.HasFlag(SessionFlagMask.Caution))
-        {
-            _flagBadge.Background = FormatHelpers.GetFrozenBrush("#EAB308");
-            _flagText.Text = "YELLOW";
-            _flagText.Foreground = DarkText;
-            _flagIcon.Tint = DarkText;
-        }
-        else if (f.HasFlag(SessionFlagMask.Blue))
-        {
-            _flagBadge.Background = FormatHelpers.GetFrozenBrush("#2563EB");
-            _flagText.Text = "BLUE";
-            _flagText.Foreground = TextWhite;
-            _flagIcon.Tint = TextWhite;
-        }
+        if (f.HasFlag(SessionFlagMask.Checkered)) SetFlag("FINISH", LabTheme.Text);
         else if (f.HasFlag(SessionFlagMask.Black) || f.HasFlag(SessionFlagMask.Repair))
-        {
-            _flagBadge.Background = FormatHelpers.GetFrozenBrush("#EF4444");
-            _flagText.Text = f.HasFlag(SessionFlagMask.Repair) ? "MEATBALL" : "BLACK";
-            _flagText.Foreground = TextWhite;
-            _flagIcon.Tint = TextWhite;
-        }
-        else if (f.HasFlag(SessionFlagMask.Checkered))
-        {
-            _flagBadge.Background = TextWhite;
-            _flagText.Text = "FINISH";
-            _flagText.Foreground = DarkText;
-            _flagIcon.Tint = DarkText;
-        }
-        else
-        {
-            _flagBadge.Background = snap.IsDemo
-                ? FormatHelpers.GetFrozenBrush("#2563EB")
-                : FormatHelpers.GetFrozenBrush("#16A34A");
-            _flagText.Text = snap.IsDemo ? "DEMO" : "GREEN";
-            _flagText.Foreground = TextWhite;
-            _flagIcon.Tint = TextWhite;
-        }
+            SetFlag(f.HasFlag(SessionFlagMask.Repair) ? "MEATBALL" : "BLACK", LabTheme.Red);
+        else if (f.HasFlag(SessionFlagMask.Yellow) || f.HasFlag(SessionFlagMask.YellowWaving) || f.HasFlag(SessionFlagMask.Caution))
+            SetFlag("YELLOW", LabTheme.Gold);
+        else if (f.HasFlag(SessionFlagMask.Blue)) SetFlag("BLUE", LabTheme.BlueText);
+        else SetFlag("GREEN", LabTheme.Green);
+    }
+
+    private void SetFlag(string text, Brush brush)
+    {
+        _flagText.Text = $"● {text}";
+        _flagText.Foreground = brush;
     }
 }

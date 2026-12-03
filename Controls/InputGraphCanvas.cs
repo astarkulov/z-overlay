@@ -76,11 +76,11 @@ public sealed class InputGraphCanvas : FrameworkElement
         }
     }
 
-    public void SetBackdropOpacity(double opacity, bool nativeSkin = false)
+    public void SetBackdropOpacity(double opacity)
     {
-        byte r = (byte)(nativeSkin ? 0x12 : 0x08);
-        byte g = (byte)(nativeSkin ? 0x14 : 0x0B);
-        byte b = (byte)(nativeSkin ? 0x1A : 0x10);
+        byte r = 0x0F; // LabTheme cell charcoal
+        byte g = 0x0F;
+        byte b = 0x11;
         byte a = (byte)Math.Round(Math.Clamp(opacity * 0.72, 0.0, 0.92) * 255.0);
         var br = new SolidColorBrush(Color.FromArgb(a, r, g, b));
         br.Freeze();

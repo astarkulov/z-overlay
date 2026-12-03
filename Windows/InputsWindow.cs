@@ -5,6 +5,7 @@ using System.Windows.Media;
 using ApexHUD.Controls;
 using ApexHUD.Core.Settings;
 using ApexHUD.Core.Telemetry;
+using ApexHUD.Core.Theme;
 
 namespace ApexHUD.Windows;
 
@@ -66,19 +67,19 @@ public sealed class InputsWindow : OverlayWindowBase
 
     private const double PedalBarHeight = 56.0;
 
-    private static readonly SolidColorBrush Hairline = FormatHelpers.GetFrozenBrush("#24FFFFFF");
-    private static readonly SolidColorBrush TextWhite = FormatHelpers.GetFrozenBrush("#FFFFFF");
-    private static readonly SolidColorBrush TextSoft = FormatHelpers.GetFrozenBrush("#E6EDF7");
-    private static readonly SolidColorBrush TextMuted = FormatHelpers.GetFrozenBrush("#CBD5E1");
-    private static readonly SolidColorBrush ClutchBrush = FormatHelpers.GetFrozenBrush("#38BDF8");
-    private static readonly SolidColorBrush BrakeBrush = FormatHelpers.GetFrozenBrush("#FF4757");
-    private static readonly SolidColorBrush ThrottleBrush = FormatHelpers.GetFrozenBrush("#2ED573");
-    private static readonly SolidColorBrush AbsBrush = FormatHelpers.GetFrozenBrush("#FCD34D");
-    private static readonly SolidColorBrush DeltaGreen = FormatHelpers.GetFrozenBrush("#4ADE80");
-    private static readonly SolidColorBrush DeltaRed = FormatHelpers.GetFrozenBrush("#FF5A6E");
-    private static readonly SolidColorBrush PurpleFastest = FormatHelpers.GetFrozenBrush("#E879F9");
-    private static readonly SolidColorBrush IRacingGold = FormatHelpers.GetFrozenBrush("#F2B830");
-    private static readonly SolidColorBrush CornerLiveBg = FormatHelpers.GetFrozenBrush("#2838BDF8");
+    private static readonly SolidColorBrush Hairline = FormatHelpers.GetFrozenBrush("#1AFFFFFF");
+    private static readonly SolidColorBrush TextWhite = LabTheme.Text;
+    private static readonly SolidColorBrush TextSoft = LabTheme.Text;
+    private static readonly SolidColorBrush TextMuted = LabTheme.Muted;
+    private static readonly SolidColorBrush ClutchBrush = LabTheme.Blue;
+    private static readonly SolidColorBrush BrakeBrush = LabTheme.Red;
+    private static readonly SolidColorBrush ThrottleBrush = LabTheme.Green;
+    private static readonly SolidColorBrush AbsBrush = LabTheme.Gold;
+    private static readonly SolidColorBrush DeltaGreen = LabTheme.Green;
+    private static readonly SolidColorBrush DeltaRed = LabTheme.Red;
+    private static readonly SolidColorBrush PurpleFastest = LabTheme.Purple;
+    private static readonly SolidColorBrush IRacingGold = LabTheme.Gold;
+    private static readonly SolidColorBrush CornerLiveBg = FormatHelpers.GetFrozenBrush("#332F7BFF");
     private static readonly SolidColorBrush CornerIdleBg = FormatHelpers.GetFrozenBrush("#12FFFFFF");
 
     private sealed class CornerSlotVisual
@@ -101,7 +102,7 @@ public sealed class InputsWindow : OverlayWindowBase
             SnapsToDevicePixels = true
         };
 
-        _rootStack = new StackPanel { Effect = GetActiveShadow() };
+        _rootStack = new StackPanel();
 
         // 1) Top Shift Light Bar
         _shiftBar = new ShiftLightBar
@@ -121,7 +122,7 @@ public sealed class InputsWindow : OverlayWindowBase
         _mainRow = new StackPanel
         {
             Orientation = Orientation.Horizontal,
-            Height = 80
+            Height = 88
         };
 
         // Zone A: 60Hz Pedal Graph (configurable width & duration)
@@ -185,7 +186,7 @@ public sealed class InputsWindow : OverlayWindowBase
             MinWidth = 72,
             Margin = new Thickness(4, 1, 4, 1)
         };
-        _gearZone.RowDefinitions.Add(new RowDefinition { Height = new GridLength(36) });
+        _gearZone.RowDefinitions.Add(new RowDefinition { Height = new GridLength(44) });
         _gearZone.RowDefinitions.Add(new RowDefinition { Height = new GridLength(22) });
         _gearZone.RowDefinitions.Add(new RowDefinition { Height = new GridLength(14) });
 
@@ -274,9 +275,9 @@ public sealed class InputsWindow : OverlayWindowBase
         elecDeltaGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
 
         _elecPanel = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        _bbText = MakeElecPill("BB --", "#FF6B81");
-        _tcText = MakeElecPill("TC --", "#67E8F9");
-        _absSetText = MakeElecPill("ABS --", "#FCD34D");
+        _bbText = MakeElecPill("BB --", "#FF8A95");
+        _tcText = MakeElecPill("TC --", "#7FB0FF");
+        _absSetText = MakeElecPill("ABS --", "#F0B90B");
         _elecPanel.Children.Add(_bbText);
         _elecPanel.Children.Add(_tcText);
         _elecPanel.Children.Add(_absSetText);
@@ -459,19 +460,17 @@ public sealed class InputsWindow : OverlayWindowBase
     protected override void OnAppearanceUpdated()
     {
         if (_outerBorder == null) return;
-        bool native = IsIRacingNative;
 
         _outerBorder.Background = MakeBackdropBrush(1.0);
         _outerBorder.BorderBrush = MakeBorderBrush();
         _outerBorder.CornerRadius = GetCardRadius();
-        _rootStack.Effect = GetActiveShadow();
 
-        _graph.SetBackdropOpacity(Settings.BackgroundOpacity, native);
+        _graph.SetBackdropOpacity(Settings.BackgroundOpacity);
         _graph.ShowClutch = Settings.ShowInputsClutch;
         _graph.WindowSeconds = Settings.InputsGraphSeconds;
         _graphZone.Width = Math.Clamp(Settings.InputsGraphWidth, 140.0, 460.0);
 
-        _gearText.Foreground = native ? IRacingGold : TextWhite;
+        _gearText.Foreground = IRacingGold;
 
         var uiFont = GetUiFont();
         var monoFont = GetMonoFont();
@@ -484,9 +483,9 @@ public sealed class InputsWindow : OverlayWindowBase
         _throttlePct.FontSize = FontSz(10);
 
         _gearText.FontFamily = monoFont;
-        _gearText.FontSize = FontSz(32);
+        _gearText.FontSize = FontSz(40);
         _speedText.FontFamily = monoFont;
-        _speedText.FontSize = FontSz(17);
+        _speedText.FontSize = FontSz(20);
         _unitText.FontFamily = uiFont;
         _unitText.FontSize = FontSz(9.5);
         _rpmText.FontFamily = monoFont;
@@ -685,7 +684,6 @@ public sealed class InputsWindow : OverlayWindowBase
     {
         float conv = Settings.UseImperialUnits ? 2.236936f : 3.6f;
         var list = inp.RecentCorners;
-        bool native = IsIRacingNative;
 
         // Slot 0 = most recent corner you just drove (brightest), slots 1..3 fade softly
         double[] slotOpacities = { 1.0, 0.84, 0.68, 0.54 };
@@ -714,7 +712,7 @@ public sealed class InputsWindow : OverlayWindowBase
             int fastSpd = (int)Math.Round(rec.SessionFastestMinMs * conv);
 
             bool isLatest = i == 0;
-            Brush accentColor = rec.IsLiveCorner ? ClutchBrush : (native ? IRacingGold : TextWhite);
+            Brush accentColor = rec.IsLiveCorner ? ClutchBrush : IRacingGold;
 
             slot.Box.Background = rec.IsLiveCorner
                 ? CornerLiveBg

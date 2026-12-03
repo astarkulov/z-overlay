@@ -41,6 +41,8 @@ public sealed class YamlSessionMeta
     public int IncidentLimit { get; set; } = 17;
     public int DriverCarIdx { get; set; } = -1;
     public float DriverCarFuelMaxLtr { get; set; } = 100f;
+    /// <summary>Tank restriction (BoP / series rules), fraction 0..1 of DriverCarFuelMaxLtr.</summary>
+    public float DriverCarMaxFuelPct { get; set; } = 1f;
     public float DriverCarSLFirstRpm { get; set; } = 6500f;
     public float DriverCarSLShiftRpm { get; set; } = 7800f;
     public float DriverCarSLBlinkRpm { get; set; } = 8200f;
@@ -48,6 +50,8 @@ public sealed class YamlSessionMeta
     public Dictionary<int, string> SessionTypesByNum { get; } = new();
     public Dictionary<int, Dictionary<int, YamlSessionResult>> SessionResultsByNum { get; } = new();
     public Dictionary<int, YamlDriverMeta> DriversByIdx { get; } = new();
+    /// <summary>Race starting grid: CarIdx -> 1-based class position from QualifyResultsInfo.</summary>
+    public Dictionary<int, int> GridClassPosByIdx { get; } = new();
 }
 
 /// <summary>
@@ -67,6 +71,15 @@ public static class IRacingYamlParser
         YamlDriverMeta? currentDriver = null;
         YamlSessionResult? currentResult = null;
         int currentSessionNum = -1;
+        int gridCarIdx = -1, gridClassPos = -1;
+
+        void FlushGrid()
+        {
+            if (gridCarIdx >= 0 && gridClassPos >= 0)
+                meta.GridClassPosByIdx[gridCarIdx] = gridClassPos + 1; // YAML is 0-based
+            gridCarIdx = -1;
+            gridClassPos = -1;
+        }
 
         var lines = yaml.Split('\n');
         for (int i = 0; i < lines.Length; i++)
@@ -82,10 +95,29 @@ public static class IRacingYamlParser
             {
                 FlushDriver(meta, ref currentDriver);
                 FlushResult(meta, currentSessionNum, ref currentResult);
+                FlushGrid();
                 section = trimmed.TrimEnd(':');
                 inDriversList = false;
                 inSessionsList = false;
                 inResultsPositions = false;
+                continue;
+            }
+
+            if (section == "QualifyResultsInfo")
+            {
+                // QualifyResultsInfo:
+                //  Results:
+                //  - Position: 0
+                //    ClassPosition: 0
+                //    CarIdx: 12
+                bool isNew = trimmed.StartsWith("- ");
+                if (isNew) FlushGrid();
+                string gLine = isNew ? trimmed.Substring(2).Trim() : trimmed;
+                if (TrySplitKv(gLine, out string gk, out string gv))
+                {
+                    if (gk == "CarIdx" && int.TryParse(gv, out int gi)) gridCarIdx = gi;
+                    else if (gk == "ClassPosition" && int.TryParse(gv, out int gc)) gridClassPos = gc;
+                }
                 continue;
             }
 
@@ -105,6 +137,7 @@ public static class IRacingYamlParser
                             break;
                         case "IncidentLimit":
                             if (int.TryParse(v, out int lim) && lim > 0) meta.IncidentLimit = lim;
+                            else if (v.Contains("unlimited", StringComparison.OrdinalIgnoreCase)) meta.IncidentLimit = 0;
                             break;
                     }
                 }
@@ -210,6 +243,10 @@ public static class IRacingYamlParser
                             case "DriverCarFuelMaxLtr":
                                 if (TryParseFloat(v, out float maxF) && maxF > 1f) meta.DriverCarFuelMaxLtr = maxF;
                                 break;
+                            case "DriverCarMaxFuelPct":
+                                if (TryParseFloat(v, out float maxPct) && maxPct > 0f)
+                                    meta.DriverCarMaxFuelPct = maxPct > 1.0001f ? Math.Clamp(maxPct / 100f, 0.05f, 1f) : Math.Max(0.05f, maxPct);
+                                break;
                             case "DriverCarSLFirstRPM":
                                 if (TryParseFloat(v, out float sl1) && sl1 > 500f) meta.DriverCarSLFirstRpm = sl1;
                                 break;
@@ -295,6 +332,7 @@ public static class IRacingYamlParser
 
         FlushDriver(meta, ref currentDriver);
         FlushResult(meta, currentSessionNum, ref currentResult);
+        FlushGrid();
         return meta;
     }
 
@@ -347,7 +385,9 @@ public static class IRacingYamlParser
 
     private static bool TryParseFloat(string s, out float result)
     {
-        string token = s.Split(' ', StringSplitOptions.RemoveEmptyEntries)[0];
+        var tokens = s.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (tokens.Length == 0) { result = 0f; return false; }
+        string token = tokens[0];
         return float.TryParse(token, NumberStyles.Float, CultureInfo.InvariantCulture, out result);
     }
 
@@ -383,7 +423,7 @@ public static class IRacingYamlParser
         // e.g. "A 4.99" -> "A 4.9"
         var parts = lic.Split(' ', StringSplitOptions.RemoveEmptyEntries);
         if (parts.Length >= 2 && float.TryParse(parts[1], NumberStyles.Float, CultureInfo.InvariantCulture, out float sr))
-            return $"{parts[0]} {sr:0.0}";
+            return $"{parts[0]} {Math.Floor(sr * 100f + 0.5f) / 100f:0.00}"; // iRacing shows 2 decimals; never round 4.99 up to 5.0
         return string.IsNullOrWhiteSpace(lic) ? "R 2.5" : lic;
     }
 

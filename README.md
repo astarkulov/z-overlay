@@ -83,7 +83,7 @@
 
 ## Быстрый старт
 
-1. Скачай из раздела **[Releases](https://github.com/astarkulov/z-overlay/releases/latest)** любой удобный вариант (требуется [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/en-us/download/dotnet/10.0)):
+1. Скачай из раздела **[Releases](https://github.com/astarkulov/z-overlay/releases/latest)** любой удобный вариант (.NET ставить не нужно — рантайм уже встроен в `ApexHUD.exe`):
    - **`Z-Overlay-Setup-v1.2.0.exe`** — классический установщик Windows (Inno Setup: ярлык на рабочий стол, опция автозапуска с Windows, чистая деинсталляция);
    - **`ApexHUD.exe`** — портативный однофайловый вариант (~400 КБ), работает без установки.
 2. Запусти приложение — со старта включён **Демо-режим (60 Гц)**, чтобы сразу расставить виджеты, выбрать тему, масштаб, прозрачность и шрифты.
@@ -102,7 +102,7 @@
 ```powershell
 git clone https://github.com/astarkulov/z-overlay.git
 cd z-overlay
-dotnet publish ApexHUD.csproj -c Release -r win-x64 --self-contained false -p:PublishSingleFile=true -p:DebugType=None -p:DebugSymbols=false -o dist
+dotnet publish ApexHUD.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -p:DebugType=None -p:DebugSymbols=false -o dist
 ```
 
 Готовый однофайловый бинарник появится в `dist\ApexHUD.exe`.

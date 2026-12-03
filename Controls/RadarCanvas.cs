@@ -30,7 +30,8 @@ public sealed class RadarCanvas : FrameworkElement
         PlayerCarEdgePen.Freeze();
     }
 
-    public void SetBackdropOpacity(double opacity, bool nativeSkin = false)
+
+    public void SetBackdropOpacity(double opacity)
     {
         // Minimalist floating RaceLab radar has zero heavy disc backdrop — always crystal-clean over track!
         InvalidateVisual();
@@ -38,10 +39,16 @@ public sealed class RadarCanvas : FrameworkElement
 
     public void UpdateRadar(RadarTelemetry radar)
     {
+        // Nothing around and nothing was drawn last frame -> skip the 60 Hz re-render (most of a race)
+        bool unchangedIdle = radar.Blips.Count == 0 && (_blips == null || _blips.Count == 0)
+            && radar.Proximity == _proximity
+            && Math.Abs(radar.NearestBehindMeters - _nearestBehindMeters) < 0.05f;
+
         _proximity = radar.Proximity;
         _nearestBehindMeters = radar.NearestBehindMeters;
         _blips = radar.Blips;
-        InvalidateVisual();
+        if (!unchangedIdle)
+            InvalidateVisual();
     }
 
     protected override void OnRender(DrawingContext dc)
@@ -155,7 +162,7 @@ public sealed class RadarCanvas : FrameworkElement
         dc.DrawRectangle(grad, null, rect);
     }
 
-    private static void DrawRearApproachDome(DrawingContext dc, double w, double h, double cx, double cy, double halfCarH, float distMeters)
+    private void DrawRearApproachDome(DrawingContext dc, double w, double h, double cx, double cy, double halfCarH, float distMeters)
     {
         // Closeness factor 0 (14m away) -> 1 (<=2m away)
         double closeness = Math.Clamp(1.0 - (distMeters - 1.8) / 12.2, 0.0, 1.0);
@@ -167,9 +174,10 @@ public sealed class RadarCanvas : FrameworkElement
 
         // Signature iRacing Gold (#F2B830) shifting gently toward warm amber-orange at < 3.5m
         double dangerBlend = Math.Clamp((4.0 - distMeters) / 2.5, 0.0, 1.0);
-        byte r = (byte)Math.Round(0xF2 + (0xF9 - 0xF2) * dangerBlend);
-        byte g = (byte)Math.Round(0xB8 + (0x5E - 0xB8) * dangerBlend);
-        byte b = (byte)Math.Round(0x30 + (0x16 - 0x30) * dangerBlend);
+        byte r0 = 0xF0, g0 = 0xB9, b0 = 0x0B; // LabTheme.Gold
+        byte r = (byte)Math.Round(r0 + (0xF9 - r0) * dangerBlend);
+        byte g = (byte)Math.Round(g0 + (0x5E - g0) * dangerBlend);
+        byte b = (byte)Math.Round(b0 + (0x16 - b0) * dangerBlend);
 
         byte peakA = (byte)Math.Round((0.36 + 0.48 * closeness) * 255.0);
         byte midA = (byte)Math.Round(peakA * 0.56);

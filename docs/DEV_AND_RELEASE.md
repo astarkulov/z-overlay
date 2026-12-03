@@ -37,7 +37,7 @@ Set-Location "C:\Users\Aktan\Documents\ApexHUD"
 Get-Process -Name ApexHUD -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq "C:\Users\Aktan\Documents\ApexHUD\dist\ApexHUD.exe" } | Stop-Process -Force
 Start-Sleep -Milliseconds 300
 
-dotnet publish ApexHUD.csproj -c Release -r win-x64 --self-contained false -p:PublishSingleFile=true -p:DebugType=None -p:DebugSymbols=false -o dist
+dotnet publish ApexHUD.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -p:DebugType=None -p:DebugSymbols=false -o dist
 ```
 
 ### Шаг 3. Обновить PNG и живые GIF (если менялся UI)

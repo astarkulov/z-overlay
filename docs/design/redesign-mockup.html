@@ -1,0 +1,260 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Z-Overlay redesign mockup</title>
+<style>
+  :root{
+    --bg:#2b3036; --panel:#141417; --row:#1d1d21; --row2:#202025; --cell:#0f0f11;
+    --line:#0a0a0b; --txt:#f4f4f5; --mute:#8b8b93; --dim:#5d5d66;
+    --gold:#f0b90b; --me:#6e5a17; --green:#3ddc84; --red:#ff4d5e; --purple:#c86bff; --blue:#2f7bff;
+    --gt3:#f0b90b; --lmp2:#2fb8ff; --gt4:#ff4f8b;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);font-family:"Bahnschrift","Segoe UI",sans-serif;color:var(--txt);padding:24px;display:flex;flex-wrap:wrap;gap:24px;align-items:flex-start}
+  .w{background:var(--panel);border-radius:6px;overflow:hidden;box-shadow:0 0 0 1px #00000080}
+  .bar{display:flex;align-items:center;gap:14px;padding:5px 10px;font-size:13px;font-weight:600;font-variant-numeric:tabular-nums}
+  .bar .l{color:var(--mute);font-weight:400;font-size:11px;letter-spacing:.06em;text-transform:uppercase;margin-right:4px}
+  .bar .sp{flex:1}
+  .rows{display:flex;flex-direction:column;gap:2px;background:var(--line);padding:2px 0}
+  .r{display:flex;align-items:center;height:27px;background:var(--row);font-size:15px;font-variant-numeric:tabular-nums}
+  .r:nth-child(even){background:var(--row2)}
+  .pos{width:30px;height:100%;display:flex;align-items:center;justify-content:center;background:var(--cell);font-weight:700}
+  .cls{width:6px;height:17px;margin:0 9px 0 6px;transform:skewX(-18deg);border-radius:1px}
+  .num{width:34px;color:var(--mute);font-size:13px;font-weight:600}
+  .name{flex:1;min-width:150px;font-weight:600;white-space:nowrap}
+  .chip{display:inline-flex;align-items:center;height:19px;border-radius:3px;font-size:12.5px;font-weight:700;margin-left:6px;overflow:hidden}
+  .ir{background:#ececef;color:#111;padding:0 5px;gap:4px;min-width:62px;justify-content:space-between}
+  .ir .up{color:#119b4f}.ir .dn{color:#d4283b}
+  .lic .sr{padding:0 4px;background:#24304a;color:#dbe6ff}.lic .lt{padding:0 5px;color:#fff}
+  .gap{width:58px;text-align:right;padding-right:10px;font-weight:700;font-size:16px}
+  .tag{font-size:11px;font-weight:700;border:1.5px solid var(--gold);color:var(--gold);border-radius:3px;padding:0 4px;margin-left:6px;height:17px;display:inline-flex;align-items:center}
+  .tag.out{border-color:var(--blue);color:#7fb0ff}
+  .me{background:var(--me)!important}.me .pos{background:var(--gold);color:#1b1500}.me .num{color:#f3e3a8}
+  .fade{opacity:.45}
+  .ahead{color:#ff8a95}.behind{color:#7fb0ff}
+  .col{width:70px;text-align:right;padding-right:8px;font-weight:600}
+  .col.s{width:44px}
+  .hdr{display:flex;align-items:center;height:22px;padding-left:51px;font-size:11px;color:var(--mute);letter-spacing:.05em;text-transform:uppercase;background:var(--panel)}
+  .classhead{display:flex;align-items:center;gap:10px;height:22px;padding:0 10px;font-size:12px;font-weight:700;background:var(--panel)}
+  .classhead i{width:4px;height:14px;transform:skewX(-18deg);display:inline-block}
+  .classhead .m{color:var(--mute);font-weight:400}
+  .pl{color:var(--purple)}
+  .delta{font-size:12px;font-weight:700;width:26px;text-align:center}
+  .up{color:var(--green)}.dn{color:var(--red)}
+  .fuel{width:330px}
+  .fuel .big{display:grid;grid-template-columns:repeat(3,1fr);padding:8px 12px 6px}
+  .k{font-size:11px;color:var(--mute);letter-spacing:.06em;text-transform:uppercase}
+  .v{font-size:24px;font-weight:700;font-variant-numeric:tabular-nums}
+  .v small{font-size:13px;color:var(--mute);font-weight:400;margin-left:2px}
+  .meter{height:6px;background:#2a2a30;margin:0 12px 8px;border-radius:3px;overflow:hidden}
+  .meter b{display:block;height:100%;width:38%;background:var(--txt)}
+  .tbl{display:grid;grid-template-columns:52px repeat(3,1fr);font-variant-numeric:tabular-nums;font-size:15px;font-weight:600}
+  .tbl div{padding:4px 12px;background:var(--row)}
+  .tbl .h{background:var(--panel);font-size:11px;color:var(--mute);font-weight:400;letter-spacing:.06em;text-transform:uppercase;padding-top:2px;padding-bottom:2px}
+  .tbl .hl{background:#262016;color:var(--gold)}
+  .inp{display:flex;align-items:stretch;height:92px;width:560px}
+  .gear{width:76px;display:flex;align-items:center;justify-content:center;font-size:52px;font-weight:700;color:var(--gold)}
+  .spd{width:70px;display:flex;flex-direction:column;justify-content:center}
+  .spd b{font-size:26px}.spd span{font-size:11px;color:var(--mute);letter-spacing:.08em}
+  .graph{flex:1;background:#101013;margin:8px 0;border-radius:3px}
+  .ped{display:flex;gap:5px;padding:8px 10px;align-items:flex-end}
+  .ped div{width:12px;height:100%;background:#2a2a30;border-radius:2px;position:relative;overflow:hidden}
+  .ped div b{position:absolute;left:0;right:0;bottom:0}
+  .note{flex-basis:100%;font-size:13px;color:#c9ccd2;max-width:1100px;line-height:1.5}
+  .sec{flex-basis:100%;font-family:"Segoe UI",sans-serif;font-size:15px;font-weight:600;color:#e6e6ea;margin:8px 0 -8px;display:flex;gap:10px;align-items:baseline}
+  .sec span{font-weight:400;font-size:13px;color:#a0a3aa}
+
+  /* ---------- Variant B: iRacing-native look + RaceLab features ---------- */
+  .ib{--p:#1c1c24;--p2:#202028;--raised:#2c2c34;--div:#2e2e36;--bd:#404044;--y:#ffcc00;--yb:#ffd633;--me:#302c24;--blue:#0058cc;--grn:#28a400;
+      --t:#f4f4f6;--ts:#e2e2e6;--m:#8c8c94;--d:#6e6e76;
+      background:rgba(28,28,36,.92);border:1px solid rgba(64,64,68,.75);border-radius:4px;overflow:hidden;
+      font-family:"Segoe UI Variable Text","Segoe UI",sans-serif;color:var(--t);font-variant-numeric:tabular-nums}
+  .ib .tt{display:flex;align-items:center;gap:12px;height:28px;padding:0 10px;border-bottom:1px solid var(--div)}
+  .ib .ttl{font-family:"Exo 2","Bahnschrift",sans-serif;font-weight:800;font-size:15px;color:var(--y);letter-spacing:.02em}
+  .ib .mt{font-size:12.5px;font-weight:600;color:var(--ts)}
+  .ib .mt i{font-style:normal;color:var(--m);font-weight:600;font-size:11px;margin-right:4px}
+  .ib .sp{flex:1}
+  .ib .caps{display:flex;align-items:center;height:20px;background:var(--raised);font-size:10.5px;font-weight:700;color:var(--m);letter-spacing:.04em}
+  .ib .rw{display:flex;align-items:center;height:24px;font-size:13.5px;border-bottom:1px solid var(--div);position:relative}
+  .ib .rw:nth-child(even){background:var(--p2)}
+  .ib .rw:last-child{border-bottom:0}
+  .ib .cb{width:3px;align-self:stretch}
+  .ib .ps{width:30px;text-align:right;padding-right:8px;font-weight:700}
+  .ib .dl{width:26px;font-size:11px;font-weight:700;text-align:center}
+  .ib .nm{flex:1;min-width:150px;font-weight:600;white-space:nowrap;display:flex;align-items:center;gap:6px}
+  .ib .no{width:36px;color:var(--y);font-weight:700;font-size:12.5px}
+  .ib .lc{display:inline-flex;height:16px;align-items:center;border-radius:2px;padding:0 4px;font-size:11px;font-weight:700;color:#fff;margin-right:8px}
+  .ib .irv{width:72px;text-align:right;font-weight:600;font-size:12.5px;padding-right:6px}
+  .ib .irv b{font-weight:700;font-size:11px;margin-left:4px}
+  .ib .c{width:66px;text-align:right;padding-right:8px;font-weight:600}
+  .ib .c.s{width:40px}
+  .ib .g{width:56px;text-align:right;padding-right:10px;font-weight:700;font-size:14px}
+  .ib .kc{display:inline-flex;align-items:center;height:16px;padding:0 4px;border-radius:2px;background:#403c3c;color:var(--y);font-size:10.5px;font-weight:700;letter-spacing:.03em}
+  .ib .kc.o{color:#8cb8ff}
+  .ib .me{background:var(--me)!important}
+  .ib .me::before{content:"";position:absolute;left:3px;top:0;bottom:0;width:2px;background:var(--y)}
+  .ib .me .ps,.ib .me .nm{color:var(--y)}
+  .ib .fd{opacity:.5}
+  .ib .up{color:#4cc35a}.ib .dn{color:#ff5a5a}.ib .pu{color:#c77dff}.ib .mu{color:var(--m)}
+  .ib .chd{display:flex;align-items:center;gap:8px;height:22px;padding:0 10px 0 0;background:var(--raised);font-size:12px;font-weight:700;border-top:1px solid var(--div)}
+  .ib .chd .cb{align-self:stretch;margin-right:7px}
+  .ib .chd .mu{font-weight:600;font-size:11px}
+  .ib .ft{display:flex;align-items:center;gap:14px;height:22px;padding:0 10px;border-top:1px solid var(--div);background:var(--raised)}
+  .ib .fg{display:grid;grid-template-columns:repeat(3,1fr);padding:6px 10px 4px;gap:6px}
+  .ib .k{font-size:10.5px;font-weight:700;color:var(--m);letter-spacing:.04em}
+  .ib .v{font-size:22px;font-weight:700}
+  .ib .v small{font-size:12px;color:var(--m);font-weight:600;margin-left:2px}
+  .ib .tank{height:5px;background:#2a2a32;margin:2px 10px 8px;border-radius:1px}
+  .ib .tank b{display:block;height:100%;width:38%;background:var(--y)}
+  .ib .ftb{display:grid;grid-template-columns:54px repeat(3,1fr);font-size:13.5px;font-weight:600}
+  .ib .ftb div{padding:3px 10px;border-top:1px solid var(--div)}
+  .ib .ftb .h{background:var(--raised);font-size:10.5px;font-weight:700;color:var(--m);border-top:0;padding:2px 10px}
+  .ib .ftb .rl{color:var(--m);font-size:11px;font-weight:700}
+  .ib .ftb .hl{background:var(--me);color:var(--y)}
+</style>
+</head>
+<body>
+
+<div class="sec">B — iRacing-бесшовно + функции RaceLab <span>графит, жёлтый акцент, серые подписи, плоские бейджи как в Sim UI iRacing</span></div>
+
+<!-- B: RELATIVE -->
+<div class="ib" style="width:500px">
+  <div class="tt"><span class="ttl">RELATIVE</span><span class="sp"></span><span class="mt"><i>SOF</i>2.9k</span><span class="mt"><i>INC</i>2/17x</span><span class="mt"><i>TRACK</i>31°</span><span class="mt"><i>AIR</i>23°</span></div>
+  <div>
+    <div class="rw"><div class="cb" style="background:#2fb8ff"></div><div class="ps">1</div><div class="no">#07</div><div class="nm" style="color:#ff8a8a">Max Verstappen</div><span class="lc" style="background:#0058cc">A 4.2</span><div class="irv">8.9k<b class="up">+37</b></div><div class="g" style="color:#ff8a8a">-6.4</div></div>
+    <div class="rw"><div class="cb" style="background:#f0b90b"></div><div class="ps">3</div><div class="no">#33</div><div class="nm">Axel Lindholm</div><span class="lc" style="background:#0058cc">A 3.6</span><div class="irv">4.1k<b class="up">+12</b></div><div class="g">-1.5</div></div>
+    <div class="rw"><div class="cb" style="background:#f0b90b"></div><div class="ps">4</div><div class="no">#91</div><div class="nm">Daniel Morad</div><span class="lc" style="background:#0058cc">A 4.2</span><div class="irv">4.9k<b class="dn">-6</b></div><div class="g">-0.8</div></div>
+    <div class="rw me"><div class="cb" style="background:#f0b90b"></div><div class="ps">5</div><div class="no">#17</div><div class="nm">Aktan Astarkulov</div><span class="lc" style="background:#0058cc">A 3.8</span><div class="irv">3.9k<b class="up">+20</b></div><div class="g" style="color:var(--y)">0.0</div></div>
+    <div class="rw"><div class="cb" style="background:#f0b90b"></div><div class="ps">6</div><div class="no">#46</div><div class="nm">Raffaele Marciello</div><span class="lc" style="background:#28a400">B 3.4</span><div class="irv">4.3k<b class="dn">-12</b></div><div class="g">+0.5</div></div>
+    <div class="rw fd"><div class="cb" style="background:#f0b90b"></div><div class="ps">8</div><div class="no">#04</div><div class="nm">Jules Gounon <span class="kc o">OUT</span></div><span class="lc" style="background:#28a400">B 4.1</span><div class="irv">3.1k<b class="dn">-27</b></div><div class="g">+3.5</div></div>
+    <div class="rw fd"><div class="cb" style="background:#f0b90b"></div><div class="ps">9</div><div class="no">#55</div><div class="nm" style="color:#8cb8ff">Nicki Thiim <span class="kc">PIT</span></div><span class="lc" style="background:#28a400">B 2.7</span><div class="irv">2.8k<b class="dn">-41</b></div><div class="g" style="color:#8cb8ff">+6.0</div></div>
+  </div>
+  <div class="ft"><span class="mt"><i>RACE</i>37:16</span><span class="mt"><i>LAP</i>11 / 27</span><span class="sp"></span><span class="mt"><i>LAST</i>2:17.364</span><span class="mt"><i>BEST</i><span class="pu">2:16.954</span></span></div>
+</div>
+
+<!-- B: STANDINGS -->
+<div class="ib" style="width:590px">
+  <div class="tt"><span class="ttl">STANDINGS</span><span class="mt" style="color:var(--m)">Spa-Francorchamps</span><span class="sp"></span><span class="mt"><i>RACE</i>37:16</span><span class="mt"><i>LAP</i>11 / 27</span></div>
+  <div class="caps"><span style="width:33px;text-align:right;padding-right:8px">POS</span><span style="width:26px"></span><span style="width:36px">#</span><span style="flex:1">DRIVER</span><span style="width:72px;text-align:right;padding-right:6px">IR</span><span class="c">GAP</span><span class="c">LAST</span><span class="c s">PIT</span></div>
+  <div class="chd"><div class="cb" style="background:#f0b90b"></div><span style="color:#f0b90b">GT3</span><span class="mu">SOF 3.6k · 9 CARS</span></div>
+  <div>
+    <div class="rw"><div class="cb" style="background:#f0b90b"></div><div class="ps">1</div><div class="dl up">▲1</div><div class="no">#12</div><div class="nm">Scott Baldwin</div><div class="irv">5.4k<b class="up">+51</b></div><div class="c mu">LEADER</div><div class="c pu">2:16.954</div><div class="c s mu">L6</div></div>
+    <div class="rw"><div class="cb" style="background:#f0b90b"></div><div class="ps">2</div><div class="dl dn">▼1</div><div class="no">#91</div><div class="nm">Daniel Morad</div><div class="irv">4.9k<b class="up">+40</b></div><div class="c">+2.7</div><div class="c">2:17.181</div><div class="c s mu">L7</div></div>
+    <div class="rw"><div class="cb" style="background:#f0b90b"></div><div class="ps">3</div><div class="dl mu">–</div><div class="no">#33</div><div class="nm">Axel Lindholm</div><div class="irv">4.1k<b class="up">+36</b></div><div class="c">+4.1</div><div class="c">2:17.328</div><div class="c s mu">L8</div></div>
+    <div class="rw me"><div class="cb" style="background:#f0b90b"></div><div class="ps">4</div><div class="dl up">▲2</div><div class="no">#17</div><div class="nm">Aktan Astarkulov</div><div class="irv">3.9k<b class="up">+20</b></div><div class="c">+4.7</div><div class="c">2:17.364</div><div class="c s mu">L9</div></div>
+    <div class="rw"><div class="cb" style="background:#f0b90b"></div><div class="ps">5</div><div class="dl dn">▼2</div><div class="no">#46</div><div class="nm">Raffaele Marciello</div><div class="irv">4.3k<b class="dn">-12</b></div><div class="c">+5.2</div><div class="c">2:17.442</div><div class="c s mu">L10</div></div>
+    <div class="rw fd"><div class="cb" style="background:#f0b90b"></div><div class="ps">6</div><div class="dl mu">–</div><div class="no">#55</div><div class="nm">Nicki Thiim <span class="kc">PIT</span></div><div class="irv">2.8k<b class="dn">-41</b></div><div class="c">+10.9</div><div class="c">2:18.550</div><div class="c s"><span class="kc">1</span></div></div>
+  </div>
+  <div class="chd"><div class="cb" style="background:#2fb8ff"></div><span style="color:#2fb8ff">LMP2</span><span class="mu">SOF 7.3k · 3 CARS</span></div>
+  <div>
+    <div class="rw"><div class="cb" style="background:#2fb8ff"></div><div class="ps">1</div><div class="dl up">▲1</div><div class="no">#07</div><div class="nm">Max Verstappen</div><div class="irv">8.9k<b class="up">+37</b></div><div class="c mu">LEADER</div><div class="c pu">2:06.552</div><div class="c s mu">L6</div></div>
+    <div class="rw"><div class="cb" style="background:#2fb8ff"></div><div class="ps">2</div><div class="dl dn">▼1</div><div class="no">#24</div><div class="nm">Kevin Estre</div><div class="irv">7.2k<b class="up">+7</b></div><div class="c">+2.7</div><div class="c">2:07.030</div><div class="c s mu">L7</div></div>
+  </div>
+</div>
+
+<!-- B: FUEL -->
+<div class="ib" style="width:330px">
+  <div class="tt"><span class="ttl">FUEL</span><span class="sp"></span><span class="kc">1 STOP</span></div>
+  <div class="fg">
+    <div><div class="k">REMAINING</div><div class="v">36.6<small>L</small></div></div>
+    <div><div class="k">LAPS LEFT</div><div class="v">12.9</div></div>
+    <div><div class="k">TO FINISH</div><div class="v">16.4</div></div>
+  </div>
+  <div class="tank"><b></b></div>
+  <div class="ftb">
+    <div class="h"></div><div class="h">PER LAP</div><div class="h">LAPS</div><div class="h">REFUEL</div>
+    <div class="rl">AVG</div><div>2.84</div><div>12.9</div><div>+11.4</div>
+    <div class="rl hl">MAX</div><div class="hl">2.96</div><div class="hl">12.4</div><div class="hl">+12.8</div>
+    <div class="rl">LAST</div><div>2.81</div><div>13.0</div><div>+10.9</div>
+  </div>
+</div>
+
+<!-- B: INPUTS -->
+<div class="ib" style="width:560px;display:flex;align-items:stretch;height:92px">
+  <div style="width:70px;display:flex;align-items:center;justify-content:center;font-family:'Exo 2','Bahnschrift',sans-serif;font-weight:800;font-size:50px;color:var(--y)">3</div>
+  <div style="width:66px;display:flex;flex-direction:column;justify-content:center"><span style="font-size:24px;font-weight:700">148</span><span class="k">KM/H</span></div>
+  <svg style="flex:1;margin:8px 0;background:#16161d;border-radius:2px" viewBox="0 0 300 76" preserveAspectRatio="none">
+    <line x1="0" y1="38" x2="300" y2="38" stroke="#2e2e36" stroke-dasharray="3 4"/>
+    <polyline fill="none" stroke="#28a400" stroke-width="2" points="0,6 70,6 78,72 160,72 200,60 250,20 300,6"/>
+    <polyline fill="none" stroke="#ff5a5a" stroke-width="2" points="0,72 74,72 82,8 120,26 160,60 190,72 300,72"/>
+  </svg>
+  <div style="display:flex;gap:5px;padding:8px 10px;align-items:flex-end">
+    <div style="width:11px;height:100%;background:#2a2a32;position:relative"><b style="position:absolute;left:0;right:0;bottom:0;height:0%;background:#0058cc"></b></div>
+    <div style="width:11px;height:100%;background:#2a2a32;position:relative"><b style="position:absolute;left:0;right:0;bottom:0;height:12%;background:#ff5a5a"></b></div>
+    <div style="width:11px;height:100%;background:#2a2a32;position:relative"><b style="position:absolute;left:0;right:0;bottom:0;height:100%;background:#28a400"></b></div>
+  </div>
+</div>
+
+<div class="sec">A — стиль RaceLab <span>первый вариант, без изменений</span></div>
+
+<!-- RELATIVE -->
+<div class="w" style="width:470px">
+  <div class="bar"><span><span class="l">SOF</span>2.9k</span><span><span class="l">Инц</span>2 / 17</span><span class="sp"></span><span><span class="l">Трек</span>31°</span><span style="color:#5de08f">● GREEN</span></div>
+  <div class="rows">
+    <div class="r"><div class="pos">1</div><div class="cls" style="background:var(--lmp2)"></div><div class="num">#07</div><div class="name ahead">Max Verstappen</div><span class="chip lic"><span class="sr">4.2</span><span class="lt" style="background:#2f7bff">A</span></span><span class="chip ir">8.9k<span class="up">+37</span></span><div class="gap ahead">-6.4</div></div>
+    <div class="r"><div class="pos">3</div><div class="cls" style="background:var(--gt3)"></div><div class="num">#33</div><div class="name">Axel Lindholm</div><span class="chip lic"><span class="sr">3.6</span><span class="lt" style="background:#2f7bff">A</span></span><span class="chip ir">4.1k<span class="up">+12</span></span><div class="gap">-1.5</div></div>
+    <div class="r"><div class="pos">4</div><div class="cls" style="background:var(--gt3)"></div><div class="num">#91</div><div class="name">Daniel Morad</div><span class="chip lic"><span class="sr">4.2</span><span class="lt" style="background:#2f7bff">A</span></span><span class="chip ir">4.9k<span class="dn">-6</span></span><div class="gap">-0.8</div></div>
+    <div class="r me"><div class="pos">5</div><div class="cls" style="background:var(--gt3)"></div><div class="num">#17</div><div class="name">Aktan Astarkulov</div><span class="chip lic"><span class="sr">3.8</span><span class="lt" style="background:#2f7bff">A</span></span><span class="chip ir">3.9k<span class="up">+20</span></span><div class="gap">0.0</div></div>
+    <div class="r"><div class="pos">6</div><div class="cls" style="background:var(--gt3)"></div><div class="num">#46</div><div class="name">Raffaele Marciello</div><span class="chip lic"><span class="sr">3.4</span><span class="lt" style="background:#20a35a">B</span></span><span class="chip ir">4.3k<span class="dn">-12</span></span><div class="gap">+0.5</div></div>
+    <div class="r fade"><div class="pos">8</div><div class="cls" style="background:var(--gt3)"></div><div class="num">#04</div><div class="name">Jules Gounon <span class="tag out">OUT</span></div><span class="chip lic"><span class="sr">4.1</span><span class="lt" style="background:#20a35a">B</span></span><span class="chip ir">3.1k<span class="dn">-27</span></span><div class="gap">+3.5</div></div>
+    <div class="r fade"><div class="pos">9</div><div class="cls" style="background:var(--gt3)"></div><div class="num">#55</div><div class="name">Nicki Thiim <span class="tag">PIT</span></div><span class="chip lic"><span class="sr">2.7</span><span class="lt" style="background:#20a35a">B</span></span><span class="chip ir">2.8k<span class="dn">-41</span></span><div class="gap behind">+6.0</div></div>
+  </div>
+  <div class="bar"><span><span class="l">Race</span>37:16</span><span class="sp"></span><span><span class="l">Круг</span>11 / 27</span></div>
+</div>
+
+<!-- STANDINGS -->
+<div class="w" style="width:560px">
+  <div class="bar"><span>Spa-Francorchamps</span><span class="sp"></span><span><span class="l">Race</span>37:16</span><span><span class="l">Круг</span>11 / 27</span></div>
+  <div class="hdr"><span style="flex:1;padding-left:50px">Пилот</span><span style="width:76px;text-align:right">iR</span><span class="col">Gap</span><span class="col">Last</span><span class="col s">Pit</span></div>
+  <div class="classhead"><i style="background:var(--gt3)"></i>GT3<span class="m">SOF 3.6k · 9 машин</span></div>
+  <div class="rows">
+    <div class="r"><div class="pos">1</div><div class="delta up">▲1</div><div class="cls" style="background:var(--gt3)"></div><div class="num">#12</div><div class="name">Scott Baldwin</div><span class="chip ir">5.4k<span class="up">+51</span></span><div class="col">—</div><div class="col pl">2:16.954</div><div class="col s" style="color:var(--mute)">L6</div></div>
+    <div class="r"><div class="pos">2</div><div class="delta dn">▼1</div><div class="cls" style="background:var(--gt3)"></div><div class="num">#91</div><div class="name">Daniel Morad</div><span class="chip ir">4.9k<span class="up">+40</span></span><div class="col">+2.7</div><div class="col">2:17.181</div><div class="col s" style="color:var(--mute)">L7</div></div>
+    <div class="r"><div class="pos">3</div><div class="delta" style="color:var(--dim)">–</div><div class="cls" style="background:var(--gt3)"></div><div class="num">#33</div><div class="name">Axel Lindholm</div><span class="chip ir">4.1k<span class="up">+36</span></span><div class="col">+4.1</div><div class="col">2:17.328</div><div class="col s" style="color:var(--mute)">L8</div></div>
+    <div class="r me"><div class="pos">4</div><div class="delta up">▲2</div><div class="cls" style="background:var(--gt3)"></div><div class="num">#17</div><div class="name">Aktan Astarkulov</div><span class="chip ir">3.9k<span class="up">+20</span></span><div class="col">+4.7</div><div class="col">2:17.364</div><div class="col s">L9</div></div>
+    <div class="r"><div class="pos">5</div><div class="delta dn">▼2</div><div class="cls" style="background:var(--gt3)"></div><div class="num">#46</div><div class="name">Raffaele Marciello</div><span class="chip ir">4.3k<span class="dn">-12</span></span><div class="col">+5.2</div><div class="col">2:17.442</div><div class="col s" style="color:var(--mute)">L10</div></div>
+    <div class="r fade"><div class="pos">6</div><div class="delta" style="color:var(--dim)">–</div><div class="cls" style="background:var(--gt3)"></div><div class="num">#55</div><div class="name">Nicki Thiim <span class="tag">PIT</span></div><span class="chip ir">2.8k<span class="dn">-41</span></span><div class="col">+10.9</div><div class="col">2:18.550</div><div class="col s">1</div></div>
+  </div>
+  <div class="classhead"><i style="background:var(--lmp2)"></i>LMP2<span class="m">SOF 7.3k · 3 машины</span></div>
+  <div class="rows">
+    <div class="r"><div class="pos">1</div><div class="delta up">▲1</div><div class="cls" style="background:var(--lmp2)"></div><div class="num">#07</div><div class="name">Max Verstappen</div><span class="chip ir">8.9k<span class="up">+37</span></span><div class="col">—</div><div class="col pl">2:06.552</div><div class="col s" style="color:var(--mute)">L6</div></div>
+    <div class="r"><div class="pos">2</div><div class="delta dn">▼1</div><div class="cls" style="background:var(--lmp2)"></div><div class="num">#24</div><div class="name">Kevin Estre</div><span class="chip ir">7.2k<span class="up">+7</span></span><div class="col">+2.7</div><div class="col">2:07.030</div><div class="col s" style="color:var(--mute)">L7</div></div>
+  </div>
+</div>
+
+<!-- FUEL -->
+<div class="w fuel">
+  <div class="bar"><span class="l" style="font-size:12px;color:var(--txt);font-weight:700">Топливо</span><span class="sp"></span><span style="color:var(--gold)">1 пит-стоп</span></div>
+  <div class="big">
+    <div><div class="k">Осталось</div><div class="v">36.6<small>L</small></div></div>
+    <div><div class="k">Хватит на</div><div class="v">12.9<small>кр</small></div></div>
+    <div><div class="k">До финиша</div><div class="v">16.4<small>кр</small></div></div>
+  </div>
+  <div class="meter"><b></b></div>
+  <div class="tbl">
+    <div class="h"></div><div class="h">Расход</div><div class="h">Кругов</div><div class="h">Долить</div>
+    <div class="h" style="padding-top:4px">AVG</div><div>2.84</div><div>12.9</div><div>+11.4</div>
+    <div class="h hl" style="padding-top:4px">MAX</div><div class="hl">2.96</div><div class="hl">12.4</div><div class="hl">+12.8</div>
+    <div class="h" style="padding-top:4px">LAST</div><div>2.81</div><div>13.0</div><div>+10.9</div>
+  </div>
+</div>
+
+<!-- INPUTS -->
+<div class="w inp">
+  <div class="gear">3</div>
+  <div class="spd"><b>148</b><span>KM/H</span></div>
+  <svg class="graph" viewBox="0 0 300 76" preserveAspectRatio="none">
+    <line x1="0" y1="38" x2="300" y2="38" stroke="#24242a" stroke-dasharray="3 4"/>
+    <polyline fill="none" stroke="#3ddc84" stroke-width="2" points="0,6 70,6 78,72 160,72 200,60 250,20 300,6"/>
+    <polyline fill="none" stroke="#ff4d5e" stroke-width="2" points="0,72 74,72 82,8 120,26 160,60 190,72 300,72"/>
+  </svg>
+  <div class="ped">
+    <div><b style="height:0%;background:#2f7bff"></b></div>
+    <div><b style="height:12%;background:var(--red)"></b></div>
+    <div><b style="height:100%;background:var(--green)"></b></div>
+  </div>
+</div>
+
+</body>
+</html>

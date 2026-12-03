@@ -233,8 +233,8 @@
                 <!-- PAGE 2: APPEARANCE & SCALE -->
                 <ScrollViewer x:Name="PageAppearance" Grid.Row="1" VerticalScrollBarVisibility="Auto" Padding="22,4,22,16" Visibility="Collapsed">
                     <StackPanel>
-                        <TextBlock Text="СТИЛЬ ИНТЕРФЕЙСА (SKIN)" Style="{StaticResource SectionTitle}" />
-                        <Grid Margin="0,0,0,16">
+                        <TextBlock Text="СТИЛЬ ИНТЕРФЕЙСА (SKIN)" Style="{StaticResource SectionTitle}" Visibility="Collapsed" />
+                        <Grid Margin="0,0,0,16" Visibility="Collapsed">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*" />
                                 <ColumnDefinition Width="12" />
@@ -325,7 +325,7 @@
                             <StackPanel>
                                 <WrapPanel Margin="0,0,0,12">
                                     <Button Style="{StaticResource ModernButton}" Content="Modern (Segoe + Cascadia)" Padding="9,5" Margin="0,0,6,6" Tag="Segoe UI Variable Text|Cascadia Mono" Click="FontPreset_Click" />
-                                    <Button Style="{StaticResource ModernButton}" Content="Motorsport DIN (Bahnschrift)" Padding="9,5" Margin="0,0,6,6" Tag="Bahnschrift|Bahnschrift" Click="FontPreset_Click" />
+                                    <Button Style="{StaticResource ModernButton}" Content="Z-Lab (Bahnschrift) — по умолчанию" Padding="9,5" Margin="0,0,6,6" Tag="Bahnschrift|Bahnschrift" Click="FontPreset_Click" />
                                     <Button Style="{StaticResource ModernButton}" Content="Racelab F1 (Rajdhani)" Padding="9,5" Margin="0,0,6,6" Tag="Rajdhani|Rajdhani" Click="FontPreset_Click" />
                                     <Button Style="{StaticResource ModernButton}" Content="GT3 Tech (Exo 2)" Padding="9,5" Margin="0,0,6,6" Tag="Exo 2|Cascadia Mono" Click="FontPreset_Click" />
                                 </WrapPanel>
@@ -379,6 +379,7 @@
                                 <CheckBox x:Name="RelShowLicCheck" Style="{StaticResource CleanToggle}" Content="Relative: показывать лицензию и Safety Rating" Margin="0,4" Click="PrefsChanged_Click" />
                                 <Border Height="1" Background="#FF242D3D" Margin="0,6" />
                                 <CheckBox x:Name="StdShowHeaderCheck" Style="{StaticResource CleanToggle}" Content="Standings: показывать шапку (трасса, круги, таймер)" Margin="0,4" Click="PrefsChanged_Click" />
+                                <CheckBox x:Name="StdHideQualiCheck" Style="{StaticResource CleanToggle}" Content="Standings: скрывать во время квалификации (показать после её окончания)" Margin="0,4" Click="PrefsChanged_Click" />
                                 <CheckBox x:Name="StdShowNumCheck" Style="{StaticResource CleanToggle}" Content="Standings: показывать номер машины (#)" Margin="0,4" Click="PrefsChanged_Click" />
                                 <CheckBox x:Name="StdShowPosDeltaCheck" Style="{StaticResource CleanToggle}" Content="Standings: показывать отыгранные/потерянные позиции (▲2 / ▼1)" Margin="0,4" Click="PrefsChanged_Click" />
                                 <CheckBox x:Name="StdShowTireCheck" Style="{StaticResource CleanToggle}" Content="Standings: показывать тип резины (S / M / H / W / D)" Margin="0,4" Click="PrefsChanged_Click" />
@@ -494,10 +495,10 @@
                                         <ColumnDefinition Width="*" />
                                         <ColumnDefinition Width="Auto" />
                                     </Grid.ColumnDefinitions>
-                                    <TextBlock Text="Запас топлива на пит-стоп (Fuel Margin):" FontSize="12.5" Foreground="#FFE2E8F0" VerticalAlignment="Center" />
+                                    <TextBlock Text="Запас топлива на пит-стоп, в кругах (Fuel Margin):" FontSize="12.5" Foreground="#FFE2E8F0" VerticalAlignment="Center" />
                                     <StackPanel Grid.Column="1" Orientation="Horizontal">
                                         <Button Style="{StaticResource ModernButton}" Content="−" Width="30" Padding="0,3" Click="FuelMarginMinus_Click" />
-                                        <TextBlock x:Name="FuelMarginText" Text="+0.5 L" FontFamily="{StaticResource HudMonoFont}" FontSize="12.5" FontWeight="Bold" Foreground="#FF60A5FA" Width="64" TextAlignment="Center" VerticalAlignment="Center" />
+                                        <TextBlock x:Name="FuelMarginText" Text="+0.5 кр" FontFamily="{StaticResource HudMonoFont}" FontSize="12.5" FontWeight="Bold" Foreground="#FF60A5FA" Width="64" TextAlignment="Center" VerticalAlignment="Center" />
                                         <Button Style="{StaticResource ModernButton}" Content="+" Width="30" Padding="0,3" Click="FuelMarginPlus_Click" />
                                     </StackPanel>
                                 </Grid>
