@@ -42,6 +42,7 @@ public abstract class OverlayWindowBase : Window
     private bool _initialized;
     private bool _isClamping;
     private bool _isSelected;
+    private bool _suspendEdgeAnchor; // true while the user drags or resizes the widget
 
     private FrameworkElement? _contentElement;
     private Grid? _scaleRoot;
@@ -114,8 +115,19 @@ public abstract class OverlayWindowBase : Window
         Focusable = true;
 
         SourceInitialized += OnSourceInitialized;
-        Loaded += (_, _) => ClampToMonitorBounds(saveToSettings: true);
-        SizeChanged += (_, _) => ClampToMonitorBounds(saveToSettings: false);
+        Loaded += (_, _) =>
+        {
+            ApplyEdgeAnchor();
+            ClampToMonitorBounds(saveToSettings: true);
+            if (!Settings.GetWidget(WidgetKey).AnchorSet) UpdateEdgeAnchorFromPosition();
+        };
+        SizeChanged += (_, _) =>
+        {
+            // Content-driven size changes (e.g. Relative gaining/losing rows) keep the anchored edge fixed,
+            // so a widget docked to the right/bottom grows toward the screen center and returns when it shrinks.
+            if (!_suspendEdgeAnchor) ApplyEdgeAnchor();
+            ClampToMonitorBounds(saveToSettings: false);
+        };
         LocationChanged += OnLocationChanged;
         MouseLeftButtonDown += OnOverlayMouseLeftButtonDown;
         PreviewKeyDown += OnOverlayPreviewKeyDown;
@@ -348,6 +360,64 @@ public abstract class OverlayWindowBase : Window
         }
     }
 
+    /// <summary>Remembers which monitor edge (or center) the widget is closest to, and the gap to it.</summary>
+    public void UpdateEdgeAnchorFromPosition()
+    {
+        if (!_initialized || ActualWidth <= 1 || ActualHeight <= 1 || double.IsNaN(Left) || double.IsNaN(Top)) return;
+        var mon = GetTargetAllowedMonitorDipRect();
+        var layout = Settings.GetWidget(WidgetKey);
+
+        (layout.AnchorX, layout.AnchorGapX) = PickAnchor(Left, ActualWidth, mon.Left, mon.Right);
+        (layout.AnchorY, layout.AnchorGapY) = PickAnchor(Top, ActualHeight, mon.Top, mon.Bottom);
+        layout.AnchorSet = true;
+    }
+
+    private static (int Anchor, double Gap) PickAnchor(double pos, double size, double monStart, double monEnd)
+    {
+        double gapStart = pos - monStart;
+        double gapEnd = monEnd - (pos + size);
+        if (Math.Abs(gapStart - gapEnd) <= 4.0) return (1, 0);
+        return gapEnd < gapStart ? (2, Math.Max(0, Math.Round(gapEnd))) : (0, Math.Max(0, Math.Round(gapStart)));
+    }
+
+    private void ApplyEdgeAnchor()
+    {
+        if (!_initialized || ActualWidth <= 1 || ActualHeight <= 1 || double.IsNaN(Left) || double.IsNaN(Top)) return;
+        var layout = Settings.GetWidget(WidgetKey);
+        if (layout.AnchorX == 0 && layout.AnchorY == 0) return;
+
+        var mon = GetTargetAllowedMonitorDipRect();
+        double w = ActualWidth;
+        double h = ActualHeight;
+
+        double newLeft = layout.AnchorX switch
+        {
+            1 => mon.Left + (mon.Width - w) * 0.5,
+            2 => mon.Right - layout.AnchorGapX - w,
+            _ => Left
+        };
+        double newTop = layout.AnchorY switch
+        {
+            1 => mon.Top + (mon.Height - h) * 0.5,
+            2 => mon.Bottom - layout.AnchorGapY - h,
+            _ => Top
+        };
+
+        if (Math.Abs(newLeft - Left) <= 0.5 && Math.Abs(newTop - Top) <= 0.5) return;
+
+        _isClamping = true;
+        try
+        {
+            Left = Math.Round(newLeft);
+            Top = Math.Round(newTop);
+        }
+        finally
+        {
+            _isClamping = false;
+        }
+        ClampToMonitorBounds(saveToSettings: true);
+    }
+
     private void MagneticSnapToEdgesOrCenter(double thresholdPx = 14.0)
     {
         if (!_initialized || ActualWidth <= 1 || ActualHeight <= 1) return;
@@ -381,6 +451,7 @@ public abstract class OverlayWindowBase : Window
             _isClamping = false;
         }
         ClampToMonitorBounds(saveToSettings: true);
+        UpdateEdgeAnchorFromPosition();
     }
 
     public void SnapTo(WidgetAnchor anchor, double margin = 0.0)
@@ -416,6 +487,7 @@ public abstract class OverlayWindowBase : Window
         }
 
         ClampToMonitorBounds(saveToSettings: true);
+        UpdateEdgeAnchorFromPosition();
         PersistPositionIfNotShownYet();
         LayoutChangedByUser?.Invoke();
     }
@@ -436,6 +508,7 @@ public abstract class OverlayWindowBase : Window
         }
 
         ClampToMonitorBounds(saveToSettings: true);
+        UpdateEdgeAnchorFromPosition();
         PersistPositionIfNotShownYet();
         LayoutChangedByUser?.Invoke();
     }
@@ -532,6 +605,7 @@ public abstract class OverlayWindowBase : Window
         {
             if (_locked || _contentElement == null) return;
             WidgetSelected?.Invoke(WidgetKey);
+            _suspendEdgeAnchor = true;
             Win32.GetCursorPos(out _resizeStartCursor);
 
             var src = PresentationSource.FromVisual(this);
@@ -597,7 +671,9 @@ public abstract class OverlayWindowBase : Window
         {
             if (_sizeHintBadge != null)
                 _sizeHintBadge.Visibility = Visibility.Collapsed;
+            _suspendEdgeAnchor = false;
             ClampToMonitorBounds(saveToSettings: true);
+            UpdateEdgeAnchorFromPosition();
             LayoutChangedByUser?.Invoke();
         };
     }
@@ -664,6 +740,7 @@ public abstract class OverlayWindowBase : Window
 
         OnAppearanceUpdated();
         ApplyLockState(Settings.Locked);
+        ApplyEdgeAnchor();
         ClampToMonitorBounds(saveToSettings: true);
     }
 
@@ -714,13 +791,16 @@ public abstract class OverlayWindowBase : Window
 
         if (e.ButtonState == MouseButtonState.Pressed)
         {
+            _suspendEdgeAnchor = true;
             try
             {
                 DragMove();
+                _suspendEdgeAnchor = false;
                 MagneticSnapToEdgesOrCenter();
                 LayoutChangedByUser?.Invoke();
             }
             catch { /* Ignore drag cancel */ }
+            finally { _suspendEdgeAnchor = false; }
         }
     }
 

@@ -11,6 +11,10 @@
         Background="#FF0E1117"
         WindowStartupLocation="CenterScreen"
         SnapsToDevicePixels="True">
+    <!-- Без WindowChrome Windows 11 рисует светлую полоску (остаток системной рамки) по верхнему краю окна с WindowStyle=None. -->
+    <WindowChrome.WindowChrome>
+        <WindowChrome CaptionHeight="0" ResizeBorderThickness="6" GlassFrameThickness="0" CornerRadius="0" UseAeroCaptionButtons="False" />
+    </WindowChrome.WindowChrome>
     <Border BorderBrush="#FF242D3D" BorderThickness="1" CornerRadius="4">
         <Grid>
             <Grid.ColumnDefinitions>

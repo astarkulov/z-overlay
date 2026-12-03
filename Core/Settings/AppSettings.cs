@@ -13,6 +13,15 @@ public sealed class WidgetLayout
     public double Top { get; set; }
     public double Scale { get; set; } = 1.0;
     public double Opacity { get; set; } = 1.0;
+
+    /// <summary>Which edge stays fixed when the widget's content changes size (0 = left/top, 1 = center, 2 = right/bottom).</summary>
+    public int AnchorX { get; set; }
+    public int AnchorY { get; set; }
+    /// <summary>Gap (DIP) between the anchored edge and the monitor edge it is anchored to.</summary>
+    public double AnchorGapX { get; set; }
+    public double AnchorGapY { get; set; }
+    /// <summary>False for layouts saved before edge anchoring existed: the anchor is then derived once on load.</summary>
+    public bool AnchorSet { get; set; }
 }
 
 public sealed class AppSettings

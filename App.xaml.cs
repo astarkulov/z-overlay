@@ -329,8 +329,14 @@ public partial class App : Application
             cur.Top = kv.Value.Top;
             cur.Scale = kv.Value.Scale;
             cur.Opacity = kv.Value.Opacity;
+            cur.AnchorX = cur.AnchorY = 0;
+            cur.AnchorGapX = cur.AnchorGapY = 0;
+            cur.AnchorSet = false;
         }
         ApplyAllSettingsAndSave();
+        foreach (var ov in _overlays)
+            ov.UpdateEdgeAnchorFromPosition();
+        _settings.Save();
     }
 
     private void HighlightSelectedWidget(string key)
