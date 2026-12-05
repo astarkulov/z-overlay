@@ -1,0 +1,325 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>ApexHUD Race Control — «Полный анализ» и сравнение команд (макет, ПЛАН)</title>
+<!-- Макет к docs/race-control/10 §6. Production UI — WPF (графики на DrawingVisual, без сторонних библиотек);
+     HTML только иллюстрирует раскладку и токены 09. Все команды, пилоты и цифры вымышлены; совпадения случайны.
+     Расписание питов совпадает со strategist.html. -->
+<style>
+:root{
+  --ws-canvas:#0E0F11; --ws-panel:#141417; --ws-panel-hd:#1A1B1F; --ws-row:#17181B; --ws-row-alt:#1A1B1F;
+  --ws-sel:#1B2638; --ws-own:#33290F; --ws-line:#24252B; --ws-line-strong:#2E2F36; --ws-grid:#222329;
+  --text:#F4F4F5; --text-2:#B4B4BC; --muted:#8B8B93; --dim:#5D5D66;
+  --gold:#F0B90B; --gold-text:#F3E3A8; --good:#3DDC84; --bad:#FF4D5E; --best:#C86BFF; --info:#7FB0FF;
+  --warn:#FF8C42; --manual:#22D3EE; --s-own:#F0B90B; --s-a:#4C8DFF; --s-b:#E24D8B;
+  --cls-gtp:#FF5888; --cls-lmp2:#33CEFF; --cls-gt3:#FFDA59;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{width:1920px;height:1080px;overflow:hidden;background:var(--ws-canvas);color:var(--text);
+  font-family:Bahnschrift,"Segoe UI",sans-serif;font-stretch:semi-condensed;font-variant-numeric:tabular-nums;font-size:13px;line-height:1}
+.app{display:grid;grid-template-columns:56px 1250px 614px;grid-template-rows:44px 36px 1000px;width:1920px;height:1080px}
+header{grid-column:1/4;display:flex;align-items:center;background:var(--ws-panel);border-bottom:1px solid var(--ws-line-strong);padding-right:14px;gap:16px;white-space:nowrap}
+.logo{width:56px;height:44px;display:flex;align-items:center;justify-content:center;background:#0B0B0D;border-right:1px solid var(--ws-line-strong)}
+.logo b{display:block;width:22px;height:22px;background:var(--gold);transform:skewX(-14deg);border-radius:2px}
+.ttl{font-size:15px;font-weight:700;letter-spacing:.02em}
+.ttl small{display:block;font-size:10.5px;color:var(--muted);font-weight:600;letter-spacing:.06em;margin-top:3px;text-transform:uppercase}
+.hb{display:flex;flex-direction:column;gap:4px}
+.hb .k{font-size:10.5px;color:var(--muted);letter-spacing:.06em;text-transform:uppercase;font-weight:600}
+.hb .v{font-size:15px;font-weight:700}
+.hb .v span{color:var(--muted);font-weight:600;font-size:12px;margin-left:5px}
+.sep{width:1px;height:26px;background:var(--ws-line-strong)}
+.chip{display:inline-flex;align-items:center;gap:6px;height:20px;padding:0 7px;border-radius:3px;font-size:11.5px;font-weight:700;letter-spacing:.03em;border:1px solid var(--ws-line-strong);color:var(--text-2);white-space:nowrap}
+.chip.flag{background:#12301F;border-color:#1F5A38;color:#7BE7A8}
+.chip i.rec{width:7px;height:7px;border-radius:50%;background:var(--bad);display:inline-block}
+.dot{width:7px;height:7px;border-radius:50%;display:inline-block}
+.own-sum{color:var(--gold-text);font-weight:700;font-size:14px}
+.own-sum b{color:var(--gold)}
+.sp{flex:1}
+.hdr-r{display:flex;align-items:center;gap:8px;color:var(--muted);font-size:12px;font-weight:600}
+.kbd{display:inline-flex;align-items:center;height:17px;padding:0 5px;border:1px solid var(--ws-line-strong);border-bottom-width:2px;border-radius:3px;font-size:10.5px;color:var(--text-2);font-weight:700;white-space:nowrap}
+.rail{grid-row:2/4;background:#0B0B0D;border-right:1px solid var(--ws-line-strong);display:flex;flex-direction:column;align-items:center;padding-top:8px;gap:4px}
+.ri{width:50px;height:52px;border-radius:4px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:5px;color:var(--muted);font-size:10px;font-weight:700}
+.ri svg{width:18px;height:18px;stroke:currentColor;fill:none;stroke-width:1.6}
+.ri.on{background:#1E1A0C;color:var(--gold);box-shadow:inset 2px 0 0 var(--gold)}
+.rail .sp{flex:1}
+.tb{grid-column:2/4;display:flex;align-items:center;gap:8px;padding:0 10px;background:var(--ws-panel);border-bottom:1px solid var(--ws-line-strong);overflow:hidden;white-space:nowrap}
+.tb .lab{font-size:10.5px;color:var(--muted);font-weight:700;letter-spacing:.06em;text-transform:uppercase}
+.slot{display:inline-flex;align-items:center;gap:7px;height:26px;padding:0 9px;border:1px solid var(--ws-line-strong);border-radius:3px;font-size:12.5px;font-weight:700;color:var(--text)}
+.slot i{width:14px;height:3px;border-radius:2px;display:inline-block}
+.slot em{font-style:normal;color:var(--muted);font-weight:600}
+.slot.add{color:var(--muted);border-style:dashed}
+.seg{display:inline-flex;border:1px solid var(--ws-line-strong);border-radius:3px;overflow:hidden;height:24px}
+.seg span{display:flex;align-items:center;gap:6px;padding:0 9px;font-size:12px;font-weight:600;color:var(--text-2);border-right:1px solid var(--ws-line-strong);white-space:nowrap}
+.seg span:last-child{border-right:0}
+.seg span.on{background:#26272D;color:var(--text)}
+.btn{display:inline-flex;align-items:center;gap:6px;height:24px;padding:0 9px;border:1px solid var(--ws-line-strong);border-radius:3px;font-size:12px;font-weight:600;color:var(--text-2);white-space:nowrap}
+.btn.pri{background:#1E1A0C;border-color:#7A6416;color:var(--gold-text);font-weight:700}
+.pnl{background:var(--ws-panel);display:flex;flex-direction:column;min-height:0;min-width:0;overflow:hidden}
+.ph{height:30px;flex:none;display:flex;align-items:center;gap:8px;padding:0 12px;background:var(--ws-panel-hd);border-bottom:1px solid var(--ws-line);white-space:nowrap}
+.ph .t{font-size:11px;font-weight:700;letter-spacing:.07em;text-transform:uppercase;color:var(--text-2)}
+.ph .m{font-size:11.5px;color:var(--muted);font-weight:600}
+.left{display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:642px 358px;border-right:1px solid var(--ws-line-strong)}
+.right{display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:372px 348px 280px}
+.lg{display:inline-flex;align-items:center;gap:6px;font-size:11.5px;color:var(--text-2);font-weight:600;white-space:nowrap}
+.lg i{display:inline-block;width:14px;height:3px;border-radius:2px}
+.lg i.band{height:9px;border-radius:1px}
+/* stint compare table */
+.st{display:grid;font-size:12px;font-weight:600}
+.st div{height:21px;display:flex;align-items:center;padding:0 6px;border-bottom:1px solid #1C1D21;white-space:nowrap;overflow:hidden}
+.st .gh{height:24px;font-size:11.5px;font-weight:700;color:var(--text);border-bottom:1px solid var(--ws-line);gap:7px}
+.st .gh i{width:14px;height:3px;border-radius:2px;display:inline-block}
+.st .h{height:20px;font-size:10px;color:var(--muted);letter-spacing:.05em;text-transform:uppercase;font-weight:700;border-bottom:1px solid var(--ws-line)}
+.st .rr{justify-content:flex-end}
+.st .bl{border-left:1px solid var(--ws-line-strong)}
+.st .m{color:var(--muted)}
+.st .t2{color:var(--text-2)}
+.st .cur{background:#1D1B12}
+/* comparison table */
+.ct{display:grid;grid-template-columns:1fr 128px 128px 128px;font-size:12.5px;font-weight:600}
+.ct div{height:23px;display:flex;align-items:center;padding:0 9px;border-bottom:1px solid #1C1D21;white-space:nowrap;overflow:hidden}
+.ct .h{height:30px;font-size:12px;font-weight:700;border-bottom:1px solid var(--ws-line-strong);gap:7px}
+.ct .h i{width:14px;height:3px;border-radius:2px;display:inline-block}
+.ct .k{color:var(--text-2);font-weight:500}
+.ct .k small{color:var(--muted);font-size:11px;margin-left:5px}
+.ct .v{justify-content:flex-end}
+.ct .own{background:#1D1A10}
+.ct .best{font-weight:800}
+.ct .best:after{content:"▲";font-size:9px;color:var(--text-2);margin-left:5px}
+.rng{color:var(--muted);font-weight:500;font-size:11.5px;margin-left:4px}
+.ct .own .rng{color:var(--text-2)}
+.man{color:var(--manual)}
+/* drivers */
+.dt{display:grid;grid-template-columns:24px 1fr 52px 70px 52px 76px 54px 76px;font-size:12px;font-weight:600}
+.dt div{height:23px;display:flex;align-items:center;padding:0 6px;border-bottom:1px solid #1C1D21;white-space:nowrap;overflow:hidden}
+.dt .h{height:20px;font-size:10px;color:var(--muted);letter-spacing:.05em;text-transform:uppercase;font-weight:700;border-bottom:1px solid var(--ws-line)}
+.dt .rr{justify-content:flex-end}
+.dt .g{height:22px;font-size:11px;font-weight:700;color:var(--text-2);background:#17181B;gap:7px}
+.dt .g i{width:14px;height:3px;border-radius:2px;display:inline-block}
+/* export */
+.ex{padding:10px 12px;display:flex;flex-direction:column;gap:9px}
+.fmts{display:flex;gap:6px;flex-wrap:wrap}
+.fm{display:inline-flex;align-items:center;gap:7px;height:28px;padding:0 10px;border:1px solid var(--ws-line-strong);border-radius:3px;font-size:12px;font-weight:700;color:var(--text-2)}
+.fm.on{border-color:#7A6416;background:#1E1A0C;color:var(--gold-text)}
+.fm .ck{width:12px;height:12px;border:1.5px solid var(--muted);border-radius:2px;display:inline-block}
+.fm.on .ck{background:var(--gold);border-color:var(--gold)}
+.exrow{display:flex;align-items:center;gap:10px;font-size:12px;color:var(--text-2);font-weight:600}
+.sw{width:30px;height:16px;border-radius:8px;background:var(--gold);position:relative;flex:none}
+.sw:after{content:"";position:absolute;right:2px;top:2px;width:12px;height:12px;border-radius:50%;background:#1B1500}
+.exnote{font-size:11.5px;color:var(--muted);font-weight:500;line-height:1.4}
+.exnote b{color:var(--text-2)}
+.mini{display:inline-flex;border:1px solid var(--ws-line-strong);border-radius:3px;overflow:hidden;height:20px;margin-left:4px}
+.mini span{display:flex;align-items:center;padding:0 7px;font-size:11px;font-weight:600;color:var(--text-2);border-right:1px solid var(--ws-line-strong);letter-spacing:0;text-transform:none}
+.mini span:last-child{border-right:0}
+.mini span.on{background:#26272D;color:var(--text)}
+</style>
+</head>
+<body>
+<div class="app">
+<header>
+  <div class="logo"><b></b></div>
+  <div class="ttl">Race Control<small>Полный анализ</small></div>
+  <div class="sep"></div>
+  <div class="hb"><div class="k">Spa-Francorchamps · 24 часа · гонка</div><div class="v">14:12:30<span>/ 24:00:00 · осталось 9:47:30</span></div></div>
+  <div class="sep"></div>
+  <span class="chip flag"><span class="dot" style="background:#3DDC84"></span>ЗЕЛЁНЫЙ</span>
+  <span class="chip" style="color:var(--text)">LIVE · iRacing</span>
+  <span class="chip"><span class="dot" style="background:#3DDC84"></span>данные свежие · 0.1 с</span>
+  <span class="chip"><i class="rec"></i>История с 00:00 · 1 разрыв 23 с</span>
+  <div class="sp"></div>
+  <div class="own-sum"><b>#17</b> Apex Lab Racing · GT3 P5 · Net P3 <span style="color:var(--text-2);font-weight:600">(P3–P5)</span></div>
+  <div class="sep"></div>
+  <div class="hdr-r"><span class="kbd">Ctrl K</span>поиск<span class="kbd">F11</span>полный экран</div>
+</header>
+
+<nav class="rail">
+  <div class="ri"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 12l4-3"/></svg>Инженер</div>
+  <div class="ri"><svg viewBox="0 0 24 24"><path d="M4 18l5-6 4 3 7-9"/><path d="M4 4v16h16"/></svg>Стратег</div>
+  <div class="ri"><svg viewBox="0 0 24 24"><rect x="4" y="6" width="16" height="12" rx="1"/><path d="M8 10h3M8 14h8"/></svg>Пит-уолл</div>
+  <div class="ri"><svg viewBox="0 0 24 24"><circle cx="9" cy="9" r="3"/><circle cx="16" cy="10" r="2.5"/><path d="M4 19c1-3 3-5 5-5s4 2 5 5M14 18c.6-2 1.6-3.4 2.5-3.4S19 16 20 18"/></svg>Менеджер</div>
+  <div class="ri"><svg viewBox="0 0 24 24"><path d="M4 6h16M4 10h16M4 14h16M4 18h16"/></svg>Тайминг</div>
+  <div class="ri on"><svg viewBox="0 0 24 24"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>Анализ</div>
+  <div class="sp"></div>
+  <div class="ri"><svg viewBox="0 0 24 24"><path d="M12 4v10M7 10l5 5 5-5M5 20h14"/></svg>Экспорт</div>
+  <div class="ri" style="margin-bottom:6px"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M5.6 18.4l2.1-2.1M16.3 7.7l2.1-2.1"/></svg>Настройки</div>
+</nav>
+
+<div class="tb">
+  <span class="lab">Сравнение</span>
+  <span class="slot"><i style="background:var(--s-own)"></i>#17 Apex Lab Racing <em>мы</em></span>
+  <span class="slot"><i style="background:var(--s-a)"></i>#8 Halcyon GT <em>▾</em></span>
+  <span class="slot"><i style="background:var(--s-b)"></i>#31 Northline Motorsport <em>▾</em></span>
+  <span class="slot add">+ ещё — максимум 3</span>
+  <div class="sep" style="height:20px"></div>
+  <span class="lab">Период</span>
+  <div class="seg"><span class="on">Вся гонка</span><span>6 ч</span><span>2 ч</span><span>Стинт</span></div>
+  <div class="seg"><span class="on">Время</span><span>Круги</span></div>
+  <span class="btn">Чистые круги: без in/out, FCY, &gt; медиана + 3 с ▾</span>
+  <div class="sp"></div>
+  <span class="btn">Сохранить вид</span>
+  <span class="btn pri">⤓ Экспорт… <span class="kbd" style="border-color:#7A6416;color:var(--gold-text)">Ctrl E</span></span>
+</div>
+
+<main class="left">
+  <section class="pnl">
+    <div class="ph"><span class="t">Темп · отрыв · стинты</span><span class="m">общая ось времени гонки · перекрестие синхронно</span><span class="sp"></span>
+      <span class="lg"><i style="background:var(--s-own)"></i>#17 мы</span><span class="lg"><i style="background:var(--s-a)"></i>#8</span><span class="lg"><i style="background:var(--s-b)"></i>#31</span>
+      <span class="lg"><i class="band" style="background:rgba(127,176,255,.12);border:1px solid rgba(127,176,255,.35)"></i>ночь</span>
+      <span class="lg"><i class="band" style="background:repeating-linear-gradient(135deg,rgba(255,218,89,.35) 0 2px,transparent 2px 5px)"></i>FCY</span>
+      <span class="lg"><i class="band" style="width:4px;background:#FF8C42"></i>⚠ разрыв данных</span></div>
+    <svg id="ch" width="1249" height="612"></svg>
+  </section>
+  <section class="pnl" style="border-top:1px solid var(--ws-line-strong)">
+    <div class="ph"><span class="t">Стинты · сравнение</span><span class="m">медиана чистых кругов · пилот ○ SessionInfo · пит — потеря на остановке, которой закончился стинт · шины — что сделали на ней</span><span class="sp"></span><span class="m">стинты 3–15 ↑</span></div>
+    <div class="st" id="st"></div>
+  </section>
+</main>
+
+<aside class="right">
+  <section class="pnl">
+    <div class="ph"><span class="t">Сравнение команд · GT3</span><span class="m">00:00 – 14:12 · ▲ лучшее в строке (не оценка)</span></div>
+    <div class="ct" id="ct"></div>
+  </section>
+  <section class="pnl" style="border-top:1px solid var(--ws-line-strong)">
+    <div class="ph"><span class="t">Пилоты</span><span class="m">время за рулём — расчёт по смене пилота в SessionInfo ○</span></div>
+    <div class="dt" id="dt"></div>
+  </section>
+  <section class="pnl" style="border-top:1px solid var(--ws-line-strong)">
+    <div class="ph"><span class="t">Экспорт</span><span class="m">локальный файл · ничего не отправляется в сеть</span></div>
+    <div class="ex">
+      <div class="fmts"><span class="fm on"><span class="ck"></span>Круги · CSV</span><span class="fm on"><span class="ck"></span>Визиты и отметки · CSV</span><span class="fm on"><span class="ck"></span>Стинты · CSV</span><span class="fm"><span class="ck"></span>Графики · PNG</span><span class="fm"><span class="ck"></span>Отчёт · Markdown</span></div>
+      <div class="exrow"><span class="sw"></span><span><b style="color:var(--text)">Анонимизировать</b> имена пилотов и команд, ID iRacing (по умолчанию включено)</span></div>
+      <div class="exrow"><span style="color:var(--muted)">Объём:</span><span>3 команды · 1 080 кругов · 40 визитов · 43 стинта · 00:00–14:12</span></div>
+      <div class="exnote">У каждого значения в файле есть колонки <b>происхождения</b> (измерение / наблюдение / расчёт / оценка / вручную) и <b>свежести</b>; «нет данных» — пустая ячейка, а не 0. Папка экспорта задаётся в настройках.</div>
+      <div style="display:flex;gap:8px;margin-top:2px"><span class="btn pri" style="height:28px">⤓ Экспортировать</span><span class="btn" style="height:28px">Открыть папку</span></div>
+    </div>
+  </section>
+</aside>
+</div>
+
+<script>
+function rng(seed){return function(){seed|=0;seed=seed+0x6D2B79F5|0;let t=Math.imul(seed^seed>>>15,1|seed);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296}}
+const W=1249,X0=70,X1=W-16,T0=0,T1=14.25,NOW=14.2083,LAP=139.4/3600;
+const X=t=>X0+(t-T0)/(T1-T0)*(X1-X0);
+const PS=(first,per,n)=>Array.from({length:n},(_,k)=>first+per*k);
+// same pit schedule as strategist.html; driver order per stint (1-based index into drv)
+const TEAMS=[{id:"#17",col:"#F0B90B",fill:"rgba(240,185,11,.22)",base:138.98,pits:PS(1.0,1.02,13),drv:["AV","KL","MR"],seq:[0,1,2,0,1,2,0,1,2,0,1,2,1,0],seed:3},
+             {id:"#8",col:"#4C8DFF",fill:"rgba(76,141,255,.24)",base:138.86,pits:PS(0.98,1.02,10).concat([10.76,11.80,12.83,13.86]),drv:["SO","DL","RH"],seq:[0,1,2,0,1,2,0,1,2,0,1,2,1,2,0],seed:7},
+             {id:"#31",col:"#E24D8B",fill:"rgba(226,77,139,.22)",base:138.94,pits:PS(0.96,1.02,13),drv:["KH","TB","YT"],seq:[0,1,2,0,1,2,0,1,2,0,1,2,1,0],seed:13}];
+const NIGHT=[5.2,11.6],FCY=[10.70,10.85],GAPT=11.08;
+const nightAdd=t=>(t>NIGHT[0]&&t<NIGHT[1])?0.55*Math.sin(Math.PI*(t-NIGHT[0])/(NIGHT[1]-NIGHT[0])):0;
+let s=`<defs><pattern id="fcy" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="6" height="6" fill="rgba(255,218,89,.06)"/><line x1="0" y1="0" x2="0" y2="6" stroke="rgba(255,218,89,.32)" stroke-width="2"/></pattern>
+<pattern id="gap" width="4" height="4" patternUnits="userSpaceOnUse" patternTransform="rotate(-45)"><rect width="4" height="4" fill="rgba(255,140,66,.25)"/><line x1="0" y1="0" x2="0" y2="4" stroke="#FF8C42" stroke-width="1.5"/></pattern></defs>`;
+const PA0=14,PA1=262,GA0=292,GA1=470,LN0=494,LH=26,AX=LN0+3*LH+6;
+// bands across all three charts
+s+=`<rect x="${X(NIGHT[0])}" y="${PA0-6}" width="${X(NIGHT[1])-X(NIGHT[0])}" height="${AX-PA0+6}" fill="rgba(127,176,255,.05)"/>`;
+s+=`<text x="${X(6.0)}" y="${PA0+6}" fill="#7FB0FF" font-size="10.5" font-weight="700">НОЧЬ · время суток в сессии</text>`;
+s+=`<rect x="${X(FCY[0])}" y="${PA0-6}" width="${X(FCY[1])-X(FCY[0])}" height="${AX-PA0+6}" fill="url(#fcy)"/>`;
+s+=`<rect x="${X(GAPT)}" y="${PA0-6}" width="3" height="${AX-PA0+6}" fill="url(#gap)"/>`;
+s+=`<text x="${X1}" y="${PA0+6}" fill="#8B8B93" font-size="10.5" font-weight="600" text-anchor="end">1 080 кругов → 1 163 px · линии: min/max на пиксель</text>`;
+// ---- pace ----
+const YMIN=138.0,YMAX=140.5,Y=v=>PA0+(1-(v-YMIN)/(YMAX-YMIN))*(PA1-PA0);
+for(let v=138;v<=140.501;v+=0.5){const y=Y(v);s+=`<line x1="${X0}" y1="${y}" x2="${X1}" y2="${y}" stroke="#222329"/><text x="${X0-8}" y="${y+4}" fill="#8B8B93" font-size="11" font-weight="600" text-anchor="end">2:${(v-120).toFixed(1)}</text>`;}
+s+=`<text x="${X0+6}" y="${PA1-8}" fill="#B4B4BC" font-size="11" font-weight="700">ТЕМП · точки — чистые круги (измерение SDK) · линия — Ср. 10 (расчёт)</text>`;
+TEAMS.forEach(T=>{const r=rng(T.seed);const pts=[];for(let t=0.05;t<NOW;t+=LAP){
+  if(T.pits.some(p=>Math.abs(p-t)<LAP*1.2))continue;if(t>FCY[0]-0.02&&t<FCY[1]+0.02)continue;if(Math.abs(t-GAPT)<0.004)continue;
+  const done=T.pits.filter(p=>p<=t),st=done.length,since=t-(done.length?done[done.length-1]:0);
+  const drvAdd=[0,0.14,0.06][T.seq[st]??0];
+  pts.push([t,T.base+nightAdd(t)+drvAdd-0.25*Math.min(since,1)+(r()-0.5)*0.42+(r()<0.03?0.8:0)]);}
+  let d="";pts.forEach(([t,v])=>{if(v<YMAX)d+=`<circle cx="${X(t).toFixed(1)}" cy="${Y(v).toFixed(1)}" r="1.4" fill="${T.col}" fill-opacity=".28"/>`;});
+  let path="",pen=false,pt=0;for(let i=5;i<pts.length-5;i++){const m=pts.slice(i-5,i+5).reduce((a,x)=>a+x[1],0)/10;const tt=pts[i][0];if(tt-pt>LAP*2.5)pen=false;path+=(pen?"L":"M")+X(tt).toFixed(1)+" "+Y(Math.min(m,YMAX)).toFixed(1);pen=true;pt=tt;}
+  s+=d+`<path d="${path}" fill="none" stroke="${T.col}" stroke-width="2"/>`;});
+// ---- pit-adjusted gap to us ----
+const GMIN=-40,GMAX=160,GY=v=>GA0+(1-(v-GMIN)/(GMAX-GMIN))*(GA1-GA0);
+for(let v=-40;v<=160;v+=40){const y=GY(v);s+=`<line x1="${X0}" y1="${y}" x2="${X1}" y2="${y}" stroke="${v===0?"#3A3B42":"#222329"}"/><text x="${X0-8}" y="${y+4}" fill="#8B8B93" font-size="11" font-weight="600" text-anchor="end">${v>0?"+":""}${v}</text>`;}
+s+=`<line x1="${X0}" y1="${GY(0)}" x2="${X(NOW)}" y2="${GY(0)}" stroke="#F0B90B" stroke-width="2" stroke-dasharray="6 4"/>`;
+s+=`<text x="${X0+6}" y="${GA0+6}" fill="#B4B4BC" font-size="11" font-weight="700">ОТРЫВ ОТ #17 (МЫ), с · выше нуля — впереди нас · с поправкой на число сделанных питов ≈ (55.6 с на пит)</text>`;
+s+=`<text x="${X(NOW)-8}" y="${GY(0)+15}" fill="#F3E3A8" font-size="10.5" font-weight="700" text-anchor="end">#17 = 0</text>`;
+const gap8=t=>(118.5-24.6)*t/NOW+(t>10.76?24.6:0)+3*Math.sin(t*0.8);
+const gap31=t=>74.3*Math.pow(t/NOW,1.1)+2.5*Math.sin(t*1.1+1);
+[[TEAMS[1],gap8],[TEAMS[2],gap31]].forEach(([T,f])=>{const r=rng(T.seed+5);let path="",k=0;for(let t=0.02;t<=NOW+1e-9;t+=0.012){const g=f(t)*(t<NOW-0.02?1:1)+(r()-0.5)*1.6;path+=(k++?"L":"M")+X(t).toFixed(1)+" "+GY(Math.max(GMIN,Math.min(GMAX,g))).toFixed(1);}
+  s+=`<path d="${path}" fill="none" stroke="${T.col}" stroke-width="2" stroke-linejoin="round"/>`;});
+const endLab=(txt,y)=>`<rect x="${X(NOW)-82}" y="${y-12}" width="74" height="17" rx="2" fill="#0B0B0D" stroke="#3A3B42"/><text x="${X(NOW)-12}" y="${y+1}" fill="#F4F4F5" font-size="11" font-weight="700" text-anchor="end">${txt}</text>`;
+s+=endLab("#8 +118.5",GY(118.5)-12)+endLab("#31 +74.3",GY(74.3)-12);
+s+=`<rect x="${X(10.76)+2}" y="${GY(gap8(10.9))-26}" width="160" height="17" rx="2" fill="#141417" stroke="#2E2F36"/><text x="${X(10.76)+7}" y="${GY(gap8(10.9))-14}" fill="#B4B4BC" font-size="10.5" font-weight="600">#8: пит под FCY, потеря 31.4 с</text>`;
+// ---- stint lanes ----
+s+=`<text x="${X0-8}" y="${LN0-5}" fill="#B4B4BC" font-size="10.5" font-weight="700" text-anchor="end">СТИНТЫ</text>`;
+TEAMS.forEach((T,i)=>{const y=LN0+i*LH;let prev=0;
+  s+=`<text x="${X0-8}" y="${y+17}" fill="#F4F4F5" font-size="12" font-weight="700" text-anchor="end">${T.id}</text>`;
+  T.pits.concat([NOW]).forEach((p,k)=>{const a=X(prev)+(k?2:0),b=X(p)-1;if(b>a){s+=`<rect x="${a}" y="${y+4}" width="${b-a}" height="${LH-8}" rx="2" fill="${T.fill}" stroke="${T.col}" stroke-width="1"/>`;
+    if(b-a>24)s+=`<text x="${(a+b)/2}" y="${y+17}" fill="#F4F4F5" font-size="10.5" font-weight="700" text-anchor="middle">${T.drv[T.seq[k]]}</text>`;}
+    if(p<NOW)s+=`<line x1="${X(p)}" y1="${y+1}" x2="${X(p)}" y2="${y+LH-1}" stroke="#F4F4F5" stroke-width="1.6"/>`;prev=p;});});
+// ---- x axis, now, crosshair ----
+const CT=8.9167,cx=X(CT);
+for(let h=0;h<=14;h++){const x=X(h);s+=`<line x1="${x}" y1="${PA0-6}" x2="${x}" y2="${AX}" stroke="#1E1F24"/>`;if(Math.abs(x-cx)>44&&Math.abs(x-X(NOW))>44)s+=`<text x="${x}" y="${AX+16}" fill="#8B8B93" font-size="11" font-weight="600" text-anchor="middle">${String(h).padStart(2,"0")}:00</text>`;}
+s+=`<line x1="${X(NOW)}" y1="${PA0-8}" x2="${X(NOW)}" y2="${AX}" stroke="#F0B90B" stroke-width="1.5"/>`;
+s+=`<line x1="${cx}" y1="${PA0-6}" x2="${cx}" y2="${AX}" stroke="rgba(244,244,245,.6)" stroke-dasharray="3 3"/>`;
+[[0,Y(139.51)],[1,Y(139.39)],[2,Y(139.47)]].forEach(([i,y])=>{s+=`<circle cx="${cx}" cy="${y}" r="4" fill="${TEAMS[i].col}" stroke="#141417" stroke-width="2"/>`;});
+[[1,GY(gap8(CT))],[2,GY(gap31(CT))]].forEach(([i,y])=>{s+=`<circle cx="${cx}" cy="${y}" r="4" fill="${TEAMS[i].col}" stroke="#141417" stroke-width="2"/>`;});
+const pill=(x,txt,bg,fg)=>`<rect x="${x-30}" y="${AX+4}" width="60" height="17" rx="2" fill="${bg}"/><text x="${x}" y="${AX+16.5}" fill="${fg}" font-size="11" font-weight="700" text-anchor="middle">${txt}</text>`;
+s+=pill(cx,"08:55:00","#F4F4F5","#111114")+pill(X(NOW),"14:12:30","#F0B90B","#1B1500");
+const tx=cx+14,ty=PA0+24,tw=336;
+const g8=gap8(CT).toFixed(1),g31=gap31(CT).toFixed(1);
+s+=`<g><rect x="${tx}" y="${ty}" width="${tw}" height="150" rx="3" fill="#0B0B0D" stroke="#3A3B42"/>
+<text x="${tx+10}" y="${ty+18}" fill="#F4F4F5" font-size="11.5" font-weight="700">08:55:00 гонки · ночь · трасса 14 °C</text>
+<text x="${tx+104}" y="${ty+38}" fill="#8B8B93" font-size="10" font-weight="700">СР. 10</text><text x="${tx+166}" y="${ty+38}" fill="#8B8B93" font-size="10" font-weight="700">ОТРЫВ ≈</text><text x="${tx+230}" y="${ty+38}" fill="#8B8B93" font-size="10" font-weight="700">СТИНТ · ПИЛОТ ○</text>`;
+[["#17","#F0B90B","2:19.51","0","9 · M. Rossi"],["#8","#4C8DFF","2:19.39","+"+g8,"9 · R. Haas"],["#31","#E24D8B","2:19.47","+"+g31,"9 · Y. Tanaka"]].forEach((r,k)=>{const yy=ty+58+k*20;
+  s+=`<rect x="${tx+10}" y="${yy-6}" width="12" height="3" fill="${r[1]}"/><text x="${tx+30}" y="${yy}" fill="#F4F4F5" font-size="11.5" font-weight="700">${r[0]}</text><text x="${tx+104}" y="${yy}" fill="#F4F4F5" font-size="11.5" font-weight="600">${r[2]}</text><text x="${tx+166}" y="${yy}" fill="#F4F4F5" font-size="11.5" font-weight="600">${r[3]}</text><text x="${tx+230}" y="${yy}" fill="#B4B4BC" font-size="11.5" font-weight="600">${r[4]}</text>`;});
+s+=`<text x="${tx+10}" y="${ty+126}" fill="#8B8B93" font-size="10.5" font-weight="600">круги — измерение SDK · Ср. 10 — расчёт · отрыв — оценка</text>
+<text x="${tx+10}" y="${ty+141}" fill="#8B8B93" font-size="10.5" font-weight="600">пилот — наблюдение SessionInfo ○ · + = впереди нас</text></g>`;
+document.getElementById("ch").innerHTML=s;
+
+// ---- stint comparison (rows = stint index 3..15) ----
+const st=document.getElementById("st");st.style.gridTemplateColumns="40px repeat(3, 40px 98px 70px 70px 1fr)";
+const tm=[["#17 Apex Lab Racing · мы","#F0B90B"],["#8 Halcyon GT","#4C8DFF"],["#31 Northline Motorsport","#E24D8B"]];
+let h=`<div class="gh"></div>`+tm.map(t=>`<div class="gh bl" style="grid-column:span 5"><i style="background:${t[1]}"></i>${t[0]}</div>`).join("");
+h+=`<div class="h">Ст.</div>`+tm.map(()=>`<div class="h rr bl">Кр</div><div class="h">Пилот ○</div><div class="h rr">Медиана</div><div class="h rr">Пит, с</div><div class="h">Шины</div>`).join("");
+const D=[
+ [["26","M. Rossi","2:19.04","55.1","4 · SDK"],["26","R. Haas","2:18.93","56.0","?"],["26","Y. Tanaka","2:18.99","55.3","✎ нет"]],
+ [["26","A. Varga","2:18.97","55.4","4 · SDK"],["27","S. Okafor","2:18.84","55.7","✎ 4"],["27","K. Halvorsen","2:18.92","55.6","✎ 4"]],
+ [["26","K. Lindqvist","2:19.21","55.9","4 · SDK"],["26","D. Laine","2:19.06","55.4","✎ 4"],["26","T. Brooks","2:19.15","56.2","?"]],
+ [["26","M. Rossi","2:19.48","55.0","4 · SDK"],["26","R. Haas","2:19.39","55.8","✎ 4"],["26","Y. Tanaka","2:19.41","55.1","✎ 4"]],
+ [["25","A. Varga","2:19.62","55.6","4 · SDK"],["26","S. Okafor","2:19.47","56.1","✎ 2 лев."],["26","K. Halvorsen","2:19.58","55.5","?"]],
+ [["26","K. Lindqvist","2:19.70","55.3","4 · SDK"],["26","D. Laine","2:19.55","55.9","✎ 4"],["26","T. Brooks","2:19.66","55.7","✎ 4"]],
+ [["26","M. Rossi","2:19.51","55.8","4 · SDK"],["26","R. Haas","2:19.39","55.6","✎ 4"],["26","Y. Tanaka","2:19.49","55.4","?"]],
+ [["26","A. Varga","2:19.26","55.5","4 · SDK"],["26","S. Okafor","2:19.11","55.6","✎ 4"],["26","K. Halvorsen","2:19.20","55.9","✎ нет"]],
+ [["25","K. Lindqvist","2:19.08","55.7","4 · SDK"],["15","D. Laine","2:19.02","31.4 FCY","✎ 4"],["26","T. Brooks","2:19.02","55.6","✎ 4"]],
+ [["26","M. Rossi","2:18.99","55.5","4 · SDK"],["27","R. Haas","2:18.88","55.9","✎ 4"],["26","Y. Tanaka","2:18.95","55.4","?"]],
+ [["26","K. Lindqvist","2:18.93","55.4","4 · SDK"],["26","D. Laine","2:18.80","55.8","✎ 4"],["26","T. Brooks","2:18.98","55.2","✎ 4"]],
+ [["25 ▸","A. Varga","2:18.88","—","идёт"],["27","R. Haas","2:18.79","55.9","✎ 4"],["26 ▸","K. Halvorsen","2:18.95","—","идёт"]],
+ [["","","","",""],["9 ▸","S. Okafor","2:18.71","—","идёт"],["","","","",""]]];
+D.forEach((row,i)=>{const n=i+3;h+=`<div class="t2" style="font-weight:700">${n}</div>`;
+  row.forEach(c=>{const cur=c[0].includes("▸")?"cur":"";const ty=c[4].startsWith("✎")?`<span class="man">${c[4]}</span>`:c[4]==="?"?`<span class="m">? не видели</span>`:c[4]==="идёт"?`<span class="m">идёт</span>`:`<span class="t2">${c[4]}</span>`;
+    const pit=c[3].includes("FCY")?`<span class="t2">${c[3]}</span>`:c[3]==="—"?`<span class="m">—</span>`:c[3];
+    h+=`<div class="${cur} rr bl">${c[0]}</div><div class="${cur} t2">${c[1]}</div><div class="${cur} rr">${c[2]}</div><div class="${cur} rr">${pit}</div><div class="${cur}">${ty}</div>`;});});
+st.innerHTML=h;
+
+// ---- comparison table ----
+const CT2=[["Позиция в классе на трассе","SDK","P5","P2","P1"],
+["Net (с учётом питов)","оценка",'P3<span class="rng">(P3–P5)</span>','P1<span class="rng">(P1–P2)</span>','P2<span class="rng">(P1–P3)</span>'],
+["Остановок сделано","○","13","14","13"],
+["Остановок осталось","",'9<span class="rng">расчёт</span>','8<span class="rng">(8–9) ≈</span>','9<span class="rng">(9–10) ≈</span>'],
+["Средний стинт, кр","расчёт","25.8","25.1","25.7"],
+["Средняя стоянка, с","○","30.7","30.8","31.0"],
+["Средняя потеря на пите, с","расчёт","55.5",'54.2<span class="rng">FCY</span>',"55.6"],
+["Всего в пит-лейне","○","14:38","15:52","14:43"],
+["Чистый темп, медиана гонки","расчёт","2:19.02","2:18.84","2:18.97"],
+["Разброс чистых кругов (IQR), с","расчёт","0.41","0.36","0.44"],
+["Тренд темпа в стинте, с/кр","не износ","+0.012","+0.009","+0.015"],
+["Лучший круг","SDK","2:18.402",'<span style="color:var(--best)">◆ 2:18.233</span>',"2:18.390"],
+["Шины на пит-стопах известны","✎ / SDK","13 из 13 · SDK","11 из 14 · ✎","8 из 13 · ✎"]];
+const BEST={0:4,1:3,5:2,6:3,7:2,8:3,9:3,11:3};
+let c=`<div class="h"></div><div class="h" style="justify-content:flex-end"><i style="background:#F0B90B"></i>#17 мы</div><div class="h" style="justify-content:flex-end"><i style="background:#4C8DFF"></i>#8</div><div class="h" style="justify-content:flex-end"><i style="background:#E24D8B"></i>#31</div>`;
+CT2.forEach((r,i)=>{c+=`<div class="k">${r[0]}<small>${r[1]}</small></div>`;[2,3,4].forEach(j=>{const b=BEST[i]===j?" best":"";c+=`<div class="v${j===2?" own":""}${b}">${r[j]}</div>`;});});
+document.getElementById("ct").innerHTML=c;
+
+// ---- drivers ----
+const DR=[["#17 Apex Lab Racing · мы","#F0B90B",[["A. Varga","5","4 ч 58 м","129","2:18.95","0.38","2:18.402"],["K. Lindqvist","5","4 ч 52 м","127","2:19.18","0.44","2:18.611"],["M. Rossi","4","4 ч 22 м","104","2:19.05","0.40","2:18.530"]]],
+["#8 Halcyon GT","#4C8DFF",[["S. Okafor","5","4 ч 31 м","115","2:18.80","0.33","2:18.233"],["D. Laine","5","4 ч 50 м","125","2:18.92","0.37","2:18.355"],["R. Haas","5","4 ч 51 м","120","2:18.87","0.39","2:18.301"]]],
+["#31 Northline Motorsport","#E24D8B",[["K. Halvorsen","5","5 ч 01 м","134","2:18.93","0.42","2:18.390"],["T. Brooks","5","4 ч 48 м","118","2:19.08","0.47","2:18.570"],["Y. Tanaka","4","4 ч 23 м","108","2:18.99","0.43","2:18.488"]]]];
+let d=`<div class="h"></div><div class="h">Пилот</div><div class="h" style="justify-content:flex-end">Стинты</div><div class="h" style="justify-content:flex-end">За рулём</div><div class="h" style="justify-content:flex-end">Круги</div><div class="h" style="justify-content:flex-end">Медиана</div><div class="h" style="justify-content:flex-end">IQR</div><div class="h" style="justify-content:flex-end">Лучший</div>`;
+DR.forEach(g=>{d+=`<div class="g" style="grid-column:1/-1"><i style="background:${g[1]}"></i>${g[0]}</div>`;g[2].forEach(r=>{d+=`<div></div>`+r.map((x,i)=>`<div class="${i?"rr":""}" style="${i===0?"color:var(--text)":""}">${x==="2:18.233"?`<span style="color:var(--best)">◆ ${x}</span>`:x}</div>`).join("");});});
+document.getElementById("dt").innerHTML=d;
+</script>
+</body>
+</html>

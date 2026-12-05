@@ -1,0 +1,2046 @@
+# 14. Бэклог реализации
+
+Статус: **ПЛАН**. Файл сгенерирован из [workflow.json](workflow.json) скриптом `tools/New-Backlog.ps1`. Вручную не правится: меняйте workflow.json, затем запустите генератор и проверку `tools/Test-Workflow.ps1`.
+
+Порядок запуска, владение файлами, слияние и критический путь — [13](13-WORKFLOW-DAG.md). Готовность любой задачи — DoD в [15 §1](15-ACCEPTANCE-CRITERIA.md), в дополнение к пунктам «Готово, когда» ниже. Размеры: S = 1, M = 2, L = 3 условных единицы.
+
+## Сводка
+
+| Задача | Название | Поток | Волна | Размер | Зависит от | Пользователь |
+|---|---|---|---|---|---|---|
+| [CORE-01](#core-01) | Контракты MVP | CORE | M0 | L | — | — |
+| [COMP-01](#comp-01) | Гейт соответствия C-01…C-10 (без C-06) | COMP | M0 | M | — | — |
+| [COMP-03](#comp-03) | Оговорка о правилах iRacing | COMP | M0 | S | — | — |
+| [QA-02](#qa-02) | Честный пропуск RealData-тестов | QA | M0 | S | — | Q-03 |
+| [QA-03](#qa-03) | Расширения симулятора | QA | M0 | L | — | — |
+| [PIT-02](#pit-02) | Наблюдение заправки своей машины | PIT | M0 | S | — | — |
+| [TEL-01](#tel-01) | Канал событий и поверхность SnapshotBuilder | TEL | M1 | M | CORE-01 | — |
+| [TEL-02](#tel-02) | Ключи YAML, ожидающие круги, режим реплея | TEL | M1 | M | CORE-01 | — |
+| [PIT-01](#pit-01) | События пит-визитов | PIT | M1 | M | CORE-01 | — |
+| [HIST-01](#hist-01) | Редьюсеры истории (ядро) | HIST | M1 | L | CORE-01 | — |
+| [MATH-01](#math-01) | Темп, позиция, остановки | MATH | M1 | L | CORE-01 | — |
+| [UI-01](#ui-01) | Окно Race Control и оболочка | UI | M1 | L | CORE-01 | — |
+| [INT-02](#int-02) | Компоновщик и очередь наблюдений | INT | M1 | M | CORE-01 | — |
+| [TEL-03](#tel-03) | Извлечение событий в SnapshotBuilder | TEL | M2 | L | TEL-01, TEL-02, PIT-01, PIT-02, QA-03 | — |
+| [HIST-02](#hist-02) | Ручные отметки и шины | HIST | M2 | M | HIST-01 | — |
+| [HIST-03](#hist-03) | Поток истории и линии времени (в памяти) | HIST | M2 | L | HIST-01, TEL-01 | — |
+| [PIT-03](#pit-03) | Потеря на пите и аномалии стоянки | PIT | M2 | M | CORE-01 | — |
+| [UI-02](#ui-02) | Advanced Live Timing | UI | M2 | L | UI-01 | — |
+| [UI-03](#ui-03) | Pit Wall | UI | M2 | L | UI-01 | — |
+| [VIZ-01](#viz-01) | Stint Timeline, карта, темп (MVP) | VIZ | M2 | L | UI-01 | — |
+| [TEL-04](#tel-04) | Интеграция TelemetryService | TEL | M3 | M | TEL-01 | — |
+| [MATH-02](#math-02) | Чистая позиция, алерты, поток стратегии | MATH | M3 | L | MATH-01, PIT-03, HIST-01 | — |
+| [UI-04](#ui-04) | Overview, Strategy, Teams, Events и Strategist | UI | M3 | L | UI-02, UI-03, VIZ-01 | — |
+| [INT-01](#int-01) | Хост, настройки, App, горячая клавиша | INT | M4 | L | TEL-03, TEL-04, HIST-02, HIST-03, MATH-02, INT-02, UI-01 | — |
+| [QA-04](#qa-04) | Сценарии MVP сквозь конвейер | QA | M4 | L | TEL-03, TEL-04, HIST-02, HIST-03, MATH-02, PIT-03, INT-02, QA-03 | — |
+| [UI-05](#ui-05) | Hub: вход в Race Control и оговорка | UI | M5 | S | INT-01, COMP-03 | — |
+| [INT-03](#int-03) | Диагностика Race Control | INT | M5 | S | INT-01 | — |
+| [QA-05](#qa-05) | Харнесс снимков Race Control | QA | M5 | M | INT-01, UI-04 | Q-04 |
+| [QA-07M](#qa-07m) | Мутации MVP | QA | M5 | M | TEL-03, TEL-04, HIST-02, HIST-03, MATH-02, PIT-03, INT-02, QA-04 | — |
+| [PERF-01](#perf-01) | Бюджеты MVP (класс A) | PERF | M5 | M | QA-04 | — |
+| [COMP-02M](#comp-02m) | Гейт MVP и C-06 | COMP | M6 | S | UI-05, INT-03, QA-05, QA-07M, PERF-01 | — |
+| [PERF-03](#perf-03) | Стоимость UI: B-09, B-10 | PERF | M6 | S | QA-05 | Q-04 |
+| [QA-08M](#qa-08m) | Отчёт MVP | QA | M7 | S | COMP-02M, PERF-03, QA-07M, PERF-01, QA-04, QA-02 | — |
+| [ACC-M](#acc-m) | Приёмка MVP | ORCH | M8 | S | QA-08M | ACC-M |
+| [CORE-02](#core-02) | Контракты Advanced | CORE | A0 | M | ACC-M | — |
+| [MATH-03](#math-03) | Прогноз финиша | MATH | A1 | L | CORE-02 | — |
+| [STOR-04](#stor-04) | Экспорт CSV и JSON с обезличиванием | STOR | A1 | M | CORE-02 | Q-07 |
+| [VIZ-02](#viz-02) | Pace Analysis, графики отрывов, маркер выезда | VIZ | A1 | L | CORE-02 | — |
+| [INT-07](#int-07) | Компоновка Advanced | INT | A1 | M | CORE-02 | — |
+| [MATH-04](#math-04) | What-If, выезд из боксов, Undercut/Overcut | MATH | A2 | L | MATH-03 | — |
+| [MATH-05](#math-05) | Объяснения изменений и тренд темпа | MATH | A2 | M | MATH-03 | — |
+| [UI-06](#ui-06) | Экраны стратегии Advanced | UI | A2 | L | INT-07 | — |
+| [UI-07](#ui-07) | Drivers, Post-Race и пространства Advanced | UI | A2 | M | STOR-04, VIZ-02 | — |
+| [QA-09](#qa-09) | Сценарии Advanced | QA | A2 | M | MATH-03, INT-07 | — |
+| [PERF-05](#perf-05) | Бюджеты Advanced | PERF | A3 | M | MATH-04, INT-07, VIZ-02 | — |
+| [QA-07A](#qa-07a) | Мутации Advanced | QA | A3 | M | MATH-04, MATH-05, STOR-04, QA-09 | — |
+| [COMP-02A](#comp-02a) | Гейт Advanced | COMP | A3 | S | MATH-04, MATH-05, UI-06, UI-07, QA-09 | — |
+| [QA-08A](#qa-08a) | Отчёт Advanced | QA | A4 | S | PERF-05, QA-07A, COMP-02A | — |
+| [ACC-A](#acc-a) | Приёмка Advanced | ORCH | A5 | S | QA-08A | ACC-A |
+| [CORE-03](#core-03) | Контракты Hardening | CORE | H0 | M | ACC-A | — |
+| [STOR-01](#stor-01) | Журнал .rcj | STOR | H1 | L | CORE-03 | — |
+| [RPL-01](#rpl-01) | RecordingId и группы записей | RPL | H1 | M | CORE-03 | — |
+| [QA-06](#qa-06) | Гонки 24 и 48 часов | QA | H1 | M | CORE-03 | — |
+| [DPI-01](#dpi-01) | DPI: проверка режима и opt-in PerMonitorV2 | INT | H1 | L | CORE-03 | Q-06 |
+| [STOR-02](#stor-02) | Чекпоинты, манифест, восстановление | STOR | H2 | L | STOR-01 | — |
+| [RPL-02](#rpl-02) | RecordingGroupSource | RPL | H2 | M | RPL-01 | — |
+| [HIST-05](#hist-05) | Пространство IracingReplay | HIST | H2 | M | CORE-03 | — |
+| [PERF-04](#perf-04) | Окно Race Control в отдельном STA-потоке (условная) | PERF | H2 | M | CORE-03, PERF-03 | — |
+| [HIST-04](#hist-04) | Журнал и восстановление в потоке истории | HIST | H3 | L | STOR-02 | — |
+| [STOR-03](#stor-03) | Архив, хранение, Корзина | STOR | H3 | M | STOR-02 | — |
+| [TEL-05](#tel-05) | Группы записей в TelemetryService | TEL | H3 | M | RPL-02 | — |
+| [RPL-03](#rpl-03) | Горизонт H и перемотка истории записи | RPL | H3 | L | RPL-02, STOR-02 | — |
+| [INT-04](#int-04) | Хост: запись, восстановление, плейбек | INT | H4 | L | HIST-04, STOR-03, RPL-03, TEL-05, HIST-05 | — |
+| [RPL-04](#rpl-04) | Индексатор записей | RPL | H4 | M | RPL-03 | — |
+| [UI-08](#ui-08) | История, справка, индикатор линии времени | UI | H5 | L | INT-04, RPL-04 | — |
+| [PERF-02](#perf-02) | Бюджеты 24–48 часов | PERF | H5 | M | INT-04, RPL-04, QA-06 | Q-04 |
+| [QA-10](#qa-10) | Сценарии Hardening | QA | H5 | M | INT-04, RPL-04 | — |
+| [INT-06](#int-06) | Диагностика Hardening | INT | H5 | S | INT-04 | — |
+| [QA-07H](#qa-07h) | Мутации Hardening | QA | H6 | M | INT-04, RPL-04, QA-10 | — |
+| [DOC-01](#doc-01) | Документация Race Control | DOC | H6 | S | UI-08, DPI-01 | — |
+| [COMP-02H](#comp-02h) | Гейт Hardening и пересмотр правил | COMP | H6 | S | UI-08, INT-06, DPI-01, PERF-04, RPL-04 | — |
+| [QA-08H](#qa-08h) | Итоговый отчёт | QA | H7 | S | QA-07H, DOC-01, COMP-02H, PERF-02, QA-06 | — |
+| [ACC-H](#acc-h) | Приёмка Hardening | ORCH | H8 | S | QA-08H | ACC-H |
+
+## MVP
+
+Объём — [04 §9 (MVP)](04-PRODUCT-REQUIREMENTS.md). Приёмка — [15 §2, 15 §5](15-ACCEPTANCE-CRITERIA.md), задача ACC-M.
+
+Критический путь стадии (17 ед.): CORE-01 → HIST-01 → HIST-03 → INT-01 → QA-05 → COMP-02M → QA-08M → ACC-M.
+
+```mermaid
+flowchart LR
+  subgraph M0["M0"]
+    CORE_01["CORE-01 · L"]
+    COMP_01["COMP-01 · M"]
+    COMP_03["COMP-03 · S"]
+    QA_02["QA-02 · S"]
+    QA_03["QA-03 · L"]
+    PIT_02["PIT-02 · S"]
+  end
+  subgraph M1["M1"]
+    TEL_01["TEL-01 · M"]
+    TEL_02["TEL-02 · M"]
+    PIT_01["PIT-01 · M"]
+    HIST_01["HIST-01 · L"]
+    MATH_01["MATH-01 · L"]
+    UI_01["UI-01 · L"]
+    INT_02["INT-02 · M"]
+  end
+  subgraph M2["M2"]
+    TEL_03["TEL-03 · L"]
+    HIST_02["HIST-02 · M"]
+    HIST_03["HIST-03 · L"]
+    PIT_03["PIT-03 · M"]
+    UI_02["UI-02 · L"]
+    UI_03["UI-03 · L"]
+    VIZ_01["VIZ-01 · L"]
+  end
+  subgraph M3["M3"]
+    TEL_04["TEL-04 · M"]
+    MATH_02["MATH-02 · L"]
+    UI_04["UI-04 · L"]
+  end
+  subgraph M4["M4"]
+    INT_01["INT-01 · L"]
+    QA_04["QA-04 · L"]
+  end
+  subgraph M5["M5"]
+    UI_05["UI-05 · S"]
+    INT_03["INT-03 · S"]
+    QA_05["QA-05 · M"]
+    QA_07M["QA-07M · M"]
+    PERF_01["PERF-01 · M"]
+  end
+  subgraph M6["M6"]
+    COMP_02M["COMP-02M · S"]
+    PERF_03["PERF-03 · S"]
+  end
+  subgraph M7["M7"]
+    QA_08M["QA-08M · S"]
+  end
+  subgraph M8["M8"]
+    ACC_M["ACC-M · S"]
+  end
+  CORE_01 --> TEL_01
+  CORE_01 --> TEL_02
+  CORE_01 --> PIT_01
+  CORE_01 --> HIST_01
+  CORE_01 --> MATH_01
+  CORE_01 --> UI_01
+  CORE_01 --> INT_02
+  TEL_01 --> TEL_03
+  TEL_02 --> TEL_03
+  PIT_01 --> TEL_03
+  PIT_02 --> TEL_03
+  QA_03 --> TEL_03
+  HIST_01 --> HIST_02
+  HIST_01 --> HIST_03
+  TEL_01 --> HIST_03
+  CORE_01 --> PIT_03
+  UI_01 --> UI_02
+  UI_01 --> UI_03
+  UI_01 --> VIZ_01
+  TEL_01 --> TEL_04
+  MATH_01 --> MATH_02
+  PIT_03 --> MATH_02
+  HIST_01 --> MATH_02
+  UI_02 --> UI_04
+  UI_03 --> UI_04
+  VIZ_01 --> UI_04
+  TEL_03 --> INT_01
+  TEL_04 --> INT_01
+  HIST_02 --> INT_01
+  HIST_03 --> INT_01
+  MATH_02 --> INT_01
+  INT_02 --> INT_01
+  UI_01 --> INT_01
+  TEL_03 --> QA_04
+  TEL_04 --> QA_04
+  HIST_02 --> QA_04
+  HIST_03 --> QA_04
+  MATH_02 --> QA_04
+  PIT_03 --> QA_04
+  INT_02 --> QA_04
+  QA_03 --> QA_04
+  INT_01 --> UI_05
+  COMP_03 --> UI_05
+  INT_01 --> INT_03
+  INT_01 --> QA_05
+  UI_04 --> QA_05
+  TEL_03 --> QA_07M
+  TEL_04 --> QA_07M
+  HIST_02 --> QA_07M
+  HIST_03 --> QA_07M
+  MATH_02 --> QA_07M
+  PIT_03 --> QA_07M
+  INT_02 --> QA_07M
+  QA_04 --> QA_07M
+  QA_04 --> PERF_01
+  UI_05 --> COMP_02M
+  INT_03 --> COMP_02M
+  QA_05 --> COMP_02M
+  QA_07M --> COMP_02M
+  PERF_01 --> COMP_02M
+  QA_05 --> PERF_03
+  COMP_02M --> QA_08M
+  PERF_03 --> QA_08M
+  QA_07M --> QA_08M
+  PERF_01 --> QA_08M
+  QA_04 --> QA_08M
+  QA_02 --> QA_08M
+  QA_08M --> ACC_M
+  classDef crit stroke-width:3px
+  class CORE_01,HIST_01,HIST_03,INT_01,QA_05,COMP_02M,QA_08M,ACC_M crit
+```
+
+Жирная рамка — критический путь. Зависимости от прошлой стадии не показаны: каждая стадия начинается после приёмки предыдущей.
+
+### Волна M0 — Контракты, гейт, симулятор
+
+<a id="core-01"></a>
+
+#### CORE-01. Контракты MVP
+
+`CORE` · размер L · зависит от: — · параллельно с: COMP-01, COMP-03, QA-02, QA-03, PIT-02
+
+Зафиксировать типы, через которые работают все потоки: конверт и каталог событий, полезные нагрузки, идентичность, происхождение и свежесть, буфер кадра, канал, представления, команды, состояние истории, снимок стратегии, кадр компоновщика. Только типы и инварианты.
+
+- **Входы:** [05 §3](05-SYSTEM-ARCHITECTURE.md), [05 §4](05-SYSTEM-ARCHITECTURE.md), [05 §6.1](05-SYSTEM-ARCHITECTURE.md), [05 §7](05-SYSTEM-ARCHITECTURE.md), [05 §12](05-SYSTEM-ARCHITECTURE.md), [06 §4](06-DATA-MODEL-AND-STORAGE.md), [06 §5](06-DATA-MODEL-AND-STORAGE.md), [03 §2](03-SDK-CAPABILITY-MATRIX.md), [04 §3](04-PRODUCT-REQUIREMENTS.md), [04 §5](04-PRODUCT-REQUIREMENTS.md), [04 §6.1](04-PRODUCT-REQUIREMENTS.md), [07 §1](07-STRATEGY-MATHEMATICS.md)
+- **Создаёт:** `Core/RaceControl/Contracts/RaceEvent.cs`, `Core/RaceControl/Contracts/RaceEventKind.cs`, `Core/RaceControl/Contracts/Payloads.cs`, `Core/RaceControl/Contracts/Identity.cs`, `Core/RaceControl/Contracts/ValueOrigin.cs`, `Core/RaceControl/Contracts/RaceEventBuffer.cs`, `Core/RaceControl/Contracts/IRaceEventChannel.cs`, `Core/RaceControl/Contracts/Views.cs`, `Core/RaceControl/Contracts/LiveRaceSample.cs`, `Core/RaceControl/Contracts/Commands.cs`, `Core/RaceControl/Contracts/HistoryState.cs`, `Core/RaceControl/Contracts/StrategySnapshot.cs`, `Core/RaceControl/Contracts/RaceControlFrame.cs`, `tests/ApexHUD.Tests/RaceControl/Contracts/ContractTests.cs`
+- **Меняет:** —
+- **Выходы:** Contracts v1 — заморожены до A0; поле, которого не хватает исполнителю, добавляет только CORE-задача
+- **Тесты:** ContractTests: размер RaceEventDraft фиксирован; значения enum заданы явными числами; естественные ключи 05 §4.2 различают дубликаты; RaceEventBuffer не аллоцирует при записи
+- **Критерии приёмки:** AC-M-01, AC-M-05
+- **Риски:** R-09
+
+Готово, когда:
+- каждый вид события 05 §4.2 имеет полезную нагрузку и естественный ключ
+- ValueOrigin и Freshness — как в 03 §2
+- RowModel покрывает M-колонки LT-xx из 04 §5
+- каждой отметке PW-01…PW-10 соответствует значение ObservationKind
+- нет логики потоков, IO и времени системы
+- XML-комментарии ссылаются на разделы документов
+
+<a id="comp-01"></a>
+
+#### COMP-01. Гейт соответствия C-01…C-10 (без C-06)
+
+`COMP` · размер M · зависит от: — · параллельно с: CORE-01, COMP-03, QA-02, QA-03, PIT-02
+
+Автоматические проверки 02 §7.1 в обычном прогоне CI.
+
+- **Входы:** [02 §4](02-IRACING-COMPLIANCE.md), [02 §7](02-IRACING-COMPLIANCE.md)
+- **Создаёт:** `tests/ApexHUD.Tests/Compliance/ComplianceGateTests.cs`, `tests/ApexHUD.Tests/Compliance/PInvokeAllowlist.cs`, `tests/ApexHUD.Tests/Compliance/ForbiddenApis.cs`, `tests/ApexHUD.Tests/Compliance/SourceScanner.cs`
+- **Меняет:** —
+- **Выходы:** гейт C-01…C-05, C-07…C-10; C-06 добавляет COMP-02M, когда появится окно
+- **Тесты:** T-COMP-01…05, T-COMP-07…10
+- **Критерии приёмки:** AC-M-18, AC-M-19
+- **Риски:** R-12
+
+Готово, когда:
+- гейт зелёный на текущем main
+- для каждой проверки есть отрицательный пример внутри теста, доказывающий, что нарушение ловится
+- allowlist равен набору P/Invoke из 02 §4.1, новых записей нет
+- проверки по точным именам API, не по подстроке hook (ForegroundWatcher разрешён, 02 §4.2)
+- сканер пропускает .claude/, bin/, obj/
+- [Trait("Category","Compliance")]
+
+<a id="comp-03"></a>
+
+#### COMP-03. Оговорка о правилах iRacing
+
+`COMP` · размер S · зависит от: — · параллельно с: CORE-01, COMP-01, QA-02, QA-03, PIT-02
+
+Текст об остаточном риске для README и окна «О программе», без заявлений об одобрении.
+
+- **Входы:** [02 §1](02-IRACING-COMPLIANCE.md), [02 §8](02-IRACING-COMPLIANCE.md)
+- **Создаёт:** `Core/RaceControl/ComplianceText.cs`, `tests/ApexHUD.Tests/Compliance/ComplianceTextTests.cs`
+- **Меняет:** `README.md`
+- **Чужие файлы:** `README.md` (владелец DOC: у DOC нет задач в MVP; владелец README на стадии MVP — COMP)
+- **Выходы:** ComplianceText — строки для Hub (UI-05) и справки (UI-08)
+- **Тесты:** ComplianceTextTests: в README.md и ComplianceText.cs нет формулировок об одобрении iRacing и о гарантии отсутствия бана (RU и EN)
+- **Критерии приёмки:** AC-M-18
+- **Риски:** R-12
+
+Готово, когда:
+- README: раздел о пассивном чтении SDK и остаточном риске
+- текст не обещает одобрения и защиты от бана
+
+<a id="qa-02"></a>
+
+#### QA-02. Честный пропуск RealData-тестов
+
+`QA` · размер S · зависит от: — · параллельно с: CORE-01, COMP-01, COMP-03, QA-03, PIT-02
+
+Тесты Category=RealData без каталога .ibt становятся SKIPPED, а не PASSED.
+
+- **Входы:** [12 §1](12-TEST-PLAN.md)
+- **Создаёт:** `tests/ApexHUD.Tests/Support/TestStatus.cs`
+- **Меняет:** `tests/ApexHUD.Tests/CornerSpeedRealDataTests.cs`, `tests/ApexHUD.Tests/FuelRealDataTests.cs`, `tests/ApexHUD.Tests/PitStateRealDataTests.cs`, `tests/ApexHUD.Tests/RelativeRealDataTests.cs`, `tests/ApexHUD.Tests/TrackMapRealDataTests.cs`, `tests/ApexHUD.Tests/ApexHUD.Tests.csproj`
+- **Выходы:** механизм SKIPPED для всех следующих тестов с отсутствующими входными данными
+- **Тесты:** существующие RealData-тесты: с каталогом — выполняются как раньше, без каталога — SKIPPED
+- **Критерии приёмки:** AC-M-14
+- **Риски:** —
+- **Нужен пользователь:** Q-03 — тестовый пакет Xunit.SkippableFact. Без ответа: без пакета: помощник TestStatus, csproj не меняется
+
+Готово, когда:
+- без каталога .ibt — SKIPPED в trx (пакет) или в TestResults/status.json (помощник)
+- число тестов фазы 2 не уменьшилось, ни одна проверка не ослаблена
+- csproj меняется, только если пользователь разрешил пакет
+
+<a id="qa-03"></a>
+
+#### QA-03. Расширения симулятора
+
+`QA` · размер L · зависит от: — · параллельно с: CORE-01, COMP-01, COMP-03, QA-02, PIT-02
+
+Симулятор порождает всё, что нужно сценариям SC-01…SC-22.
+
+- **Входы:** [01 §3.4](01-PHASE2-INTEGRATION.md), [01 §4 (P3-I10)](01-PHASE2-INTEGRATION.md), [12 §4](12-TEST-PLAN.md)
+- **Создаёт:** `Core/Telemetry/Simulation/EnduranceScenarios.cs`, `tests/ApexHUD.Tests/RaceControl/Simulation/SimulatorExtensionTests.cs`
+- **Меняет:** `Core/Telemetry/Simulation/RaceSimulator.cs`
+- **Выходы:** именованные сценарии SC-xx с параметрами из 12 §4, SimDriverSwap, SimTeam
+- **Тесты:** SimulatorExtensionTests: детерминизм по Seed (два прогона — равные кадры), смена пилота в том же CarIdx, переиспользование CarIdx, ScenarioTests — без изменений
+- **Критерии приёмки:** AC-M-01, AC-M-03
+- **Риски:** R-01
+
+Готово, когда:
+- командная гонка (TeamRacing, TeamID, TeamName)
+- смена пилота: новый UserID и UserName в том же CarIdx, SessionInfoVersion++, таймер 30 с
+- переиспользование CarIdx
+- CarIdxTireCompound
+- короткие доливы и stop-and-go соперников
+- старт записи с середины гонки
+- 24 ч без темпа
+- существующие 13 сценариев не меняют поведения; расхождение описания telemetry-loss решено правкой описания или новым сценарием
+
+<a id="pit-02"></a>
+
+#### PIT-02. Наблюдение заправки своей машины
+
+`PIT` · размер S · зависит от: — · параллельно с: CORE-01, COMP-01, COMP-03, QA-02, QA-03
+
+Завершённая заправка доступна второму потребителю, не ломая TakeNewRefuelMeasurement.
+
+- **Входы:** [01 §3.2](01-PHASE2-INTEGRATION.md), [01 §4 (P3-I03)](01-PHASE2-INTEGRATION.md)
+- **Создаёт:** `tests/ApexHUD.Tests/RaceControl/Pit/RefuelObservationTests.cs`
+- **Меняет:** `Core/Telemetry/FuelTracker.cs`
+- **Выходы:** RefuelObservation (начало, конец, литры, скорость) — одноразовая очередь
+- **Тесты:** RefuelObservationTests, FuelTrackerTests и FuelRealDataTests — без правок
+- **Критерии приёмки:** AC-M-10
+- **Риски:** R-01
+
+Готово, когда:
+- очередь отдельно от TakeNewRefuelMeasurement
+- формулы FuelTracker и FuelTelemetry не меняются
+
+### Волна M1 — Канал, движки, редьюсеры, математика, окно
+
+<a id="tel-01"></a>
+
+#### TEL-01. Канал событий и поверхность SnapshotBuilder
+
+`TEL` · размер M · зависит от: CORE-01 · параллельно с: TEL-02, PIT-01, HIST-01, MATH-01, UI-01, INT-02
+
+SPSC-канал с честными разрывами и флаг EmitRaceEvents без извлечения.
+
+- **Входы:** [05 §7.1](05-SYSTEM-ARCHITECTURE.md), [05 §7.2](05-SYSTEM-ARCHITECTURE.md), [05 §12](05-SYSTEM-ARCHITECTURE.md), [11 §2 (B-02, B-03, B-16)](11-PERFORMANCE-ARCHITECTURE.md)
+- **Создаёт:** `Core/RaceControl/Extraction/RaceEventChannel.cs`, `tests/ApexHUD.Tests/RaceControl/Channel/RaceEventChannelTests.cs`
+- **Меняет:** `Core/Telemetry/SnapshotBuilder.cs`
+- **Выходы:** RaceEventChannel : IRaceEventChannel, BuildOptions.EmitRaceEvents, SnapshotBuilder.Events (очищается в начале Build, пока пустой)
+- **Тесты:** T-CHAN-01…04, SC-16 (уровень канала), T-EXT-08 (0 аллокаций при EmitRaceEvents = false)
+- **Критерии приёмки:** AC-M-02, AC-M-14, AC-M-15
+- **Риски:** R-01
+
+Готово, когда:
+- кольцо 8192 без блокировок, TryWrite не блокирует
+- при переполнении — счётчик; первым после освобождения пишется TelemetryGapDetected{ChannelOverflow, from, to, dropped}
+- ExtractorSeq монотонен
+- при EmitRaceEvents = false поведение и аллокации SnapshotBuilder как в v1.4.0, 532 теста проходят
+
+<a id="tel-02"></a>
+
+#### TEL-02. Ключи YAML, ожидающие круги, режим реплея
+
+`TEL` · размер M · зависит от: CORE-01 · параллельно с: TEL-01, PIT-01, HIST-01, MATH-01, UI-01, INT-02
+
+Входные данные экстрактора, которые не зависят от движков.
+
+- **Входы:** [01 §3.1](01-PHASE2-INTEGRATION.md), [05 §5](05-SYSTEM-ARCHITECTURE.md), [07 §2.3](07-STRATEGY-MATHEMATICS.md), [03 §3.1](03-SDK-CAPABILITY-MATRIX.md)
+- **Создаёт:** `Core/RaceControl/Extraction/PendingLapTable.cs`, `Core/RaceControl/Extraction/ReplayModeDetector.cs`, `tests/ApexHUD.Tests/RaceControl/Extraction/YamlKeysTests.cs`, `tests/ApexHUD.Tests/RaceControl/Extraction/PendingLapTableTests.cs`, `tests/ApexHUD.Tests/RaceControl/Extraction/ReplayModeDetectorTests.cs`
+- **Меняет:** `Core/Telemetry/IRacingYamlParser.cs`
+- **Выходы:** новые поля YamlSessionMeta и ResultsPositions, PendingLapTable, ReplayModeDetector (NotReplay, LiveEdge, Replay)
+- **Тесты:** T-EXT-02, YamlKeysTests, ReplayModeDetectorTests, SessionInfoRecoveryTests и CarIdentityTests — без правок
+- **Критерии приёмки:** AC-M-01, AC-M-03
+- **Риски:** R-08
+
+Готово, когда:
+- ключи 01 §3.1 читаются, отсутствующий ключ → null
+- кодировка cp1252 не меняется (LV-12)
+- круг выпускается по обновлению CarIdxLastLapTime, через 3 с или на следующем пересечении, с источником времени
+- живым считается только IsReplayPlaying = 0; порог живого края — параметр, BLOCKED до LV-01
+
+<a id="pit-01"></a>
+
+#### PIT-01. События пит-визитов
+
+`PIT` · размер M · зависит от: CORE-01 · параллельно с: TEL-01, TEL-02, HIST-01, MATH-01, UI-01, INT-02
+
+PitStateTracker пишет переходы визита в буфер кадра и классифицирует визиты, которые сейчас закрываются молча.
+
+- **Входы:** [01 §3.2](01-PHASE2-INTEGRATION.md), [01 §4 (P3-I04)](01-PHASE2-INTEGRATION.md), [07 §4.1](07-STRATEGY-MATHEMATICS.md), [05 §5](05-SYSTEM-ARCHITECTURE.md)
+- **Создаёт:** `tests/ApexHUD.Tests/RaceControl/Pit/PitVisitEventsTests.cs`
+- **Меняет:** `Core/Telemetry/Engines/PitStateTracker.cs`
+- **Выходы:** перегрузка Update(..., RaceEventBuffer? events), виды визита Garage и Unknown
+- **Тесты:** T-EXT-03, T-EXT-04, PitStateTests и PitStateRealDataTests — без правок
+- **Критерии приёмки:** AC-M-01, AC-M-07
+- **Риски:** R-01
+
+Готово, когда:
+- порядок событий: въезд → стоянка → выезд → итог
+- номер визита, время и доля круга въезда и выезда, начало и конец стоянки
+- уход из мира → Garage, выезд в разрыве > 2 с → Unknown
+- пороги MinStopSeconds, StillToleranceMeters, ExitConfirmSeconds, MaxUpdateGapSeconds и счётчики не меняются
+- без событий — без аллокаций
+
+<a id="hist-01"></a>
+
+#### HIST-01. Редьюсеры истории (ядро)
+
+`HIST` · размер L · зависит от: CORE-01 · параллельно с: TEL-01, TEL-02, PIT-01, MATH-01, UI-01, INT-02
+
+Чистые детерминированные редьюсеры: идентичность, круги, визиты, стинты, флаги, разрывы и покрытие.
+
+- **Входы:** [05 §3](05-SYSTEM-ARCHITECTURE.md), [05 §6](05-SYSTEM-ARCHITECTURE.md), [05 §7.3](05-SYSTEM-ARCHITECTURE.md), [06 §5](06-DATA-MODEL-AND-STORAGE.md), [07 §2.3](07-STRATEGY-MATHEMATICS.md)
+- **Создаёт:** `Core/RaceControl/History/Reducers/RaceReducer.cs`, `Core/RaceControl/History/Reducers/IdentityReducer.cs`, `Core/RaceControl/History/Reducers/LapReducer.cs`, `Core/RaceControl/History/Reducers/PitReducer.cs`, `Core/RaceControl/History/Reducers/StintReducer.cs`, `Core/RaceControl/History/Reducers/FlagReducer.cs`, `Core/RaceControl/History/Reducers/GapReducer.cs`, `Core/RaceControl/History/CanonicalHash.cs`, `tests/ApexHUD.Tests/RaceControl/History/ReducerTests.cs`, `tests/ApexHUD.Tests/RaceControl/History/IdentityTests.cs`, `tests/ApexHUD.Tests/RaceControl/History/CanonicalHashTests.cs`
+- **Меняет:** —
+- **Выходы:** RaceReducer.Apply, CanonicalHash — хеш канонической сериализации состояния
+- **Тесты:** T-HIST-01, T-HIST-02, T-HIST-03, T-HIST-06, T-HIST-07, T-HIST-09, T-HIST-10
+- **Критерии приёмки:** AC-M-01, AC-M-07
+- **Риски:** R-03, R-07
+
+Готово, когда:
+- Apply без времени системы, случайности и IO
+- дубликат по естественному ключу не меняет состояние и считается
+- лучший источник времени круга заменяет худший
+- стинты выводятся из визитов
+- поздний вход: Coverage = PartialStart, счётчики «≥», круги до подключения не создаются
+- EntryIdentityChanged закрывает стинт и визит с «конец неизвестен»
+- OwnEntryId не зависит от камеры
+- CanonicalHash не зависит от порядка словарей и не использует код редьюсеров
+
+<a id="math-01"></a>
+
+#### MATH-01. Темп, позиция, остановки
+
+`MATH` · размер L · зависит от: CORE-01 · параллельно с: TEL-01, TEL-02, PIT-01, HIST-01, UI-01, INT-02
+
+Модели темпа, прогресса и фактической позиции, отрывов и оставшихся остановок.
+
+- **Входы:** [07 §2](07-STRATEGY-MATHEMATICS.md), [07 §3](07-STRATEGY-MATHEMATICS.md), [07 §5.1](07-STRATEGY-MATHEMATICS.md), [07 §5.2](07-STRATEGY-MATHEMATICS.md), [07 §6.1](07-STRATEGY-MATHEMATICS.md), [07 §6.2](07-STRATEGY-MATHEMATICS.md), [07 §6.4](07-STRATEGY-MATHEMATICS.md), [07 §12](07-STRATEGY-MATHEMATICS.md)
+- **Создаёт:** `Core/RaceControl/Strategy/PaceModel.cs`, `Core/RaceControl/Strategy/PositionModel.cs`, `Core/RaceControl/Strategy/StopsModel.cs`, `tests/ApexHUD.Tests/RaceControl/Strategy/PaceModelTests.cs`, `tests/ApexHUD.Tests/RaceControl/Strategy/PositionModelTests.cs`, `tests/ApexHUD.Tests/RaceControl/Strategy/StopsModelTests.cs`
+- **Меняет:** —
+- **Выходы:** PaceModel, PositionModel, StopsModel
+- **Тесты:** T-MATH-01…06, E1, E3, E9 литералами, SC-18 (на уровне модели)
+- **Критерии приёмки:** AC-M-08
+- **Риски:** —
+
+Готово, когда:
+- E1: A впереди при P 40.012 против 39.995; отрыв 1.70 с
+- E3: «2 (2–3)», окно через 15–17; граница 54/27
+- E9: 109.84 исключён, c = 104.16, среднее пяти = 104.194
+- круговое отставание по разнице прогресса, даже при равных счётчиках
+- своя машина — через FuelTelemetry, без новых формул топлива
+- неизвестное значение → Unknown, не 0
+
+<a id="ui-01"></a>
+
+#### UI-01. Окно Race Control и оболочка
+
+`UI` · размер L · зависит от: CORE-01 · параллельно с: TEL-01, TEL-02, PIT-01, HIST-01, MATH-01, INT-02
+
+Обычное окно с полноэкранным режимом, выбором монитора, восстановлением положения и навигацией по разделам.
+
+- **Входы:** [05 §11.1](05-SYSTEM-ARCHITECTURE.md), [09](09-DESIGN-SYSTEM.md), [10 §4](10-UI-UX-SPECIFICATION.md), [10 §7](10-UI-UX-SPECIFICATION.md), [10 §8](10-UI-UX-SPECIFICATION.md), [04 §4](04-PRODUCT-REQUIREMENTS.md), [04 §8](04-PRODUCT-REQUIREMENTS.md), [15 §5](15-ACCEPTANCE-CRITERIA.md)
+- **Создаёт:** `Windows/RaceControl/RaceControlWindow.xaml`, `Windows/RaceControl/RaceControlWindow.xaml.cs`, `Windows/RaceControl/RaceControlWindowLauncher.cs`, `Windows/RaceControl/WindowPlacement.cs`, `Windows/RaceControl/Shell/ShellViewModel.cs`, `Windows/RaceControl/Shell/Workspaces.cs`, `Core/Theme/LabWorkspace.cs`, `Core/Theme/LabWorkspaceIcons.cs`, `tests/ApexHUD.Tests/RaceControl/UI/WindowStyleTests.cs`, `tests/ApexHUD.Tests/RaceControl/UI/WindowPlacementTests.cs`, `tests/ApexHUD.Tests/RaceControl/UI/ShellNavigationTests.cs`, `tests/ApexHUD.Tests/RaceControl/UI/ThemeTokenTests.cs`
+- **Меняет:** —
+- **Выходы:** RaceControlWindowLauncher (открыть или активировать; одно окно), ShellViewModel.ApplyFrame(RaceControlFrame), LabWorkspace и LabWorkspaceIcons — токены и значки (09 §2.7, 09 §8)
+- **Тесты:** T-UI-01, T-UI-02 (окно), T-UI-03, ThemeTokenTests: контраст текстовых токенов ≥ 4.5:1 к фонам строк по формуле WCAG, реализованной в тесте (09 §11, 12 §8)
+- **Критерии приёмки:** AC-M-12, AC-M-13, AC-UX-03
+- **Риски:** R-02, R-13
+
+Готово, когда:
+- в панели задач, активируется, Topmost = false, без WS_EX_TRANSPARENT, WS_EX_LAYERED, WS_EX_NOACTIVATE; не MainWindow; без владельца
+- не забирает фокус у iRacing: при открытии горячей клавишей, из трея или по OpenOnRaceStart — ShowActivated = false; SetForegroundWindow не вызывается (10 §7.1)
+- F11 и Esc: полноэкранный без рамки на Bounds монитора
+- меню «Переместить на монитор…»
+- WindowPlacement — чистая функция: монитор по DeviceName, иначе основной; обрезка по рабочей области; окно не вне экранов
+- любой раздел S-01…S-11 — не больше 2 действий
+- существующие токены LabTheme не меняются
+- пустое состояние без данных
+
+<a id="int-02"></a>
+
+#### INT-02. Компоновщик и очередь наблюдений
+
+`INT` · размер M · зависит от: CORE-01 · параллельно с: TEL-01, TEL-02, PIT-01, HIST-01, MATH-01, UI-01
+
+Кадр 4 Гц для UI с происхождением и свежестью каждого значения и очередью карточек Pit Wall.
+
+- **Входы:** [05 §8](05-SYSTEM-ARCHITECTURE.md), [04 §3](04-PRODUCT-REQUIREMENTS.md), [04 §6.3](04-PRODUCT-REQUIREMENTS.md), [03 §2](03-SDK-CAPABILITY-MATRIX.md)
+- **Создаёт:** `Core/RaceControl/Composition/RaceControlComposer.cs`, `Core/RaceControl/Composition/ObservationQueue.cs`, `Core/RaceControl/Composition/OriginMapping.cs`, `tests/ApexHUD.Tests/RaceControl/Composition/ComposerTests.cs`, `tests/ApexHUD.Tests/RaceControl/Composition/ObservationQueueTests.cs`, `tests/ApexHUD.Tests/RaceControl/Composition/OriginMappingTests.cs`
+- **Меняет:** —
+- **Выходы:** RaceControlComposer.Compose(LiveRaceSample, RaceHistoryState, StrategySnapshot?) → RaceControlFrame
+- **Тесты:** T-UI-08 (уровень модели), ObservationQueueTests: веса +100, +50, +20, +30, −200 и «ещё N», OriginMappingTests: DataFreshness, TimingQuality, RelativeGapSource, FuelConfidence → ValueOrigin и Freshness
+- **Критерии приёмки:** AC-M-05, AC-M-06
+- **Риски:** R-17
+
+Готово, когда:
+- строки по EntryId — стабильные ключи для разностного применения
+- StrategySnapshot может отсутствовать
+- Unknown никогда не превращается в 0
+- компоновщик не вызывает движки телеметрии
+
+### Волна M2 — Извлечение, поток истории, Live Timing, Pit Wall
+
+<a id="tel-03"></a>
+
+#### TEL-03. Извлечение событий в SnapshotBuilder
+
+`TEL` · размер L · зависит от: TEL-01, TEL-02, PIT-01, PIT-02, QA-03 · параллельно с: HIST-02, HIST-03, PIT-03, UI-02, UI-03, VIZ-01
+
+При EmitRaceEvents кадр телеметрии порождает события истории и LiveRaceSample.
+
+- **Входы:** [05 §5](05-SYSTEM-ARCHITECTURE.md), [01 §3.1](01-PHASE2-INTEGRATION.md), [01 §3.2](01-PHASE2-INTEGRATION.md), [07 §2.3](07-STRATEGY-MATHEMATICS.md), [07 §4.3](07-STRATEGY-MATHEMATICS.md)
+- **Создаёт:** `Core/RaceControl/Extraction/RaceEventExtractor.cs`, `Core/RaceControl/Extraction/LiveRaceSampleBuilder.cs`, `tests/ApexHUD.Tests/RaceControl/Extraction/ExtractionTests.cs`, `tests/ApexHUD.Tests/RaceControl/Extraction/LiveRaceSampleTests.cs`
+- **Меняет:** `Core/Telemetry/SnapshotBuilder.cs`
+- **Выходы:** события 05 §4.2 в SnapshotBuilder.Events, LiveRaceSample на тяжёлом такте
+- **Тесты:** T-EXT-01, T-EXT-05, T-EXT-06, T-EXT-07, T-EXT-08, SC-05, SC-07, SC-09, SC-11 (PipelineHarness)
+- **Критерии приёмки:** AC-M-01, AC-M-14
+- **Риски:** R-01, R-07
+
+Готово, когда:
+- LapCompleted один раз на круг, время пересечения через TryTimeAt, источник времени записан
+- пит-события через PIT-01; RefuelObservation своей машины
+- EntryRegistered, EntryIdentityChanged, DriverChanged из ApplyIdentityChanges; IdentityOf → internal static, правило не меняется
+- флаги и сессии; ResultsSnapshotObserved не чаще раза в 10 с
+- эталон участка пит-лейна через TryCleanPassSeconds при выезде
+- HeavyIntervalFrames = 4 не меняется
+- переполнение буфера кадра → счётчик и TelemetryGapDetected{ChannelOverflow}
+- при EmitRaceEvents = false — поведение и аллокации как в v1.4.0
+
+<a id="hist-02"></a>
+
+#### HIST-02. Ручные отметки и шины
+
+`HIST` · размер M · зависит от: HIST-01 · параллельно с: TEL-03, HIST-03, PIT-03, UI-02, UI-03, VIZ-01
+
+Отметки Pit Wall с правкой и отменой; возраст шин диапазоном.
+
+- **Входы:** [04 §6.1](04-PRODUCT-REQUIREMENTS.md), [04 §6.2](04-PRODUCT-REQUIREMENTS.md), [05 §6.2](05-SYSTEM-ARCHITECTURE.md), [05 §6.3](05-SYSTEM-ARCHITECTURE.md), [07 §5.4](07-STRATEGY-MATHEMATICS.md)
+- **Создаёт:** `Core/RaceControl/History/Reducers/ObservationReducer.cs`, `Core/RaceControl/History/Reducers/TireReducer.cs`, `tests/ApexHUD.Tests/RaceControl/History/ObservationTests.cs`, `tests/ApexHUD.Tests/RaceControl/History/TireAgeTests.cs`
+- **Меняет:** `Core/RaceControl/History/Reducers/RaceReducer.cs`
+- **Выходы:** проекция ManualObservation, TireHistory
+- **Тесты:** T-HIST-04, T-HIST-05, SC-08, E8
+- **Критерии приёмки:** AC-M-06
+- **Риски:** —
+
+Готово, когда:
+- Added, Corrected, Retracted, Reinstated; отмена — обратное событие, события не удаляются
+- хеш после Retracted = хеш до Added (кроме журнала аудита)
+- «поднимали» → PossiblyChanged; «не видели» → Unknown
+- E8: «13–41»; после «4 шины» — точный возраст
+- двойной стинт продолжает возраст шин (SC-05)
+
+<a id="hist-03"></a>
+
+#### HIST-03. Поток истории и линии времени (в памяти)
+
+`HIST` · размер L · зависит от: HIST-01, TEL-01 · параллельно с: TEL-03, HIST-02, PIT-03, UI-02, UI-03, VIZ-01
+
+Поток ApexHUD-History: вычитка канала, Seq, редьюсеры, команды, пространства истории.
+
+- **Входы:** [05 §2](05-SYSTEM-ARCHITECTURE.md), [05 §6.3](05-SYSTEM-ARCHITECTURE.md), [05 §7](05-SYSTEM-ARCHITECTURE.md), [05 §9.1](05-SYSTEM-ARCHITECTURE.md), [05 §13](05-SYSTEM-ARCHITECTURE.md)
+- **Создаёт:** `Core/RaceControl/History/HistoryEngine.cs`, `Core/RaceControl/History/TimelineRouter.cs`, `tests/ApexHUD.Tests/RaceControl/History/HistoryEngineTests.cs`, `tests/ApexHUD.Tests/RaceControl/History/TimelineRouterTests.cs`
+- **Меняет:** —
+- **Выходы:** HistoryEngine : IHistoryView, IRaceCommandSink
+- **Тесты:** T-HIST-08, SC-16 (с потоком), SC-19, SC-20, SC-21, SC-22 (уровень маршрутизатора), внедрение сбоя в поток
+- **Критерии приёмки:** AC-M-02, AC-M-03, AC-M-17
+- **Риски:** R-03, R-08
+
+Готово, когда:
+- ожидание DataAvailable ≤ 250 мс; публикация состояния через Volatile; VersionChanged только ставит флаг
+- очередь команд 1024, пишет только UI-поток; TryEnqueue = false → ничего не применено
+- скачок ExtractorSeq без маркера → разрыв
+- Live, FilePlayback, IracingReplay, Simulation, Demo не смешиваются; SourceGeneration разделяет линии
+- исключение → лог, «история остановлена», перезапуск с разрывом
+- только память; журнал — HIST-04
+
+<a id="pit-03"></a>
+
+#### PIT-03. Потеря на пите и аномалии стоянки
+
+`PIT` · размер M · зависит от: CORE-01 · параллельно с: TEL-03, HIST-02, HIST-03, UI-02, UI-03, VIZ-01
+
+Потеря времени на визите против обычного проезда участка и время сервиса.
+
+- **Входы:** [07 §4.2](07-STRATEGY-MATHEMATICS.md), [07 §4.3](07-STRATEGY-MATHEMATICS.md), [07 §4.4](07-STRATEGY-MATHEMATICS.md), [07 §5.1](07-STRATEGY-MATHEMATICS.md), [07 §12](07-STRATEGY-MATHEMATICS.md)
+- **Создаёт:** `Core/RaceControl/Strategy/PitLossModel.cs`, `Core/RaceControl/Strategy/PitAnomaly.cs`, `tests/ApexHUD.Tests/RaceControl/Pit/PitLossModelTests.cs`
+- **Меняет:** —
+- **Выходы:** PitLossModel, PitAnomaly
+- **Тесты:** T-MATH-07…10, E2, E7 литералами, SC-03 (на синтетических данных модели)
+- **Критерии приёмки:** AC-M-09, AC-M-10
+- **Риски:** —
+
+Готово, когда:
+- E2: LL = 51.20, OH = 23.40, N = 55.20, X = 4.00
+- E7: 62.1 л, 23.9 с; 43.9 с при последовательном и 23.9 с при одновременном сервисе
+- пит-лейн через линию и до линии дают одинаковый LL (±0.05 с)
+- пороги аномалий 07 §4.4; стоянка со сменой пилота ≥ 30 с — не аномалия
+- правило сервиса — допущение (L-18)
+
+<a id="ui-02"></a>
+
+#### UI-02. Advanced Live Timing
+
+`UI` · размер L · зависит от: UI-01 · параллельно с: TEL-03, HIST-02, HIST-03, PIT-03, UI-03, VIZ-01
+
+Большая таблица с M-колонками, фильтрами, пресетами и устойчивым обновлением.
+
+- **Входы:** [04 §5](04-PRODUCT-REQUIREMENTS.md), [09](09-DESIGN-SYSTEM.md), [10](10-UI-UX-SPECIFICATION.md), [11 §3](11-PERFORMANCE-ARCHITECTURE.md)
+- **Создаёт:** `Windows/RaceControl/Controls/TimingGrid/TimingGrid.cs`, `Windows/RaceControl/Controls/TimingGrid/TimingGridColumns.cs`, `Windows/RaceControl/Views/LiveTiming/LiveTimingView.xaml`, `Windows/RaceControl/Views/LiveTiming/LiveTimingView.xaml.cs`, `Windows/RaceControl/Views/LiveTiming/LiveTimingViewModel.cs`, `Windows/RaceControl/Views/LiveTiming/RowViewModel.cs`, `tests/ApexHUD.Tests/RaceControl/UI/LiveTimingViewModelTests.cs`
+- **Меняет:** —
+- **Выходы:** LiveTimingView, RowViewModel (стабильный по EntryId)
+- **Тесты:** T-UI-04, T-UI-05, T-UI-08
+- **Критерии приёмки:** AC-M-04, AC-M-05, AC-UX-04, AC-UX-05, AC-UX-06, AC-UX-07, AC-UX-09, AC-UX-10
+- **Риски:** R-02, R-17
+
+Готово, когда:
+- все M-колонки LT-xx из 04 §5; подписи, ширины и пресеты — 10 §4
+- фильтр класса, watchlist, закреплённые колонки, пресеты, сортировка
+- VirtualizingStackPanel в режиме Recycling, фиксированная высота строки
+- разностное применение кадра сохраняет выделение и прокрутку
+- порядок строк заморожен под курсором и 1.5 с после ввода (UX-09)
+- «—» или «?» вместо 0
+- происхождение не только цветом; табличные цифры фиксированной ширины (09 §4.2)
+- шапка «NET ≈ / с учётом питов», колонка не на месте LT-01 / LT-02 (UX-12)
+
+<a id="ui-03"></a>
+
+#### UI-03. Pit Wall
+
+`UI` · размер L · зависит от: UI-01 · параллельно с: TEL-03, HIST-02, HIST-03, PIT-03, UI-02, VIZ-01
+
+Очередь наблюдений, монитор пит-лейна и ручные отметки за минимум кликов.
+
+- **Входы:** [04 §6](04-PRODUCT-REQUIREMENTS.md), [09](09-DESIGN-SYSTEM.md), [10](10-UI-UX-SPECIFICATION.md)
+- **Создаёт:** `Windows/RaceControl/Views/PitWall/PitWallView.xaml`, `Windows/RaceControl/Views/PitWall/PitWallView.xaml.cs`, `Windows/RaceControl/Views/PitWall/PitWallViewModel.cs`, `Windows/RaceControl/Views/PitWall/VisitEditorViewModel.cs`, `tests/ApexHUD.Tests/RaceControl/UI/PitWallViewModelTests.cs`
+- **Меняет:** —
+- **Выходы:** PitWallView
+- **Тесты:** T-UI-06, T-UI-07, SC-08 (UI)
+- **Критерии приёмки:** AC-M-06, AC-UX-02, AC-UX-10
+- **Риски:** —
+
+Готово, когда:
+- очередь карточек из кадра, монитор пит-лейна, история визитов с правкой
+- PW-01…PW-10 с числом действий по 10 §8: PW-01, 02, 05, 06, 07, 10 — 1; PW-03, 08 — 2; PW-04 — 1 на колесо; PW-09 — ≤ 4 (UX-02, UX-03)
+- фокус очереди не уходит сам 1.5 с после ввода (UX-15)
+- отмена и повтор через IRaceCommandSink; отказ очереди виден пользователю
+- правила «поднимали ≠ 4 шины» и «не видели ≠ не делали»
+
+<a id="viz-01"></a>
+
+#### VIZ-01. Stint Timeline, карта, темп (MVP)
+
+`VIZ` · размер L · зависит от: UI-01 · параллельно с: TEL-03, HIST-02, HIST-03, PIT-03, UI-02, UI-03
+
+Разделы S-06, S-09 и график темпа своей и выбранной машины.
+
+- **Входы:** [04 §4 (S-06, S-08, S-09)](04-PRODUCT-REQUIREMENTS.md), [01 §3.2 (TrackMap)](01-PHASE2-INTEGRATION.md), [09](09-DESIGN-SYSTEM.md), [10](10-UI-UX-SPECIFICATION.md), [11 §2 (B-11)](11-PERFORMANCE-ARCHITECTURE.md)
+- **Создаёт:** `Windows/RaceControl/Controls/Charts/TimeAxis.cs`, `Windows/RaceControl/Controls/Charts/StintBars.cs`, `Windows/RaceControl/Views/Stints/StintTimelineView.xaml`, `Windows/RaceControl/Views/Stints/StintTimelineView.xaml.cs`, `Windows/RaceControl/Views/Stints/StintTimelineViewModel.cs`, `Windows/RaceControl/Views/TrackMap/RaceTrackMapView.cs`, `Windows/RaceControl/Views/TrackMap/RaceTrackMapViewModel.cs`, `Windows/RaceControl/Views/Pace/PaceView.xaml`, `Windows/RaceControl/Views/Pace/PaceView.xaml.cs`, `Windows/RaceControl/Views/Pace/PaceViewModel.cs`, `tests/ApexHUD.Tests/RaceControl/Charts/StintTimelineTests.cs`
+- **Меняет:** —
+- **Выходы:** TimeAxis — общая ось времени гонки для всех графиков
+- **Тесты:** StintTimelineTests: полосы из стинтов, сумма длительностей = интервал, разрывы истории видны на оси
+- **Критерии приёмки:** AC-M-07
+- **Риски:** R-02
+
+Готово, когда:
+- полосы стинтов, питы, смены пилотов, отметки шин, разрывы
+- карта читает TrackMapStore и TrackMapProjector; TrackMapWindow не используется; карта не обучается
+- ≤ 2 000 точек на серию; кисти и геометрии заморожены
+
+### Волна M3 — Стратегия, Strategist, TelemetryService
+
+<a id="tel-04"></a>
+
+#### TEL-04. Интеграция TelemetryService
+
+`TEL` · размер M · зависит от: TEL-01 · параллельно с: MATH-02, UI-04
+
+Сервис телеметрии передаёт события в канал и сам порождает события разрывов.
+
+- **Входы:** [01 §3.1](01-PHASE2-INTEGRATION.md), [05 §2](05-SYSTEM-ARCHITECTURE.md), [05 §5](05-SYSTEM-ARCHITECTURE.md), [05 §9](05-SYSTEM-ARCHITECTURE.md)
+- **Создаёт:** `tests/ApexHUD.Tests/RaceControl/Extraction/TelemetryServiceEventsTests.cs`
+- **Меняет:** `Core/Telemetry/TelemetryService.cs`, `Core/Telemetry/TelemetryConfig.cs`
+- **Выходы:** TelemetryServiceOptions.RaceEvents, ConnectionId, PlaybackEpoch, слот LiveRaceSample, TelemetryConfig.EmitRaceEvents
+- **Тесты:** SC-10 (разрыв с границами), SC-22 (эпохи), LifecycleTests и ServiceAndSoakTests — без правок
+- **Критерии приёмки:** AC-M-02, AC-M-03, AC-M-14
+- **Риски:** R-01
+
+Готово, когда:
+- без канала — поведение как в v1.4.0
+- после Build буфер кадра вычитывается в канал
+- разрывы: Fresh ↔ Stale/Lost, переподключение, рост GapFrames, перемотка вперёд без кадров, смена Generation
+- EmitRaceEvents не входит в SourceKey: включение не увеличивает Generation
+- в потоке телеметрии нет IO
+
+<a id="math-02"></a>
+
+#### MATH-02. Чистая позиция, алерты, поток стратегии
+
+`MATH` · размер L · зависит от: MATH-01, PIT-03, HIST-01 · параллельно с: TEL-04, UI-04
+
+Базовая чистая позиция, алерты и поток ApexHUD-Strategy с ограниченной частотой.
+
+- **Входы:** [07 §7](07-STRATEGY-MATHEMATICS.md), [07 §9](07-STRATEGY-MATHEMATICS.md), [07 §10](07-STRATEGY-MATHEMATICS.md), [04 §7.3](04-PRODUCT-REQUIREMENTS.md), [04 §7.4](04-PRODUCT-REQUIREMENTS.md), [05 §8](05-SYSTEM-ARCHITECTURE.md)
+- **Создаёт:** `Core/RaceControl/Strategy/NetPositionModel.cs`, `Core/RaceControl/Strategy/Alerts.cs`, `Core/RaceControl/Strategy/Explanations.cs`, `Core/RaceControl/Strategy/StrategyEngine.cs`, `tests/ApexHUD.Tests/RaceControl/Strategy/NetPositionTests.cs`, `tests/ApexHUD.Tests/RaceControl/Strategy/AlertsTests.cs`, `tests/ApexHUD.Tests/RaceControl/Strategy/StrategyEngineTests.cs`
+- **Меняет:** —
+- **Выходы:** StrategyEngine : IStrategyView, StrategySnapshot (MVP)
+- **Тесты:** T-MATH-11…14, E4 литералами, StrategyEngineTests: частота, отмена, ошибка
+- **Критерии приёмки:** AC-M-08, AC-M-11, AC-M-17
+- **Риски:** R-17
+
+Готово, когда:
+- E4: порядок B, A, D, C; диапазоны P1–P2, P1–P2, P3, P4
+- инварианты: без остановок = фактическая позиция в классе; лишняя остановка не улучшает позицию; общий сдвиг R не меняет порядок
+- алерты 04 §7.4 с причиной и ссылкой на событие, повторы гасятся
+- debounce 250 мс, не чаще раза в секунду, отмена между участниками; не пересчитывается на каждом кадре
+- ошибка → прошлый снимок с пометкой «устарел»
+- «почему изменилось» (MVP): какие входы изменились
+
+<a id="ui-04"></a>
+
+#### UI-04. Overview, Strategy, Teams, Events и Strategist
+
+`UI` · размер L · зависит от: UI-02, UI-03, VIZ-01 · параллельно с: TEL-04, MATH-02
+
+Разделы S-01, S-03 (база), S-05, S-10 и рабочее пространство Strategist из всех M-разделов.
+
+- **Входы:** [04 §2](04-PRODUCT-REQUIREMENTS.md), [04 §4](04-PRODUCT-REQUIREMENTS.md), [04 §7](04-PRODUCT-REQUIREMENTS.md), [04 §8](04-PRODUCT-REQUIREMENTS.md), [09](09-DESIGN-SYSTEM.md), [10](10-UI-UX-SPECIFICATION.md)
+- **Создаёт:** `Windows/RaceControl/Views/Overview/**`, `Windows/RaceControl/Views/Strategy/**`, `Windows/RaceControl/Views/Teams/**`, `Windows/RaceControl/Views/Events/**`, `Windows/RaceControl/Shell/StrategistWorkspace.xaml`, `Windows/RaceControl/Shell/StrategistWorkspace.xaml.cs`, `tests/ApexHUD.Tests/RaceControl/UI/StrategistLayoutTests.cs`
+- **Меняет:** `Windows/RaceControl/Shell/Workspaces.cs`
+- **Выходы:** Strategist и остальные M-пространства из 04 §8
+- **Тесты:** StrategistLayoutTests, AC-UX-01 и AC-UX-08 — через харнесс QA-05
+- **Критерии приёмки:** AC-M-11, AC-UX-01, AC-UX-08
+- **Риски:** R-02, R-17
+
+Готово, когда:
+- S-01, S-03 (база), S-05, S-10 с алертами и причинами
+- Q1–Q8 при 1920×1080 без прокрутки (Q7 — Advanced)
+- выбор команды синхронизирован во всех панелях за ≤ 250 мс
+- покрытие истории и свежесть видны
+
+### Волна M4 — Хост и сквозные сценарии
+
+<a id="int-01"></a>
+
+#### INT-01. Хост, настройки, App, горячая клавиша
+
+`INT` · размер L · зависит от: TEL-03, TEL-04, HIST-02, HIST-03, MATH-02, INT-02, UI-01 · параллельно с: QA-04
+
+Race Control работает внутри ApexHUD: хост потоков, настройки v4, открытие окна, завершение.
+
+- **Входы:** [05 §2](05-SYSTEM-ARCHITECTURE.md), [05 §10](05-SYSTEM-ARCHITECTURE.md), [05 §13](05-SYSTEM-ARCHITECTURE.md), [04 §10](04-PRODUCT-REQUIREMENTS.md), [01 §3.5](01-PHASE2-INTEGRATION.md)
+- **Создаёт:** `Core/RaceControl/RaceControlHost.cs`, `Core/Settings/RaceControlSettings.cs`, `tests/ApexHUD.Tests/RaceControl/Integration/HostLifecycleTests.cs`, `tests/ApexHUD.Tests/RaceControl/Integration/SettingsMigrationV4Tests.cs`, `tests/ApexHUD.Tests/RaceControl/Integration/OpenRaceControlHotkeyTests.cs`
+- **Меняет:** `App.xaml.cs`, `Core/Settings/AppSettings.cs`, `Core/Settings/SettingsPersistence.cs`, `Core/Input/Hotkeys.cs`
+- **Выходы:** RaceControlHost, настройки RaceControl (схема 4), HotkeyAction.OpenRaceControl
+- **Тесты:** T-UI-02 (хост), HostLifecycleTests: внедрение сбоя в потоки, SettingsMigrationV4Tests на синтетических копиях схем v1–v3
+- **Критерии приёмки:** AC-M-12, AC-M-13, AC-M-14, AC-M-17
+- **Риски:** R-01, R-02, R-06
+
+Готово, когда:
+- хост создаётся после TelemetryService без IO; при старте сбора включает EmitRaceEvents через with (Generation не растёт)
+- окно открывается из трея и горячей клавиши (по умолчанию не назначена); кнопка Hub — UI-05
+- сбор истории начинается при первом открытии окна и после закрытия идёт до конца текущей гонки; если гонка закончилась при закрытом окне и выключенной записи, сбор останавливается и память освобождается (04 §10)
+- закрытие окна не завершает ApexHUD
+- CleanShutdown → Dispose ≤ 5 с после остановки телеметрии
+- исключения потоков изолированы, оверлеи работают
+- схема 3 → 4 только добавляет значения по умолчанию; Sanitize ограничивает диапазоны; ResetToDefault не трогает RaceControl.Window
+- HistoryRecording = Off; запись на диск — INT-04
+
+<a id="qa-04"></a>
+
+#### QA-04. Сценарии MVP сквозь конвейер
+
+`QA` · размер L · зависит от: TEL-03, TEL-04, HIST-02, HIST-03, MATH-02, PIT-03, INT-02, QA-03 · параллельно с: INT-01
+
+Симулятор → TelemetryService → канал → история → стратегия → кадр, ожидания из 12 §4.
+
+- **Входы:** [12 §3](12-TEST-PLAN.md), [12 §4](12-TEST-PLAN.md), [07 §12](07-STRATEGY-MATHEMATICS.md)
+- **Создаёт:** `tests/ApexHUD.Tests/RaceControl/Scenarios/RaceControlRig.cs`, `tests/ApexHUD.Tests/RaceControl/Scenarios/MvpScenarioTests.cs`
+- **Меняет:** —
+- **Выходы:** RaceControlRig — стенд без App для сценарных и нагрузочных тестов
+- **Тесты:** SC-01, SC-03, SC-04, SC-05, SC-06, SC-07, SC-08, SC-09, SC-10, SC-11, SC-16, SC-18, SC-19, SC-20, SC-21, SC-22
+- **Критерии приёмки:** AC-M-01, AC-M-02, AC-M-03, AC-M-07, AC-M-08, AC-M-09, AC-M-10
+- **Риски:** R-07
+
+Готово, когда:
+- ожидания — литералы из 12 §4 и 07 §12 (оракулы а, б, в, д)
+- ни одно ожидаемое значение не вычислено проверяемым кодом
+
+### Волна M5 — Hub, харнесс, мутации, бюджеты
+
+<a id="ui-05"></a>
+
+#### UI-05. Hub: вход в Race Control и оговорка
+
+`UI` · размер S · зависит от: INT-01, COMP-03 · параллельно с: INT-03, QA-05, QA-07M, PERF-01
+
+Кнопка «Race Control», строка состояния истории и текст ComplianceText в Hub.
+
+- **Входы:** [05 §10](05-SYSTEM-ARCHITECTURE.md), [02 §8](02-IRACING-COMPLIANCE.md)
+- **Создаёт:** `tests/ApexHUD.Tests/RaceControl/UI/HubEntryTests.cs`
+- **Меняет:** `Windows/HubWindow.xaml`, `Windows/HubWindow.xaml.cs`
+- **Выходы:** —
+- **Тесты:** HubEntryTests
+- **Критерии приёмки:** AC-M-12, AC-M-14
+- **Риски:** —
+
+Готово, когда:
+- кнопка открывает или активирует окно
+- строка состояния истории
+- оговорка в «О программе»
+- остальные страницы Hub не меняются; сравнение со снимками фазы 2 — при запуске харнесса (Q-04)
+
+<a id="int-03"></a>
+
+#### INT-03. Диагностика Race Control
+
+`INT` · размер S · зависит от: INT-01 · параллельно с: UI-05, QA-05, QA-07M, PERF-01
+
+Раздел «Race Control» в диагностическом отчёте.
+
+- **Входы:** [01 §3.4](01-PHASE2-INTEGRATION.md)
+- **Создаёт:** `tests/ApexHUD.Tests/RaceControl/Integration/DiagnosticSectionTests.cs`
+- **Меняет:** `Core/Diagnostics/DiagnosticReport.cs`
+- **Выходы:** —
+- **Тесты:** DiagnosticSectionTests: нет имён и путей пользователя
+- **Критерии приёмки:** —
+- **Риски:** —
+
+Готово, когда:
+- состояние хоста, пространство и линия времени, событий в секунду, потери канала, стратегия p50 и p99, время кадра компоновщика
+- ScrubPaths применяется
+
+<a id="qa-05"></a>
+
+#### QA-05. Харнесс снимков Race Control
+
+`QA` · размер M · зависит от: INT-01, UI-04 · параллельно с: UI-05, INT-03, QA-07M, PERF-01
+
+--capture-scenarios <dir> --racecontrol рисует настоящее окно на данных симулятора и проверяет вёрстку автоматически.
+
+- **Входы:** [12 §8](12-TEST-PLAN.md), [10 §8](10-UI-UX-SPECIFICATION.md), [01 §3.4](01-PHASE2-INTEGRATION.md)
+- **Создаёт:** `Core/Diagnostics/RaceControlCapture.cs`, `tests/ApexHUD.Tests/RaceControl/Visual/CaptureChecksTests.cs`
+- **Меняет:** `Core/Diagnostics/ScenarioScreenshots.cs`
+- **Выходы:** сцены 12 §8, режим замера стоимости снимка оверлеев с окном и без (для PERF-03)
+- **Тесты:** CaptureChecksTests: обрезанный текст, моноширинные цифры, элементы в пределах окна (контраст токенов — ThemeTokenTests в UI-01)
+- **Критерии приёмки:** AC-UX-01, AC-UX-04, AC-UX-05, AC-UX-07, AC-H-06
+- **Риски:** R-02
+- **Нужен пользователь:** Q-04 — запуск харнесса: открывает окна WPF. Без ответа: харнесс написан и собран; запуск и снимки — BLOCKED
+
+Готово, когда:
+- ключ читается через Environment.GetCommandLineArgs(); App.xaml.cs не меняется
+- фиксированное время; подмена DefaultDirectory — данные пользователя не трогаются
+- PNG прикладываются к отчёту; «визуально верно» агент не объявляет
+- запуск — только с разрешения пользователя, иначе BLOCKED
+
+<a id="qa-07m"></a>
+
+#### QA-07M. Мутации MVP
+
+`QA` · размер M · зависит от: TEL-03, TEL-04, HIST-02, HIST-03, MATH-02, PIT-03, INT-02, QA-04 · параллельно с: UI-05, INT-03, QA-05, PERF-01
+
+Набор phase3.json для кода MVP; каждая мутация убита.
+
+- **Входы:** [12 §6](12-TEST-PLAN.md)
+- **Создаёт:** `tools/mutation/phase3.json`, `tools/mutation/phase3-mvp-result.json`, `tests/ApexHUD.Tests/RaceControl/Mutations/**`
+- **Меняет:** —
+- **Выходы:** phase3.json (часть MVP)
+- **Тесты:** tools/mutation/Invoke-Mutations.ps1 с phase3.json
+- **Критерии приёмки:** AC-M-14
+- **Риски:** —
+
+Готово, когда:
+- ≥ 20 мутаций из 12 §6, которые относятся к коду MVP
+- каждая убита или есть обоснование эквивалентности
+- тест против выжившей мутации — в tests/.../RaceControl/Mutations/
+
+<a id="perf-01"></a>
+
+#### PERF-01. Бюджеты MVP (класс A)
+
+`PERF` · размер M · зависит от: QA-04 · параллельно с: UI-05, INT-03, QA-05, QA-07M
+
+Замеры B-01…B-04, B-07, B-16 и сводка в TestResults/racecontrol-perf.json.
+
+- **Входы:** [11 §2](11-PERFORMANCE-ARCHITECTURE.md), [11 §5](11-PERFORMANCE-ARCHITECTURE.md), [12 §7](12-TEST-PLAN.md)
+- **Создаёт:** `tests/ApexHUD.Tests/RaceControl/Performance/RaceControlPerfTests.cs`, `tests/ApexHUD.Tests/RaceControl/Performance/PerfReport.cs`, `tools/racecontrol/Summarize-Perf.ps1`
+- **Меняет:** —
+- **Выходы:** TestResults/racecontrol-perf.json
+- **Тесты:** T-PERF-01, T-PERF-02, T-PERF-03 (B-04), T-PERF-05 (B-07)
+- **Критерии приёмки:** AC-M-15
+- **Риски:** R-14
+
+Готово, когда:
+- класс A указан у каждого числа
+- тест падает только при нарушении ≥ 50 %; точное сравнение — в отчёте
+- числа — замеры, а не оценки
+
+### Волна M6 — Гейт MVP и стоимость UI
+
+<a id="comp-02m"></a>
+
+#### COMP-02M. Гейт MVP и C-06
+
+`COMP` · размер S · зависит от: UI-05, INT-03, QA-05, QA-07M, PERF-01 · параллельно с: PERF-03
+
+Гейт на объединённом MVP и ревью кода по 02 §6 и §7.2.
+
+- **Входы:** [02 §6](02-IRACING-COMPLIANCE.md), [02 §7](02-IRACING-COMPLIANCE.md)
+- **Создаёт:** `tests/ApexHUD.Tests/Compliance/RaceControlWindowGateTests.cs`
+- **Меняет:** `docs/race-control/02-IRACING-COMPLIANCE.md`
+- **Выходы:** C-06: статическая проверка и STA-проверка стилей окна
+- **Тесты:** T-COMP-06, T-COMP-01…10
+- **Критерии приёмки:** AC-M-18, AC-M-19
+- **Риски:** R-12
+
+Готово, когда:
+- C-01…C-10 зелёные
+- нет команд в iRacing, сети, новых P/Invoke, новых мест записи файлов
+- 02 меняется, только если найдено расхождение
+
+<a id="perf-03"></a>
+
+#### PERF-03. Стоимость UI: B-09, B-10
+
+`PERF` · размер S · зависит от: QA-05 · параллельно с: COMP-02M
+
+Замерить влияние открытого окна на оверлеи и решить, нужен ли PERF-04.
+
+- **Входы:** [11 §2](11-PERFORMANCE-ARCHITECTURE.md), [11 §3](11-PERFORMANCE-ARCHITECTURE.md), [12 §7](12-TEST-PLAN.md)
+- **Создаёт:** `docs/race-control/results/ui-cost-mvp.md`
+- **Меняет:** —
+- **Выходы:** решение по PERF-04: нужен, не нужен или BLOCKED
+- **Тесты:** T-PERF-10 (B-09, B-10)
+- **Критерии приёмки:** AC-M-16
+- **Риски:** R-02, R-14
+- **Нужен пользователь:** Q-04 — запуск харнесса. Без ответа: BLOCKED; PERF-04 не выполняется
+
+Готово, когда:
+- замер класса A на машине агента; класс B — у пользователя
+- решение по PERF-04 записано с числами
+
+### Волна M7 — Отчёт MVP
+
+<a id="qa-08m"></a>
+
+#### QA-08M. Отчёт MVP
+
+`QA` · размер S · зависит от: COMP-02M, PERF-03, QA-07M, PERF-01, QA-04, QA-02 · параллельно с: —
+
+REPORT_PHASE3.md: статус каждого AC-M и AC-UX с доказательствами.
+
+- **Входы:** [12 §10](12-TEST-PLAN.md), [15 §2](15-ACCEPTANCE-CRITERIA.md), [15 §5](15-ACCEPTANCE-CRITERIA.md)
+- **Создаёт:** `REPORT_PHASE3.md`
+- **Меняет:** —
+- **Выходы:** раздел MVP в REPORT_PHASE3.md
+- **Тесты:** —
+- **Критерии приёмки:** —
+- **Риски:** —
+
+Готово, когда:
+- PASSED, FAILED, SKIPPED, BLOCKED, NOT RUN по категориям
+- у SKIPPED и BLOCKED — причина и что нужно для запуска
+- замеры против B-xx с классом
+- список PNG со статусом «ждёт пользователя»
+
+### Волна M8 — Приёмка MVP
+
+<a id="acc-m"></a>
+
+#### ACC-M. Приёмка MVP
+
+`ORCH` · размер S · зависит от: QA-08M · параллельно с: —
+
+Пользователь принимает MVP по 15 §2 и §5; BLOCKED согласованы.
+
+- **Входы:** [15 §2](15-ACCEPTANCE-CRITERIA.md), [15 §5](15-ACCEPTANCE-CRITERIA.md), REPORT_PHASE3.md
+- **Создаёт:** —
+- **Меняет:** —
+- **Выходы:** решение пользователя: принято или список доработок
+- **Тесты:** —
+- **Критерии приёмки:** —
+- **Риски:** R-10
+- **Нужен пользователь:** ACC-M — приёмка стадии. Без ответа: Advanced не начинается
+
+Готово, когда:
+- каждый AC-M и AC-UX — PASSED или BLOCKED с согласованной причиной
+
+## Advanced
+
+Объём — [04 §9 (Advanced)](04-PRODUCT-REQUIREMENTS.md). Приёмка — [15 §3](15-ACCEPTANCE-CRITERIA.md), задача ACC-A.
+
+Критический путь стадии (12 ед.): CORE-02 → MATH-03 → MATH-04 → PERF-05 → QA-08A → ACC-A.
+
+```mermaid
+flowchart LR
+  subgraph A0["A0"]
+    CORE_02["CORE-02 · M"]
+  end
+  subgraph A1["A1"]
+    MATH_03["MATH-03 · L"]
+    STOR_04["STOR-04 · M"]
+    VIZ_02["VIZ-02 · L"]
+    INT_07["INT-07 · M"]
+  end
+  subgraph A2["A2"]
+    MATH_04["MATH-04 · L"]
+    MATH_05["MATH-05 · M"]
+    UI_06["UI-06 · L"]
+    UI_07["UI-07 · M"]
+    QA_09["QA-09 · M"]
+  end
+  subgraph A3["A3"]
+    PERF_05["PERF-05 · M"]
+    QA_07A["QA-07A · M"]
+    COMP_02A["COMP-02A · S"]
+  end
+  subgraph A4["A4"]
+    QA_08A["QA-08A · S"]
+  end
+  subgraph A5["A5"]
+    ACC_A["ACC-A · S"]
+  end
+  CORE_02 --> MATH_03
+  CORE_02 --> STOR_04
+  CORE_02 --> VIZ_02
+  CORE_02 --> INT_07
+  MATH_03 --> MATH_04
+  MATH_03 --> MATH_05
+  INT_07 --> UI_06
+  STOR_04 --> UI_07
+  VIZ_02 --> UI_07
+  MATH_03 --> QA_09
+  INT_07 --> QA_09
+  MATH_04 --> PERF_05
+  INT_07 --> PERF_05
+  VIZ_02 --> PERF_05
+  MATH_04 --> QA_07A
+  MATH_05 --> QA_07A
+  STOR_04 --> QA_07A
+  QA_09 --> QA_07A
+  MATH_04 --> COMP_02A
+  MATH_05 --> COMP_02A
+  UI_06 --> COMP_02A
+  UI_07 --> COMP_02A
+  QA_09 --> COMP_02A
+  PERF_05 --> QA_08A
+  QA_07A --> QA_08A
+  COMP_02A --> QA_08A
+  QA_08A --> ACC_A
+  classDef crit stroke-width:3px
+  class CORE_02,MATH_03,MATH_04,PERF_05,QA_08A,ACC_A crit
+```
+
+Жирная рамка — критический путь. Зависимости от прошлой стадии не показаны: каждая стадия начинается после приёмки предыдущей.
+
+### Волна A0 — Контракты Advanced
+
+<a id="core-02"></a>
+
+#### CORE-02. Контракты Advanced
+
+`CORE` · размер M · зависит от: ACC-M · параллельно с: —
+
+Типы прогноза финиша, What-If, выезда, Undercut/Overcut, объяснений и серий графиков.
+
+- **Входы:** [07 §8](07-STRATEGY-MATHEMATICS.md), [07 §9](07-STRATEGY-MATHEMATICS.md), [07 §10](07-STRATEGY-MATHEMATICS.md), [07 §11](07-STRATEGY-MATHEMATICS.md), [04 §7.3](04-PRODUCT-REQUIREMENTS.md)
+- **Создаёт:** `Core/RaceControl/Contracts/AdvancedStrategy.cs`, `tests/ApexHUD.Tests/RaceControl/Contracts/AdvancedContractTests.cs`
+- **Меняет:** `Core/RaceControl/Contracts/StrategySnapshot.cs`, `Core/RaceControl/Contracts/RaceControlFrame.cs`, `Core/RaceControl/Contracts/Commands.cs`
+- **Выходы:** Contracts v2
+- **Тесты:** AdvancedContractTests
+- **Критерии приёмки:** AC-A-02
+- **Риски:** R-09
+
+Готово, когда:
+- прогноз — центр и огибающая, без поля вероятности
+- WhatIfAssumptions, RejoinPrediction, UndercutTable (m = 1…3), ExplanationContribution
+- серии графиков в кадре
+- код MVP компилируется без правок
+
+### Волна A1 — Прогноз финиша, экспорт, графики, компоновка
+
+<a id="math-03"></a>
+
+#### MATH-03. Прогноз финиша
+
+`MATH` · размер L · зависит от: CORE-02 · параллельно с: STOR-04, VIZ-02, INT-07
+
+Дискретно-событийная модель пересечений линии с правилами окончания и огибающей сценариев.
+
+- **Входы:** [07 §8](07-STRATEGY-MATHEMATICS.md), [07 §9](07-STRATEGY-MATHEMATICS.md), [11 §2 (B-08)](11-PERFORMANCE-ARCHITECTURE.md)
+- **Создаёт:** `Core/RaceControl/Strategy/FinishModel.cs`, `tests/ApexHUD.Tests/RaceControl/Strategy/FinishModelTests.cs`
+- **Меняет:** `Core/RaceControl/Strategy/StrategyEngine.cs`
+- **Выходы:** FinishPrediction в StrategySnapshot
+- **Тесты:** T-MATH-15…18, E5 литералами, сверка с RaceEndModel без остановок (оракул г)
+- **Критерии приёмки:** AC-A-01, AC-A-02
+- **Риски:** —
+
+Готово, когда:
+- E5: A, C, B; G — 34 круга; с «+1 круг» — 37 кругов у A
+- клетчатый флаг — по абсолютному лидеру
+- модель сужена до класса и абсолютного лидера
+- огибающая — не чаще раза в 10 с на значимых событиях
+- нигде нет процентов вероятности
+
+<a id="stor-04"></a>
+
+#### STOR-04. Экспорт CSV и JSON с обезличиванием
+
+`STOR` · размер M · зависит от: CORE-02 · параллельно с: MATH-03, VIZ-02, INT-07
+
+Экспорт гонки из памяти с обезличиванием по умолчанию.
+
+- **Входы:** [06 §9.1](06-DATA-MODEL-AND-STORAGE.md), [06 §9.2](06-DATA-MODEL-AND-STORAGE.md), [02 §5](02-IRACING-COMPLIANCE.md), [02 §7.2](02-IRACING-COMPLIANCE.md)
+- **Создаёт:** `Core/RaceControl/Storage/RaceExport.cs`, `Core/RaceControl/Storage/RaceExportAnonymizer.cs`, `tests/ApexHUD.Tests/RaceControl/Storage/ExportTests.cs`
+- **Меняет:** —
+- **Выходы:** RaceExport.WriteCsv, RaceExport.WriteJson
+- **Тесты:** T-STOR-09, T-STOR-10
+- **Критерии приёмки:** AC-A-10
+- **Риски:** R-11
+- **Нужен пользователь:** Q-07 — экспорт данных других участников (02 §7.2). Без ответа: только обезличенный экспорт
+
+Готово, когда:
+- файлы 06 §9.1; единицы в заголовках; запятая — разделитель, точка — десятичная; UTC ISO 8601
+- обезличивание через RecordingAnonymizer.Pseudonyms, без копии логики
+- номера, классы, трассы и времена сохраняются
+- запись только в выбранную пользователем папку или exports\ (06 §2)
+
+<a id="viz-02"></a>
+
+#### VIZ-02. Pace Analysis, графики отрывов, маркер выезда
+
+`VIZ` · размер L · зависит от: CORE-02 · параллельно с: MATH-03, STOR-04, INT-07
+
+Раздел S-08 полностью и маркер прогноза выезда на карте S-09.
+
+- **Входы:** [04 §4 (S-08, S-09)](04-PRODUCT-REQUIREMENTS.md), [07 §6.3](07-STRATEGY-MATHEMATICS.md), [09](09-DESIGN-SYSTEM.md), [10](10-UI-UX-SPECIFICATION.md), [11 §2 (B-11)](11-PERFORMANCE-ARCHITECTURE.md)
+- **Создаёт:** `Windows/RaceControl/Controls/Charts/LineChart.cs`, `Windows/RaceControl/Views/Pace/PaceAnalysisView.xaml`, `Windows/RaceControl/Views/Pace/PaceAnalysisView.xaml.cs`, `Windows/RaceControl/Views/Pace/PaceAnalysisViewModel.cs`, `Windows/RaceControl/Views/Pace/GapChartView.xaml`, `Windows/RaceControl/Views/Pace/GapChartView.xaml.cs`, `Windows/RaceControl/Views/Pace/GapChartViewModel.cs`, `tests/ApexHUD.Tests/RaceControl/Charts/PaceAnalysisTests.cs`
+- **Меняет:** `Windows/RaceControl/Views/TrackMap/RaceTrackMapView.cs`, `Windows/RaceControl/Views/TrackMap/RaceTrackMapViewModel.cs`
+- **Выходы:** PaceAnalysisView, GapChartView
+- **Тесты:** PaceAnalysisTests: общая ось, синхронный выбор
+- **Критерии приёмки:** AC-A-06
+- **Риски:** R-02
+
+Готово, когда:
+- время круга, скользящие средние, тренд с подписью «тренд темпа» и причинами (L-14), сравнение двух машин
+- графики отрывов на общей оси времени
+- выбор команды синхронизирован
+- ≤ 2 000 точек на серию
+
+<a id="int-07"></a>
+
+#### INT-07. Компоновка Advanced
+
+`INT` · размер M · зависит от: CORE-02 · параллельно с: MATH-03, STOR-04, VIZ-02
+
+Кадр несёт результаты Advanced и прореженные серии.
+
+- **Входы:** [05 §8](05-SYSTEM-ARCHITECTURE.md), [11 §2 (B-11)](11-PERFORMANCE-ARCHITECTURE.md)
+- **Создаёт:** `Core/RaceControl/Composition/SeriesDecimator.cs`, `tests/ApexHUD.Tests/RaceControl/Composition/AdvancedComposerTests.cs`, `tests/ApexHUD.Tests/RaceControl/Composition/SeriesDecimatorTests.cs`
+- **Меняет:** `Core/RaceControl/Composition/RaceControlComposer.cs`
+- **Выходы:** кадр с прогнозом финиша, What-If, выездом, Undercut/Overcut и сериями
+- **Тесты:** SeriesDecimatorTests: ≤ 2 000 точек, экстремумы сохраняются
+- **Критерии приёмки:** AC-A-06
+- **Риски:** —
+
+Готово, когда:
+- прореживание сохраняет минимумы и максимумы; выбранный алгоритм указан в отчёте
+- компоновщик не считает стратегию сам
+
+### Волна A2 — What-If, выезд, объяснения, экраны
+
+<a id="math-04"></a>
+
+#### MATH-04. What-If, выезд из боксов, Undercut/Overcut
+
+`MATH` · размер L · зависит от: MATH-03 · параллельно с: MATH-05, UI-06, UI-07, QA-09
+
+Сценарии пользователя поверх базового плана и таблица чувствительности.
+
+- **Входы:** [07 §11](07-STRATEGY-MATHEMATICS.md)
+- **Создаёт:** `Core/RaceControl/Strategy/WhatIf.cs`, `Core/RaceControl/Strategy/RejoinModel.cs`, `Core/RaceControl/Strategy/UndercutModel.cs`, `tests/ApexHUD.Tests/RaceControl/Strategy/WhatIfTests.cs`, `tests/ApexHUD.Tests/RaceControl/Strategy/RejoinModelTests.cs`, `tests/ApexHUD.Tests/RaceControl/Strategy/UndercutModelTests.cs`
+- **Меняет:** `Core/RaceControl/Strategy/StrategyEngine.cs`
+- **Выходы:** WhatIfResult, RejoinPrediction, UndercutTable в StrategySnapshot
+- **Тесты:** T-MATH-19, T-MATH-20, E6 литералами
+- **Критерии приёмки:** AC-A-03, AC-A-04, AC-A-05
+- **Риски:** —
+
+Готово, когда:
+- E6: X впереди на 35.1 с, Y позади на 18.3 с
+- What-If меняет только свой план и показывает разницу с базовым
+- Undercut/Overcut: m = 1…3, допущения показаны, «рекомендации» нет
+
+<a id="math-05"></a>
+
+#### MATH-05. Объяснения изменений и тренд темпа
+
+`MATH` · размер M · зависит от: MATH-03 · параллельно с: MATH-04, UI-06, UI-07, QA-09
+
+Три крупнейших вклада в изменение прогноза и тренд темпа без выводов об износе.
+
+- **Входы:** [07 §6.3](07-STRATEGY-MATHEMATICS.md), [07 §10](07-STRATEGY-MATHEMATICS.md)
+- **Создаёт:** `Core/RaceControl/Strategy/PaceTrend.cs`, `tests/ApexHUD.Tests/RaceControl/Strategy/ExplanationsTests.cs`, `tests/ApexHUD.Tests/RaceControl/Strategy/PaceTrendTests.cs`
+- **Меняет:** `Core/RaceControl/Strategy/Explanations.cs`, `Core/RaceControl/Strategy/PaceModel.cs`
+- **Выходы:** ExplanationContribution × 3, тренд в PaceModel
+- **Тесты:** ExplanationsTests, PaceTrendTests
+- **Критерии приёмки:** AC-A-07
+- **Риски:** —
+
+Готово, когда:
+- три крупнейших вклада по 07 §10
+- тренд подписан и не выдаётся за износ шин (L-14)
+- StrategyEngine.cs не меняется
+
+<a id="ui-06"></a>
+
+#### UI-06. Экраны стратегии Advanced
+
+`UI` · размер L · зависит от: INT-07 · параллельно с: MATH-04, MATH-05, UI-07, QA-09
+
+Прогноз финиша, What-If, Undercut/Overcut и выезд из боксов в разделе S-03.
+
+- **Входы:** [04 §7.3](04-PRODUCT-REQUIREMENTS.md), [09](09-DESIGN-SYSTEM.md), [10](10-UI-UX-SPECIFICATION.md)
+- **Создаёт:** `Windows/RaceControl/Views/Strategy/Advanced/**`, `tests/ApexHUD.Tests/RaceControl/UI/AdvancedStrategyViewTests.cs`
+- **Меняет:** `Windows/RaceControl/Views/Strategy/StrategyViewModel.cs`
+- **Выходы:** —
+- **Тесты:** AdvancedStrategyViewTests
+- **Критерии приёмки:** AC-A-02, AC-A-03, AC-A-05
+- **Риски:** —
+
+Готово, когда:
+- диапазоны — огибающие без процентов
+- What-If показывает базовый план и разницу
+- Undercut/Overcut — таблица m = 1…3 с допущениями
+
+<a id="ui-07"></a>
+
+#### UI-07. Drivers, Post-Race и пространства Advanced
+
+`UI` · размер M · зависит от: STOR-04, VIZ-02 · параллельно с: MATH-04, MATH-05, UI-06, QA-09
+
+Разделы S-07 и S-11, экспорт из Post-Race, регистрация разделов Advanced.
+
+- **Входы:** [04 §4 (S-07, S-11)](04-PRODUCT-REQUIREMENTS.md), [04 §8](04-PRODUCT-REQUIREMENTS.md), [06 §9](06-DATA-MODEL-AND-STORAGE.md), [10](10-UI-UX-SPECIFICATION.md)
+- **Создаёт:** `Windows/RaceControl/Views/Drivers/**`, `Windows/RaceControl/Views/PostRace/**`, `tests/ApexHUD.Tests/RaceControl/UI/PostRaceTests.cs`
+- **Меняет:** `Windows/RaceControl/Shell/Workspaces.cs`
+- **Выходы:** —
+- **Тесты:** PostRaceTests
+- **Критерии приёмки:** AC-A-10
+- **Риски:** R-11
+
+Готово, когда:
+- S-07: время за рулём, стинты, темп по пилоту
+- S-11: итоги, сравнение команд, экспорт через STOR-04 с предупреждением об именах
+- S-08 и S-11 доступны из пространств 04 §8
+
+<a id="qa-09"></a>
+
+#### QA-09. Сценарии Advanced
+
+`QA` · размер M · зависит от: MATH-03, INT-07 · параллельно с: MATH-04, MATH-05, UI-06, UI-07
+
+SC-02 сквозь конвейер и сверка с RaceEndModel.
+
+- **Входы:** [12 §4](12-TEST-PLAN.md), [07 §12](07-STRATEGY-MATHEMATICS.md)
+- **Создаёт:** `tests/ApexHUD.Tests/RaceControl/Scenarios/AdvancedScenarioTests.cs`
+- **Меняет:** —
+- **Выходы:** —
+- **Тесты:** SC-02
+- **Критерии приёмки:** AC-A-01
+- **Риски:** —
+
+Готово, когда:
+- A, C, B; G — 34; «+1 круг» — 37
+- лидер без остановок совпадает с RaceEndModel
+- огибающая содержит центральный прогноз
+
+### Волна A3 — Бюджеты, мутации, гейт
+
+<a id="perf-05"></a>
+
+#### PERF-05. Бюджеты Advanced
+
+`PERF` · размер M · зависит от: MATH-04, INT-07, VIZ-02 · параллельно с: QA-07A, COMP-02A
+
+Замеры B-08 и B-11.
+
+- **Входы:** [11 §2](11-PERFORMANCE-ARCHITECTURE.md), [12 §7](12-TEST-PLAN.md)
+- **Создаёт:** `tests/ApexHUD.Tests/RaceControl/Performance/AdvancedPerfTests.cs`
+- **Меняет:** —
+- **Выходы:** —
+- **Тесты:** T-PERF-05 (B-08), T-PERF-10 (B-11)
+- **Критерии приёмки:** AC-A-08
+- **Риски:** R-14
+
+Готово, когда:
+- DES: центр ≤ 10 мс, огибающая ≤ 250 мс, ≤ 2 % ядра
+- ≤ 2 000 точек на серию
+- класс A указан
+
+<a id="qa-07a"></a>
+
+#### QA-07A. Мутации Advanced
+
+`QA` · размер M · зависит от: MATH-04, MATH-05, STOR-04, QA-09 · параллельно с: PERF-05, COMP-02A
+
+Мутации прогноза, What-If, экспорта.
+
+- **Входы:** [12 §6](12-TEST-PLAN.md)
+- **Создаёт:** `tools/mutation/phase3-advanced-result.json`
+- **Меняет:** `tools/mutation/phase3.json`
+- **Выходы:** —
+- **Тесты:** Invoke-Mutations.ps1
+- **Критерии приёмки:** AC-A-09
+- **Риски:** —
+
+Готово, когда:
+- в том числе: правило клетчатого флага, ≥ → > при первом пересечении
+- каждая убита или есть обоснование эквивалентности
+
+<a id="comp-02a"></a>
+
+#### COMP-02A. Гейт Advanced
+
+`COMP` · размер S · зависит от: MATH-04, MATH-05, UI-06, UI-07, QA-09 · параллельно с: PERF-05, QA-07A
+
+Гейт и ревью экспорта по 02 §5 и §7.2.
+
+- **Входы:** [02 §5](02-IRACING-COMPLIANCE.md), [02 §7](02-IRACING-COMPLIANCE.md)
+- **Создаёт:** —
+- **Меняет:** `docs/race-control/02-IRACING-COMPLIANCE.md`
+- **Выходы:** —
+- **Тесты:** T-COMP-01…10
+- **Критерии приёмки:** AC-M-18, AC-M-19
+- **Риски:** R-11, R-12
+
+Готово, когда:
+- гейт зелёный
+- экспорт обезличен по умолчанию, сети нет
+- 02 меняется, только если найдено расхождение
+
+### Волна A4 — Отчёт Advanced
+
+<a id="qa-08a"></a>
+
+#### QA-08A. Отчёт Advanced
+
+`QA` · размер S · зависит от: PERF-05, QA-07A, COMP-02A · параллельно с: —
+
+Раздел Advanced в REPORT_PHASE3.md.
+
+- **Входы:** [12 §10](12-TEST-PLAN.md), [15 §3](15-ACCEPTANCE-CRITERIA.md)
+- **Создаёт:** —
+- **Меняет:** `REPORT_PHASE3.md`
+- **Выходы:** —
+- **Тесты:** —
+- **Критерии приёмки:** —
+- **Риски:** —
+
+Готово, когда:
+- статус каждого AC-A с доказательствами
+- замеры с классом
+
+### Волна A5 — Приёмка Advanced
+
+<a id="acc-a"></a>
+
+#### ACC-A. Приёмка Advanced
+
+`ORCH` · размер S · зависит от: QA-08A · параллельно с: —
+
+Пользователь принимает Advanced по 15 §3.
+
+- **Входы:** [15 §3](15-ACCEPTANCE-CRITERIA.md), REPORT_PHASE3.md
+- **Создаёт:** —
+- **Меняет:** —
+- **Выходы:** —
+- **Тесты:** —
+- **Критерии приёмки:** —
+- **Риски:** R-10
+- **Нужен пользователь:** ACC-A — приёмка стадии. Без ответа: Hardening не начинается
+
+Готово, когда:
+- каждый AC-A — PASSED или BLOCKED с согласованной причиной
+
+## Hardening
+
+Объём — [04 §9 (Hardening)](04-PRODUCT-REQUIREMENTS.md). Приёмка — [15 §4](15-ACCEPTANCE-CRITERIA.md), задача ACC-H.
+
+Критический путь стадии (20 ед.): CORE-03 → STOR-01 → STOR-02 → HIST-04 → INT-04 → QA-10 → QA-07H → QA-08H → ACC-H.
+
+```mermaid
+flowchart LR
+  subgraph H0["H0"]
+    CORE_03["CORE-03 · M"]
+  end
+  subgraph H1["H1"]
+    STOR_01["STOR-01 · L"]
+    RPL_01["RPL-01 · M"]
+    QA_06["QA-06 · M"]
+    DPI_01["DPI-01 · L"]
+  end
+  subgraph H2["H2"]
+    STOR_02["STOR-02 · L"]
+    RPL_02["RPL-02 · M"]
+    HIST_05["HIST-05 · M"]
+    PERF_04["PERF-04 · M"]
+  end
+  subgraph H3["H3"]
+    HIST_04["HIST-04 · L"]
+    STOR_03["STOR-03 · M"]
+    TEL_05["TEL-05 · M"]
+    RPL_03["RPL-03 · L"]
+  end
+  subgraph H4["H4"]
+    INT_04["INT-04 · L"]
+    RPL_04["RPL-04 · M"]
+  end
+  subgraph H5["H5"]
+    UI_08["UI-08 · L"]
+    PERF_02["PERF-02 · M"]
+    QA_10["QA-10 · M"]
+    INT_06["INT-06 · S"]
+  end
+  subgraph H6["H6"]
+    QA_07H["QA-07H · M"]
+    DOC_01["DOC-01 · S"]
+    COMP_02H["COMP-02H · S"]
+  end
+  subgraph H7["H7"]
+    QA_08H["QA-08H · S"]
+  end
+  subgraph H8["H8"]
+    ACC_H["ACC-H · S"]
+  end
+  CORE_03 --> STOR_01
+  CORE_03 --> RPL_01
+  CORE_03 --> QA_06
+  CORE_03 --> DPI_01
+  STOR_01 --> STOR_02
+  RPL_01 --> RPL_02
+  CORE_03 --> HIST_05
+  CORE_03 --> PERF_04
+  STOR_02 --> HIST_04
+  STOR_02 --> STOR_03
+  RPL_02 --> TEL_05
+  RPL_02 --> RPL_03
+  STOR_02 --> RPL_03
+  HIST_04 --> INT_04
+  STOR_03 --> INT_04
+  RPL_03 --> INT_04
+  TEL_05 --> INT_04
+  HIST_05 --> INT_04
+  RPL_03 --> RPL_04
+  INT_04 --> UI_08
+  RPL_04 --> UI_08
+  INT_04 --> PERF_02
+  RPL_04 --> PERF_02
+  QA_06 --> PERF_02
+  INT_04 --> QA_10
+  RPL_04 --> QA_10
+  INT_04 --> INT_06
+  INT_04 --> QA_07H
+  RPL_04 --> QA_07H
+  QA_10 --> QA_07H
+  UI_08 --> DOC_01
+  DPI_01 --> DOC_01
+  UI_08 --> COMP_02H
+  INT_06 --> COMP_02H
+  DPI_01 --> COMP_02H
+  PERF_04 --> COMP_02H
+  RPL_04 --> COMP_02H
+  QA_07H --> QA_08H
+  DOC_01 --> QA_08H
+  COMP_02H --> QA_08H
+  PERF_02 --> QA_08H
+  QA_06 --> QA_08H
+  QA_08H --> ACC_H
+  classDef crit stroke-width:3px
+  class CORE_03,STOR_01,STOR_02,HIST_04,INT_04,QA_10,QA_07H,QA_08H,ACC_H crit
+```
+
+Жирная рамка — критический путь. Зависимости от прошлой стадии не показаны: каждая стадия начинается после приёмки предыдущей.
+
+### Волна H0 — Контракты Hardening
+
+<a id="core-03"></a>
+
+#### CORE-03. Контракты Hardening
+
+`CORE` · размер M · зависит от: ACC-A · параллельно с: —
+
+Типы журнала, чекпоинтов, манифеста, групп записей и линий времени плейбека.
+
+- **Входы:** [06 §2…§8](06-DATA-MODEL-AND-STORAGE.md), [05 §9.2](05-SYSTEM-ARCHITECTURE.md)
+- **Создаёт:** `Core/RaceControl/Contracts/Persistence.cs`, `Core/RaceControl/Contracts/Playback.cs`, `tests/ApexHUD.Tests/RaceControl/Contracts/HardeningContractTests.cs`
+- **Меняет:** `Core/RaceControl/Contracts/Commands.cs`, `Core/RaceControl/Contracts/Views.cs`, `Core/RaceControl/Contracts/Identity.cs`
+- **Выходы:** Contracts v3
+- **Тесты:** HardeningContractTests
+- **Критерии приёмки:** —
+- **Риски:** R-09
+
+Готово, когда:
+- JournalPosition, CheckpointInfo, RaceManifest
+- RecordingGroupId, PlaybackPosition (часть, локальная позиция), TimelineDescriptor
+- команды открытия линии, перемотки, архива
+- код MVP и Advanced компилируется без правок
+
+### Волна H1 — Журнал, группы записей, 24–48 ч, DPI
+
+<a id="stor-01"></a>
+
+#### STOR-01. Журнал .rcj
+
+`STOR` · размер L · зависит от: CORE-03 · параллельно с: RPL-01, QA-06, DPI-01
+
+Журнал событий с CRC и восстановлением целого префикса.
+
+- **Входы:** [06 §1…§4](06-DATA-MODEL-AND-STORAGE.md), [06 §7](06-DATA-MODEL-AND-STORAGE.md)
+- **Создаёт:** `Core/RaceControl/Storage/Crc32.cs`, `Core/RaceControl/Storage/JournalFormat.cs`, `Core/RaceControl/Storage/EventCodec.cs`, `Core/RaceControl/Storage/JournalWriter.cs`, `Core/RaceControl/Storage/JournalReader.cs`, `tests/ApexHUD.Tests/RaceControl/Storage/Crc32Tests.cs`, `tests/ApexHUD.Tests/RaceControl/Storage/JournalTests.cs`, `tests/ApexHUD.Tests/RaceControl/Storage/TornTailTests.cs`
+- **Меняет:** —
+- **Выходы:** JournalWriter, JournalReader
+- **Тесты:** T-STOR-01, T-STOR-02
+- **Критерии приёмки:** AC-H-01
+- **Риски:** R-05
+
+Готово, когда:
+- CRC32 написан вручную (System.IO.Hashing — пакет NuGet); «123456789» → CBF43926
+- 300 порванных и испорченных хвостов → ожидаемый префикс по смещению
+- ручные отметки сбрасываются сразу, автоматические — пакетами ≤ 1 с
+- нет IO в потоке телеметрии
+
+<a id="rpl-01"></a>
+
+#### RPL-01. RecordingId и группы записей
+
+`RPL` · размер M · зависит от: CORE-03 · параллельно с: STOR-01, QA-06, DPI-01
+
+Части одной записи связаны идентификатором; старые записи группируются эвристикой.
+
+- **Входы:** [01 §3.3](01-PHASE2-INTEGRATION.md), [05 §9.2](05-SYSTEM-ARCHITECTURE.md)
+- **Создаёт:** `tests/ApexHUD.Tests/RaceControl/Replay/RecordingGroupTests.cs`
+- **Меняет:** `Core/Telemetry/Replay/RecordingFormat.cs`, `Core/Telemetry/Replay/TelemetryRecording.cs`, `Core/Telemetry/Replay/RecordingCatalog.cs`, `Core/Telemetry/Replay/RecordingAnonymizer.cs`
+- **Выходы:** RecordingMeta.RecordingId, Segment, RecordingCatalog.ListGroups
+- **Тесты:** RecordingGroupTests, RecordingStudioTests — без правок
+- **Критерии приёмки:** AC-H-03
+- **Риски:** R-15
+
+Готово, когда:
+- один RecordingId во всех частях
+- старые записи: имя, суффикс _N, непрерывность сырых секунд
+- RecoverIncomplete берёт номер части из _N
+- обезличенный экспорт сохраняет Segment и RecordingId
+- формат кадров и лимиты записи не меняются
+
+<a id="qa-06"></a>
+
+#### QA-06. Гонки 24 и 48 часов
+
+`QA` · размер M · зависит от: CORE-03 · параллельно с: STOR-01, RPL-01, DPI-01
+
+Инварианты длинных гонок на ускоренном симуляторе.
+
+- **Входы:** [12 §4 (SC-14, SC-15)](12-TEST-PLAN.md), [07 §12](07-STRATEGY-MATHEMATICS.md)
+- **Создаёт:** `tests/ApexHUD.Tests/RaceControl/Scenarios/LongRaceTests.cs`
+- **Меняет:** —
+- **Выходы:** —
+- **Тесты:** SC-14, SC-15
+- **Критерии приёмки:** AC-H-05
+- **Риски:** R-03
+
+Готово, когда:
+- круги монотонны; стинты разбивают круги без пересечений; Σ кругов стинтов = круги участника; визиты = запланированным
+- Category=Long; включение в CI — по времени прогона, решение в отчёте
+
+<a id="dpi-01"></a>
+
+#### DPI-01. DPI: проверка режима и opt-in PerMonitorV2
+
+`INT` · размер L · зависит от: CORE-03 · параллельно с: STOR-01, RPL-01, QA-06
+
+Проверить режим DPI во время выполнения и добавить выключенную по умолчанию настройку PerMonitorV2.
+
+- **Входы:** [05 §11.2](05-SYSTEM-ARCHITECTURE.md), [05 §11.3](05-SYSTEM-ARCHITECTURE.md), [01 §4 (P3-I07)](01-PHASE2-INTEGRATION.md), [02 §7.2](02-IRACING-COMPLIANCE.md)
+- **Создаёт:** `Program.cs`, `tests/ApexHUD.Tests/RaceControl/Integration/DpiTests.cs`
+- **Меняет:** `ApexHUD.csproj`, `App.xaml.cs`, `Core/Native/Win32.cs`, `Windows/OverlayWindowBase.cs`, `Core/Settings/AppSettings.cs`, `Core/Settings/SettingsPersistence.cs`, `tests/ApexHUD.Tests/Compliance/PInvokeAllowlist.cs`, `docs/race-control/02-IRACING-COMPLIANCE.md`
+- **Чужие файлы:** `tests/ApexHUD.Tests/Compliance/PInvokeAllowlist.cs` (владелец COMP: новые P/Invoke — только с согласием пользователя (02 §7)); `docs/race-control/02-IRACING-COMPLIANCE.md` (владелец COMP: §4.1 описывает каждую точку P/Invoke)
+- **Выходы:** настройка PerMonitorDpi (по умолчанию выкл.), отчёт о режиме процесса
+- **Тесты:** DpiTests, матрица 05 §11.3 — BLOCKED без мониторов пользователя
+- **Критерии приёмки:** AC-H-08
+- **Риски:** R-13
+- **Нужен пользователь:** Q-06 — новые P/Invoke и матрица мониторов. Без ответа: только проверка режима и отчёт; P/Invoke не добавляются, PMv2 не включается
+
+Готово, когда:
+- режим проверен через GetAwarenessFromDpiAwarenessContext(GetThreadDpiAwarenessContext())
+- собственный Main вызывает SetProcessDpiAwarenessContext до Application и любого HWND
+- оверлеи позиционируются по DPI монитора; сохранённые позиции мигрируют
+- исправлены одинаковые ветки ClampToMonitorBounds
+- при выключенной настройке поведение как в v1.4.0
+
+### Волна H2 — Чекпоинты, источник группы, реплей iRacing
+
+<a id="stor-02"></a>
+
+#### STOR-02. Чекпоинты, манифест, восстановление
+
+`STOR` · размер L · зависит от: STOR-01 · параллельно с: RPL-02, HIST-05, PERF-04
+
+Быстрое восстановление после сбоя и проверка убийством процесса.
+
+- **Входы:** [06 §7](06-DATA-MODEL-AND-STORAGE.md), [06 §8](06-DATA-MODEL-AND-STORAGE.md), [11 §2 (B-06, B-14)](11-PERFORMANCE-ARCHITECTURE.md)
+- **Создаёт:** `Core/RaceControl/Storage/Checkpoints.cs`, `Core/RaceControl/Storage/RaceManifest.cs`, `Core/RaceControl/Storage/Recovery.cs`, `tests/ApexHUD.CrashHelper/ApexHUD.CrashHelper.csproj`, `tests/ApexHUD.CrashHelper/Program.cs`, `tests/ApexHUD.Tests/RaceControl/Storage/CheckpointTests.cs`, `tests/ApexHUD.Tests/RaceControl/Storage/CrashRecoveryTests.cs`
+- **Меняет:** `tests/ApexHUD.Tests/ApexHUD.Tests.csproj`, `ApexHUD.sln`
+- **Чужие файлы:** `tests/ApexHUD.Tests/ApexHUD.Tests.csproj` (владелец QA: ссылка на помощник сбоя; у QA нет правок csproj в Hardening); `ApexHUD.sln` (владелец INT: CI собирает решение и запускает тесты с --no-build)
+- **Выходы:** Checkpoints, RaceManifest, Recovery
+- **Тесты:** T-STOR-03…06, SC-17
+- **Критерии приёмки:** AC-H-01
+- **Риски:** R-05
+
+Готово, когда:
+- gzip JSON с SHA-256; неверный хеш → предыдущий чекпоинт
+- ProjectionVersion → пересборка из журнала
+- манифест пишется атомарно
+- SC-17: 15 убийств → префикс целых пакетов, Seq без дыр, разрыв ProcessRestart
+- помощник без пакетов NuGet, net10.0-windows, входит в ApexHUD.sln
+
+<a id="rpl-02"></a>
+
+#### RPL-02. RecordingGroupSource
+
+`RPL` · размер M · зависит от: RPL-01 · параллельно с: STOR-02, HIST-05, PERF-04
+
+Многочастная запись читается как одна.
+
+- **Входы:** [01 §3.3](01-PHASE2-INTEGRATION.md), [05 §9.2](05-SYSTEM-ARCHITECTURE.md)
+- **Создаёт:** `Core/Telemetry/Replay/RecordingGroupSource.cs`, `tests/ApexHUD.Tests/RaceControl/Replay/RecordingGroupSourceTests.cs`
+- **Меняет:** `Core/Telemetry/Replay/PlaybackControl.cs`
+- **Выходы:** RecordingGroupSource : ITelemetrySource, PlaybackStatus.PartIndex, PartCount, длительность группы
+- **Тесты:** T-SEEK-05, SC-13 (уровень источника)
+- **Критерии приёмки:** AC-H-03
+- **Риски:** R-15
+
+Готово, когда:
+- по одному TelemetryPlaybackSource на часть
+- перемотка → часть + локальная позиция; петля в конце группы
+- PlaybackSeek.Advance внутри части без изменений
+
+<a id="hist-05"></a>
+
+#### HIST-05. Пространство IracingReplay
+
+`HIST` · размер M · зависит от: CORE-03 · параллельно с: STOR-02, RPL-02, PERF-04
+
+Кадры реплея iRacing идут в свою линию с чекпоинтами в памяти.
+
+- **Входы:** [05 §9.4](05-SYSTEM-ARCHITECTURE.md), [03 §4 (LV-01)](03-SDK-CAPABILITY-MATRIX.md)
+- **Создаёт:** `tests/ApexHUD.Tests/RaceControl/History/IracingReplaySpaceTests.cs`
+- **Меняет:** `Core/RaceControl/History/TimelineRouter.cs`
+- **Выходы:** —
+- **Тесты:** SC-19
+- **Критерии приёмки:** AC-M-03
+- **Риски:** R-08
+
+Готово, когда:
+- чекпоинты каждые 2 минуты времени сессии; скачок назад → чекпоинт, вперёд → разрыв
+- живая линия получает ReplayNotLive
+- порог живого края — параметр, BLOCKED до LV-01
+
+<a id="perf-04"></a>
+
+#### PERF-04. Окно Race Control в отдельном STA-потоке
+
+`PERF` · размер M · зависит от: CORE-03, PERF-03 · параллельно с: STOR-02, RPL-02, HIST-05
+
+Изолировать UI Race Control от UI-потока оверлеев.
+
+- **Условие:** только если PERF-03 показал нарушение B-09 и оптимизация 11 §3 не помогла; иначе статус «не требуется»
+- **Входы:** [11 §3](11-PERFORMANCE-ARCHITECTURE.md)
+- **Создаёт:** `tests/ApexHUD.Tests/RaceControl/Performance/SeparateDispatcherTests.cs`
+- **Меняет:** `Windows/RaceControl/RaceControlWindowLauncher.cs`
+- **Чужие файлы:** `Windows/RaceControl/RaceControlWindowLauncher.cs` (владелец UI: у UI нет задач в H2)
+- **Выходы:** —
+- **Тесты:** SeparateDispatcherTests, повторный T-PERF-10
+- **Критерии приёмки:** AC-M-16
+- **Риски:** R-02
+
+Готово, когда:
+- окно в своём STA-потоке со своим Dispatcher
+- между потоками — только замороженные ресурсы
+- открытие и закрытие через Dispatcher.InvokeAsync
+
+### Волна H3 — Журнал в потоке истории, архив, горизонт H
+
+<a id="hist-04"></a>
+
+#### HIST-04. Журнал и восстановление в потоке истории
+
+`HIST` · размер L · зависит от: STOR-02 · параллельно с: STOR-03, TEL-05, RPL-03
+
+Поток истории пишет журнал и чекпоинты и восстанавливает линию после сбоя.
+
+- **Входы:** [05 §6.3](05-SYSTEM-ARCHITECTURE.md), [05 §13](05-SYSTEM-ARCHITECTURE.md), [06 §7](06-DATA-MODEL-AND-STORAGE.md), [06 §8](06-DATA-MODEL-AND-STORAGE.md)
+- **Создаёт:** `tests/ApexHUD.Tests/RaceControl/History/HistoryPersistenceTests.cs`
+- **Меняет:** `Core/RaceControl/History/HistoryEngine.cs`
+- **Выходы:** —
+- **Тесты:** HistoryPersistenceTests, T-PERF-03 (B-05) — PERF-02
+- **Критерии приёмки:** AC-H-01
+- **Риски:** R-05
+
+Готово, когда:
+- автоматические события — пакетами ≤ 1 с, ручные — сразу
+- чекпоинты вне потока телеметрии
+- восстановление → разрыв ProcessRestart
+- ошибка диска → режим «только память», алерт, новый сегмент после освобождения места
+
+<a id="stor-03"></a>
+
+#### STOR-03. Архив, хранение, Корзина
+
+`STOR` · размер M · зависит от: STOR-02 · параллельно с: HIST-04, TEL-05, RPL-03
+
+Закрытая гонка упаковывается и хранится по правилам удержания.
+
+- **Входы:** [06 §9.3](06-DATA-MODEL-AND-STORAGE.md), [06 §11](06-DATA-MODEL-AND-STORAGE.md)
+- **Создаёт:** `Core/RaceControl/Storage/RaceArchive.cs`, `Core/RaceControl/Storage/Retention.cs`, `tests/ApexHUD.Tests/RaceControl/Storage/ArchiveRetentionTests.cs`
+- **Меняет:** —
+- **Выходы:** race.ahrace
+- **Тесты:** T-STOR-07, T-STOR-08
+- **Критерии приёмки:** AC-H-02
+- **Риски:** R-05
+
+Готово, когда:
+- ZIP из System.IO.Compression; проверка обратным чтением до удаления сегментов
+- RetentionMaxRaces и RetentionMaxGb; удаление в Корзину через RecordingCatalog.MoveToRecycleBin
+- активную линию удалить нельзя
+- копия архива — с предупреждением об именах
+
+<a id="tel-05"></a>
+
+#### TEL-05. Группы записей в TelemetryService
+
+`TEL` · размер M · зависит от: RPL-02 · параллельно с: HIST-04, STOR-03, RPL-03
+
+Плейбек и перемотка по всей многочастной записи.
+
+- **Входы:** [05 §9.2](05-SYSTEM-ARCHITECTURE.md), [01 §3.1](01-PHASE2-INTEGRATION.md)
+- **Создаёт:** `tests/ApexHUD.Tests/RaceControl/Extraction/GroupPlaybackServiceTests.cs`
+- **Меняет:** `Core/Telemetry/TelemetryService.cs`
+- **Выходы:** —
+- **Тесты:** GroupPlaybackServiceTests
+- **Критерии приёмки:** AC-H-03
+- **Риски:** R-04
+
+Готово, когда:
+- фабрика источника отдаёт RecordingGroupSource для групп
+- назад: сброс SnapshotBuilder, прогон от начала части, PlaybackEpoch++
+- вперёд без кадров → событие разрыва
+- SeekStep работает по группе
+
+<a id="rpl-03"></a>
+
+#### RPL-03. Горизонт H и перемотка истории записи
+
+`RPL` · размер L · зависит от: RPL-02, STOR-02 · параллельно с: HIST-04, STOR-03, TEL-05
+
+Состояние истории на любой позиции записи без данных из будущего.
+
+- **Входы:** [05 §9.2](05-SYSTEM-ARCHITECTURE.md), [05 §9.3](05-SYSTEM-ARCHITECTURE.md)
+- **Создаёт:** `Core/RaceControl/Replay/PlaybackTimeline.cs`, `tests/ApexHUD.Tests/RaceControl/Replay/PlaybackTimelineTests.cs`
+- **Меняет:** —
+- **Выходы:** PlaybackTimeline
+- **Тесты:** T-SEEK-01 (модель), T-SEEK-04
+- **Критерии приёмки:** AC-H-03
+- **Риски:** R-04
+
+Готово, когда:
+- журнал-кэш событий ≤ H
+- T = чекпоинт ≤ T + свёртка (чекпоинт, T]
+- при T ≤ H события экстрактора не идут в историю; в отладке сравниваются с журналом
+- назад — по журналу, живые колонки помечены «прогрев»
+- петля → PlaybackEpoch++, T = 0
+
+### Волна H4 — Хост с хранением, индексатор
+
+<a id="int-04"></a>
+
+#### INT-04. Хост: запись, восстановление, плейбек
+
+`INT` · размер L · зависит от: HIST-04, STOR-03, RPL-03, TEL-05, HIST-05 · параллельно с: RPL-04
+
+Явная запись истории на диск, в том числе при закрытом окне, и плейбек записей.
+
+- **Входы:** [04 §10](04-PRODUCT-REQUIREMENTS.md), [05 §9](05-SYSTEM-ARCHITECTURE.md), [05 §10](05-SYSTEM-ARCHITECTURE.md), [06 §2](06-DATA-MODEL-AND-STORAGE.md)
+- **Создаёт:** `tests/ApexHUD.Tests/RaceControl/Integration/HostPersistenceTests.cs`
+- **Меняет:** `Core/RaceControl/RaceControlHost.cs`, `Core/Settings/RaceControlSettings.cs`
+- **Выходы:** —
+- **Тесты:** HostPersistenceTests
+- **Критерии приёмки:** —
+- **Риски:** R-05
+
+Готово, когда:
+- HistoryRecording = LiveRaces: журнал живой гонки пишется, даже если окно не открывали; по умолчанию Off
+- при первом открытии окна — вопрос о записи (UI-08)
+- восстановление при старте
+- плейбек записи → PlaybackTimeline
+- по закрытию гонки — архив и удержание
+- Dispose: дочитать канал, сбросить журнал, финальный чекпоинт ≤ 5 с
+
+<a id="rpl-04"></a>
+
+#### RPL-04. Индексатор записей
+
+`RPL` · размер M · зависит от: RPL-03 · параллельно с: INT-04
+
+История записи строится быстрее реального времени в фоне.
+
+- **Входы:** [05 §9.2 п. 9](05-SYSTEM-ARCHITECTURE.md), [11 §2 (B-15)](11-PERFORMANCE-ARCHITECTURE.md)
+- **Создаёт:** `Core/RaceControl/Replay/RecordingIndexer.cs`, `tests/ApexHUD.Tests/RaceControl/Replay/RecordingIndexerTests.cs`
+- **Меняет:** —
+- **Выходы:** кэш в racecontrol\cache\playback\<RecordingGroupId>\
+- **Тесты:** RecordingIndexerTests, T-PERF-09 — PERF-02
+- **Критерии приёмки:** AC-H-04
+- **Риски:** —
+
+Готово, когда:
+- отдельный SnapshotBuilder с LearnRefuelRate = false и LearnTrackMap = false (флаги уже есть в BuildOptions)
+- без темпа, прогресс, отмена
+- не пишет в RefuelRateStore и TrackMapStore
+
+### Волна H5 — История в UI, длинные бюджеты, сценарии
+
+<a id="ui-08"></a>
+
+#### UI-08. История, справка, индикатор линии времени
+
+`UI` · размер L · зависит от: INT-04, RPL-04 · параллельно с: PERF-02, QA-10, INT-06
+
+Работа с сохранёнными гонками и записями из окна; справка с ограничениями.
+
+- **Входы:** [04 §10](04-PRODUCT-REQUIREMENTS.md), [16 §1](16-RISKS-AND-LIMITATIONS.md), [06 §9.3](06-DATA-MODEL-AND-STORAGE.md), [06 §11](06-DATA-MODEL-AND-STORAGE.md), [10](10-UI-UX-SPECIFICATION.md)
+- **Создаёт:** `Windows/RaceControl/Views/History/**`, `Windows/RaceControl/Help/**`, `tests/ApexHUD.Tests/RaceControl/UI/HistoryViewTests.cs`
+- **Меняет:** `Windows/RaceControl/Shell/ShellViewModel.cs`, `Windows/RaceControl/Shell/Workspaces.cs`, `Windows/HubWindow.Telemetry.cs`
+- **Выходы:** —
+- **Тесты:** HistoryViewTests
+- **Критерии приёмки:** AC-H-10, AC-H-11
+- **Риски:** —
+
+Готово, когда:
+- гонки и группы записей, архив, Корзина, перемотка
+- индикатор пространства и линии времени всегда виден
+- вопрос о записи на диск при первом открытии
+- справка: L-01…L-19 и ComplianceText
+- в Hub видно, что запись идёт при закрытом окне
+
+<a id="perf-02"></a>
+
+#### PERF-02. Бюджеты 24–48 часов
+
+`PERF` · размер M · зависит от: INT-04, RPL-04, QA-06 · параллельно с: UI-08, QA-10, INT-06
+
+Замеры B-05, B-06, B-12…B-15.
+
+- **Входы:** [11 §2](11-PERFORMANCE-ARCHITECTURE.md), [11 §5](11-PERFORMANCE-ARCHITECTURE.md), [12 §7](12-TEST-PLAN.md)
+- **Создаёт:** `tests/ApexHUD.Tests/RaceControl/Performance/LongRunPerfTests.cs`, `docs/race-control/results/perf-hardening.md`
+- **Меняет:** —
+- **Выходы:** —
+- **Тесты:** T-PERF-03 (B-05), T-PERF-04, T-PERF-06, T-PERF-07, T-PERF-08, T-PERF-09
+- **Критерии приёмки:** AC-H-04, AC-H-05, AC-H-07
+- **Риски:** R-03, R-14
+- **Нужен пользователь:** Q-04 — soak класса B. Без ответа: AC-H-07 — BLOCKED
+
+Готово, когда:
+- класс A для всех чисел
+- soak класса B ≥ 8 ч — только пользователем или с его разрешения, иначе BLOCKED
+
+<a id="qa-10"></a>
+
+#### QA-10. Сценарии Hardening
+
+`QA` · размер M · зависит от: INT-04, RPL-04 · параллельно с: UI-08, PERF-02, INT-06
+
+Перемотка, части записи и сбой сквозь TelemetryService и хост.
+
+- **Входы:** [12 §4](12-TEST-PLAN.md), [05 §9.3](05-SYSTEM-ARCHITECTURE.md)
+- **Создаёт:** `tests/ApexHUD.Tests/RaceControl/Scenarios/HardeningScenarioTests.cs`
+- **Меняет:** —
+- **Выходы:** —
+- **Тесты:** SC-12, SC-13, SC-17, SC-22, T-SEEK-01…03
+- **Критерии приёмки:** AC-H-03
+- **Риски:** R-04
+
+Готово, когда:
+- SC-12: три равных хеша
+- SC-13: круг на границе частей учтён ровно один раз
+- SC-22 с группами записей
+
+<a id="int-06"></a>
+
+#### INT-06. Диагностика Hardening
+
+`INT` · размер S · зависит от: INT-04 · параллельно с: UI-08, PERF-02, QA-10
+
+Журнал, чекпоинты и плейбек в диагностическом отчёте.
+
+- **Входы:** [01 §3.4](01-PHASE2-INTEGRATION.md)
+- **Создаёт:** —
+- **Меняет:** `Core/Diagnostics/DiagnosticReport.cs`, `tests/ApexHUD.Tests/RaceControl/Integration/DiagnosticSectionTests.cs`
+- **Выходы:** —
+- **Тесты:** DiagnosticSectionTests
+- **Критерии приёмки:** —
+- **Риски:** —
+
+Готово, когда:
+- размер журнала, последний чекпоинт, режим «только память», линия плейбека
+- без путей пользователя
+
+### Волна H6 — Мутации, документация, гейт
+
+<a id="qa-07h"></a>
+
+#### QA-07H. Мутации Hardening
+
+`QA` · размер M · зависит от: INT-04, RPL-04, QA-10 · параллельно с: DOC-01, COMP-02H
+
+Все мутации phase3.json убиты.
+
+- **Входы:** [12 §6](12-TEST-PLAN.md)
+- **Создаёт:** `tools/mutation/phase3-hardening-result.json`
+- **Меняет:** `tools/mutation/phase3.json`
+- **Выходы:** —
+- **Тесты:** Invoke-Mutations.ps1
+- **Критерии приёмки:** AC-H-09
+- **Риски:** —
+
+Готово, когда:
+- включая проверку CRC и границу горизонта H
+- каждая убита или есть обоснование эквивалентности
+
+<a id="doc-01"></a>
+
+#### DOC-01. Документация Race Control
+
+`DOC` · размер S · зависит от: UI-08, DPI-01 · параллельно с: QA-07H, COMP-02H
+
+Пользовательская и проектная документация ссылается на docs/race-control, не повторяя его.
+
+- **Входы:** [16 §1](16-RISKS-AND-LIMITATIONS.md), [11](11-PERFORMANCE-ARCHITECTURE.md), [12](12-TEST-PLAN.md)
+- **Создаёт:** —
+- **Меняет:** `docs/KNOWN_LIMITATIONS.md`, `README.md`, `docs/ARCHITECTURE.md`, `docs/TESTING.md`, `docs/PERFORMANCE.md`
+- **Выходы:** —
+- **Тесты:** —
+- **Критерии приёмки:** AC-H-10
+- **Риски:** —
+
+Готово, когда:
+- KNOWN_LIMITATIONS: L-01…L-19
+- README: раздел Race Control без обещаний одобрения
+- ARCHITECTURE, TESTING, PERFORMANCE — ссылки на 05, 12, 11
+
+<a id="comp-02h"></a>
+
+#### COMP-02H. Гейт Hardening и пересмотр правил
+
+`COMP` · размер S · зависит от: UI-08, INT-06, DPI-01, PERF-04, RPL-04 · параллельно с: QA-07H, DOC-01
+
+Гейт, новые места записи, новые P/Invoke и дата проверки правил.
+
+- **Входы:** [02 §7](02-IRACING-COMPLIANCE.md), [02 §8](02-IRACING-COMPLIANCE.md), [06 §2](06-DATA-MODEL-AND-STORAGE.md)
+- **Создаёт:** —
+- **Меняет:** `docs/race-control/02-IRACING-COMPLIANCE.md`
+- **Выходы:** —
+- **Тесты:** T-COMP-01…10
+- **Критерии приёмки:** AC-M-18, AC-M-19
+- **Риски:** R-12
+
+Готово, когда:
+- гейт зелёный
+- новые P/Invoke DPI-01 — только с согласием и с записями в 02 §4.1
+- места записи совпадают с 06 §2
+- дата проверки S1–S6 в шапке 02 обновлена
+
+### Волна H7 — Итоговый отчёт
+
+<a id="qa-08h"></a>
+
+#### QA-08H. Итоговый отчёт
+
+`QA` · размер S · зависит от: QA-07H, DOC-01, COMP-02H, PERF-02, QA-06 · параллельно с: —
+
+Раздел Hardening и итог фазы 3 в REPORT_PHASE3.md.
+
+- **Входы:** [12 §10](12-TEST-PLAN.md), [15 §4](15-ACCEPTANCE-CRITERIA.md)
+- **Создаёт:** —
+- **Меняет:** `REPORT_PHASE3.md`
+- **Выходы:** —
+- **Тесты:** —
+- **Критерии приёмки:** —
+- **Риски:** —
+
+Готово, когда:
+- статус каждого AC-H с доказательствами
+- сводка BLOCKED для пользователя: LV-xx, soak, мониторы, снимки
+
+### Волна H8 — Приёмка Hardening
+
+<a id="acc-h"></a>
+
+#### ACC-H. Приёмка Hardening
+
+`ORCH` · размер S · зависит от: QA-08H · параллельно с: —
+
+Пользователь принимает Hardening по 15 §4.
+
+- **Входы:** [15 §4](15-ACCEPTANCE-CRITERIA.md), REPORT_PHASE3.md
+- **Создаёт:** —
+- **Меняет:** —
+- **Выходы:** —
+- **Тесты:** —
+- **Критерии приёмки:** —
+- **Риски:** —
+- **Нужен пользователь:** ACC-H — приёмка стадии и решение о релизе. Без ответа: релиза нет
+
+Готово, когда:
+- каждый AC-H — PASSED или BLOCKED с согласованной причиной

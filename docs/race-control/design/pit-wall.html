@@ -1,0 +1,429 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>ApexHUD Race Control — рабочее пространство «Пит-уолл» (макет, ПЛАН)</title>
+<!-- Макет к docs/race-control/10 §5. Production UI — WPF; HTML только иллюстрирует раскладку и токены 09.
+     Все команды, пилоты и цифры вымышлены; совпадения случайны. -->
+<style>
+:root{
+  --ws-canvas:#0E0F11; --ws-panel:#141417; --ws-panel-hd:#1A1B1F; --ws-row:#17181B; --ws-row-alt:#1A1B1F;
+  --ws-hover:#202127; --ws-sel:#1B2638; --ws-own:#33290F; --ws-line:#24252B; --ws-line-strong:#2E2F36; --ws-grid:#222329;
+  --text:#F4F4F5; --text-2:#B4B4BC; --muted:#8B8B93; --dim:#5D5D66;
+  --gold:#F0B90B; --gold-text:#F3E3A8; --good:#3DDC84; --bad:#FF4D5E; --info:#7FB0FF; --info-strong:#2F7BFF;
+  --warn:#FF8C42; --manual:#22D3EE; --manual-bg:#0F2226; --manual-line:#23474F; --manual-text:#BDF3FB; --s-a:#4C8DFF;
+  --cls-gtp:#FF5888; --cls-lmp2:#33CEFF; --cls-gt3:#FFDA59;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{width:1920px;height:1080px;overflow:hidden;background:var(--ws-canvas);color:var(--text);
+  font-family:Bahnschrift,"Segoe UI",sans-serif;font-stretch:semi-condensed;font-variant-numeric:tabular-nums;font-size:13px;line-height:1}
+.app{display:grid;grid-template-columns:56px 700px 1164px;grid-template-rows:44px 1036px;width:1920px;height:1080px}
+header{grid-column:1/4;display:flex;align-items:center;background:var(--ws-panel);border-bottom:1px solid var(--ws-line-strong);padding-right:14px;gap:16px;white-space:nowrap}
+.logo{width:56px;height:44px;display:flex;align-items:center;justify-content:center;background:#0B0B0D;border-right:1px solid var(--ws-line-strong)}
+.logo b{display:block;width:22px;height:22px;background:var(--gold);transform:skewX(-14deg);border-radius:2px}
+.ttl{font-size:15px;font-weight:700;letter-spacing:.02em}
+.ttl small{display:block;font-size:10.5px;color:var(--muted);font-weight:600;letter-spacing:.06em;margin-top:3px;text-transform:uppercase}
+.hb{display:flex;flex-direction:column;gap:4px}
+.hb .k{font-size:10.5px;color:var(--muted);letter-spacing:.06em;text-transform:uppercase;font-weight:600}
+.hb .v{font-size:15px;font-weight:700}
+.hb .v span{color:var(--muted);font-weight:600;font-size:12px;margin-left:5px}
+.sep{width:1px;height:26px;background:var(--ws-line-strong)}
+.chip{display:inline-flex;align-items:center;gap:6px;height:20px;padding:0 7px;border-radius:3px;font-size:11.5px;font-weight:700;letter-spacing:.03em;border:1px solid var(--ws-line-strong);color:var(--text-2);white-space:nowrap}
+.chip.flag{background:#12301F;border-color:#1F5A38;color:#7BE7A8}
+.chip i.rec{width:7px;height:7px;border-radius:50%;background:var(--bad);display:inline-block}
+.dot{width:7px;height:7px;border-radius:50%;display:inline-block}
+.own-sum{color:var(--gold-text);font-weight:700;font-size:14px}
+.own-sum b{color:var(--gold)}
+.sp{flex:1}
+.hdr-r{display:flex;align-items:center;gap:8px;color:var(--muted);font-size:12px;font-weight:600}
+.kbd{display:inline-flex;align-items:center;height:17px;padding:0 5px;border:1px solid var(--ws-line-strong);border-bottom-width:2px;border-radius:3px;font-size:10.5px;color:var(--text-2);font-weight:700;white-space:nowrap}
+.rail{background:#0B0B0D;border-right:1px solid var(--ws-line-strong);display:flex;flex-direction:column;align-items:center;padding-top:8px;gap:4px}
+.ri{width:50px;height:52px;border-radius:4px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:5px;color:var(--muted);font-size:10px;font-weight:700}
+.ri svg{width:18px;height:18px;stroke:currentColor;fill:none;stroke-width:1.6}
+.ri.on{background:#1E1A0C;color:var(--gold);box-shadow:inset 2px 0 0 var(--gold)}
+.rail .sp{flex:1}
+.pnl{background:var(--ws-panel);display:flex;flex-direction:column;min-height:0;min-width:0;overflow:hidden}
+.ph{height:30px;flex:none;display:flex;align-items:center;gap:8px;padding:0 12px;background:var(--ws-panel-hd);border-bottom:1px solid var(--ws-line);white-space:nowrap}
+.ph .t{font-size:11px;font-weight:700;letter-spacing:.07em;text-transform:uppercase;color:var(--text-2)}
+.ph .m{font-size:11.5px;color:var(--muted);font-weight:600}
+.btn{display:inline-flex;align-items:center;gap:6px;height:24px;padding:0 9px;border:1px solid var(--ws-line-strong);border-radius:3px;font-size:12px;font-weight:600;color:var(--text-2);white-space:nowrap}
+.btn em{font-style:normal;color:var(--muted)}
+.seg{display:inline-flex;border:1px solid var(--ws-line-strong);border-radius:3px;overflow:hidden;height:24px}
+.seg span{display:flex;align-items:center;gap:6px;padding:0 9px;font-size:12px;font-weight:600;color:var(--text-2);border-right:1px solid var(--ws-line-strong);white-space:nowrap}
+.seg span:last-child{border-right:0}
+.seg span.on{background:#26272D;color:var(--text)}
+.seg span i{width:4px;height:12px;transform:skewX(-18deg);display:inline-block;border-radius:1px}
+.seg span em{font-style:normal;color:var(--muted);font-size:11px}
+.seg span.on em{color:var(--text-2)}
+.stripe{display:inline-block;width:5px;height:14px;transform:skewX(-18deg);border-radius:1px;flex:none}
+.man{color:var(--manual)}
+.m{color:var(--muted)}
+.t2{color:var(--text-2)}
+/* ---- queue ---- */
+.queue{border-right:1px solid var(--ws-line-strong)}
+.qbody{padding:8px 10px;display:flex;flex-direction:column;gap:8px;min-height:0}
+.camnote{display:flex;align-items:center;gap:8px;height:28px;padding:0 10px;border:1px solid #2B3F63;background:#121A28;border-radius:3px;font-size:12px;color:var(--text-2);font-weight:600;flex:none}
+.camnote b{color:var(--info)}
+.more{display:flex;align-items:center;gap:8px;height:30px;padding:0 10px;border:1px dashed var(--ws-line-strong);border-radius:3px;font-size:12px;color:var(--text-2);font-weight:600;flex:none}
+.more b{color:var(--text);font-weight:700}
+.more .lnk{margin-left:auto}
+.card{border:1px solid var(--ws-line-strong);border-radius:4px;background:#17181C;padding:9px 11px;flex:none}
+.card.focus{border-color:#8A7216;box-shadow:inset 3px 0 0 var(--gold);background:#19191B}
+.c1{display:flex;align-items:center;gap:9px;white-space:nowrap}
+.c1 .no{font-size:18px;font-weight:700}
+.c1 .tm{font-size:16px;font-weight:700}
+.c1 .tmr{margin-left:auto;font-size:20px;font-weight:700;color:var(--gold)}
+.c1 .tmr.mv{color:var(--text)}
+.c1 .ph2{font-size:10.5px;font-weight:700;letter-spacing:.05em;color:var(--muted);margin-left:auto;margin-right:-2px}
+.c2{display:flex;align-items:center;gap:8px;margin-top:6px;font-size:12px;color:var(--text-2);font-weight:500;white-space:nowrap}
+.c2 .r{margin-left:auto;color:var(--muted)}
+.chips{display:flex;gap:5px;margin-top:7px;align-items:center}
+.pr{font-size:10px;font-weight:700;color:var(--text-2);border:1px solid var(--ws-line-strong);border-radius:2px;padding:2px 5px;letter-spacing:.03em;white-space:nowrap}
+.pr b{color:var(--text)}
+.prsum{font-size:11px;color:var(--muted);font-weight:600;margin-left:4px}
+.grp{margin-top:9px;padding-top:8px;border-top:1px solid var(--ws-line)}
+.gk{font-size:10px;font-weight:700;letter-spacing:.06em;color:var(--muted);text-transform:uppercase;margin-bottom:6px;display:flex;gap:8px}
+.gk .h{color:var(--text-2);letter-spacing:0;text-transform:none;font-weight:600}
+.bts{display:flex;gap:6px;flex-wrap:wrap}
+.mb{display:inline-flex;align-items:center;gap:7px;height:30px;padding:0 10px;border:1px solid var(--manual-line);border-radius:3px;font-size:12.5px;font-weight:700;color:var(--manual-text);background:var(--manual-bg);white-space:nowrap}
+.mb .kbd{height:16px;font-size:10px;border-color:#2C5560;color:#8FE6F3}
+.mb.on{background:var(--manual);border-color:var(--manual);color:#04252B}
+.mb.on .kbd{border-color:#0B5560;color:#04252B}
+.mb.sm{height:24px;padding:0 8px;font-size:12px}
+.mb.ghost{border-color:var(--ws-line-strong);background:transparent;color:var(--text-2)}
+.mb.ghost .kbd{border-color:var(--ws-line-strong);color:var(--muted)}
+.tog{display:inline-flex;border:1px solid var(--manual-line);border-radius:3px;overflow:hidden;height:24px}
+.tog span{display:flex;align-items:center;padding:0 8px;font-size:12px;font-weight:700;color:var(--manual-text);background:var(--manual-bg);border-right:1px solid var(--manual-line)}
+.tog span:last-child{border-right:0}
+.subl{font-size:11.5px;color:var(--muted);font-weight:600;align-self:center;margin:0 2px 0 6px}
+.done{display:flex;align-items:center;gap:9px;margin-top:9px;padding:7px 9px;background:#0F2226;border:1px solid var(--manual-line);border-radius:3px;font-size:12px;font-weight:600;color:var(--manual-text)}
+.done .u{margin-left:auto;display:flex;align-items:center;gap:6px;color:var(--text);font-weight:700}
+.hint{margin-top:8px;font-size:11.5px;color:var(--text-2);font-weight:500;line-height:1.35}
+.hint b{color:var(--text);font-weight:700}
+.mk{display:inline-flex;align-items:center;height:20px;padding:0 6px;border-radius:3px;border:1px solid var(--manual-line);background:var(--manual-bg);color:var(--manual-text);font-size:11.5px;font-weight:700;white-space:nowrap}
+.closed .row{display:grid;grid-template-columns:48px 1fr auto;gap:8px;align-items:center;height:30px;padding:0 10px;border-bottom:1px solid var(--ws-line);font-size:12px;font-weight:600}
+.closed .row:last-child{border-bottom:0}
+.lnk{color:var(--info);font-weight:700;font-size:12px;white-space:nowrap}
+.sec{border:1px solid var(--ws-line-strong);border-radius:4px;background:#151619;flex:none}
+.sec .sh{display:flex;align-items:center;gap:8px;height:26px;padding:0 10px;border-bottom:1px solid var(--ws-line);font-size:10.5px;font-weight:700;letter-spacing:.06em;color:var(--muted);text-transform:uppercase}
+.cov{padding:9px 10px;font-size:12px;color:var(--text-2);font-weight:600}
+.covbar{display:flex;height:8px;gap:2px;margin:7px 0 7px}
+.covbar i{display:block;height:8px;border-radius:1px}
+.keys{display:grid;grid-template-columns:auto 1fr auto 1fr;gap:7px 8px;padding:9px 10px;font-size:11.5px;color:var(--text-2);font-weight:600;align-items:center}
+/* ---- right ---- */
+.rightc{display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:36px 226px 386px 388px}
+.tb{display:flex;align-items:center;gap:8px;padding:0 10px;background:var(--ws-panel);border-bottom:1px solid var(--ws-line);overflow:hidden}
+.mon{border-bottom:1px solid var(--ws-line-strong)}
+.ml{display:grid;grid-template-columns:54px 200px 70px 92px 72px 86px 74px 96px 70px 1fr;font-size:12.5px;font-weight:600}
+.ml div{height:24px;display:flex;align-items:center;padding:0 7px;border-bottom:1px solid #1C1D21;white-space:nowrap;overflow:hidden}
+.ml .h{height:20px;font-size:10px;color:var(--muted);letter-spacing:.06em;text-transform:uppercase;font-weight:700;border-bottom:1px solid var(--ws-line)}
+.ml .rr{justify-content:flex-end}
+.ml .f{background:#1D1B12}
+.tag{display:inline-flex;align-items:center;height:17px;padding:0 5px;border:1.5px solid;border-radius:3px;font-size:10.5px;font-weight:700;letter-spacing:.03em}
+.tag.pit{border-color:var(--gold);color:var(--gold)}
+.tag.box{background:var(--gold);border-color:var(--gold);color:#1B1500}
+.tag.out{border-color:var(--info-strong);color:var(--info)}
+.stt{margin-left:5px;color:var(--gold);font-weight:700}
+/* timing table */
+.tbl{position:relative;overflow:hidden;border-bottom:1px solid var(--ws-line-strong)}
+.th,.tr{display:grid;grid-template-columns:var(--cols);align-items:center}
+.th{height:26px;background:var(--ws-panel-hd);border-bottom:1px solid var(--ws-line-strong);font-size:10.5px;color:var(--muted);font-weight:700;letter-spacing:.05em;text-transform:uppercase}
+.th div{padding:0 6px;white-space:nowrap;overflow:hidden}
+.th .pv{color:var(--text-2);margin-left:3px;letter-spacing:0;font-size:11px}
+.tr{height:24px;background:var(--ws-row);border-bottom:1px solid #121315;font-size:13px;font-weight:600;position:relative}
+.tr:nth-child(even){background:var(--ws-row-alt)}
+.tr div{padding:0 6px;white-space:nowrap;overflow:hidden}
+.r{text-align:right}.c{text-align:center}.th .q0{padding:0}
+.tr .cp{background:#0F0F11;height:24px;display:flex;align-items:center;justify-content:center;font-weight:700;padding:0}
+.tr .num{display:flex;align-items:center;gap:7px;color:var(--text-2)}
+.tr .team{font-weight:700}
+.tr .drv{color:var(--text-2);font-weight:500}
+.tr .star{color:var(--dim);font-size:12px;text-align:center;padding:0}
+.tr .star.on{color:var(--gold)}
+.pinned{box-shadow:6px 0 6px -4px rgba(0,0,0,.7);position:relative;z-index:1}
+.tr.own{background:var(--ws-own)!important}
+.tr.own .cp{background:var(--gold);color:#1B1500}
+.tr.own .team{color:var(--gold-text)}
+.tr.own .m,.tr.own .drv,.tr.sel .m{color:var(--text-2)}
+.tr.sel{background:var(--ws-sel)!important;box-shadow:inset 2px 0 0 var(--s-a)}
+.tr.foc{box-shadow:inset 3px 0 0 var(--gold)}
+.tr .sb{position:absolute;left:0;top:0;bottom:0;width:3px}
+.ty{display:inline-flex;align-items:center;gap:6px}
+.tyg{display:inline-grid;grid-template-columns:5px 5px;grid-template-rows:5px 5px;gap:1px}
+.tyg i{display:block;width:5px;height:5px;border:1px solid var(--dim);border-radius:1px}
+.tyg i.f{background:var(--manual);border-color:var(--manual)}
+.tyg i.n{border-color:var(--manual)}
+.tyg i.o{background:var(--text-2);border-color:var(--text-2)}
+.cbar{display:inline-flex;width:52px;height:6px;gap:1px;margin-right:7px;vertical-align:1px}
+.cbar i{display:block;height:6px}
+.q{display:inline-block;width:8px;height:8px;border-radius:50%}
+.q.aging{border:1.5px solid var(--text-2)}
+.wn{color:var(--warn);font-weight:700}
+.scroll{position:absolute;right:2px;top:30px;width:5px;height:200px;border-radius:3px;background:#3A3B42}
+/* bottom */
+.bottom{display:grid;grid-template-columns:700px minmax(0,1fr)}
+.hist{border-right:1px solid var(--ws-line-strong);position:relative}
+.fl{display:flex;align-items:center;gap:6px;height:32px;padding:0 10px;border-bottom:1px solid var(--ws-line);flex:none}
+.fc{display:inline-flex;align-items:center;gap:5px;height:22px;padding:0 8px;border:1px solid var(--ws-line-strong);border-radius:11px;font-size:11.5px;font-weight:700;color:var(--text-2);white-space:nowrap}
+.fc.on{background:#26272D;color:var(--text);border-color:#3A3B42}
+.fc em{font-style:normal;color:var(--muted);font-weight:600}
+.ht{display:grid;grid-template-columns:60px 150px 32px 38px 58px 56px 54px 1fr 80px;font-size:12px;font-weight:600}
+.ht div{height:24px;display:flex;align-items:center;padding:0 6px;border-bottom:1px solid #1C1D21;white-space:nowrap;overflow:hidden}
+.ht .h{height:20px;font-size:10px;color:var(--muted);letter-spacing:.05em;text-transform:uppercase;font-weight:700;border-bottom:1px solid var(--ws-line)}
+.ht .rr{justify-content:flex-end}
+.ht .nob{color:var(--muted)}
+.ht .new{background:#122126}
+.edited{font-size:10px;font-weight:700;color:var(--manual);border:1px solid var(--manual-line);border-radius:2px;padding:1px 3px;margin-left:6px;letter-spacing:.03em}
+.toast{position:absolute;left:10px;right:10px;bottom:10px;height:38px;display:flex;align-items:center;gap:10px;padding:0 12px;background:#0B0B0D;border:1px solid var(--manual-line);border-left:3px solid var(--manual);border-radius:3px;font-size:12.5px;font-weight:600;color:var(--text-2)}
+.toast b{color:var(--text)}
+.toast .u{margin-left:auto;display:flex;align-items:center;gap:7px;color:var(--text);font-weight:700}
+.ev .tabs{display:flex;gap:2px;padding:0 10px;border-bottom:1px solid var(--ws-line);height:30px;align-items:flex-end;flex:none;background:var(--ws-panel-hd)}
+.ev .tabs span{padding:0 10px 9px;font-size:12px;font-weight:700;color:var(--muted)}
+.ev .tabs span.on{color:var(--text);box-shadow:inset 0 -2px 0 var(--gold)}
+.er{display:grid;grid-template-columns:60px 58px 1fr;gap:6px;align-items:start;padding:5px 10px;border-bottom:1px solid #1C1D21;font-size:12px;line-height:1.3}
+.er .tm{color:var(--muted);font-weight:600}
+.er .ty2{font-size:10px;font-weight:800;letter-spacing:.05em;border-radius:2px;padding:2px 4px;text-align:center;border:1px solid var(--ws-line-strong);color:var(--text-2);margin-top:1px}
+.er .ty2.pit{border-color:#5A4A17;color:var(--gold)}
+.er .ty2.man{border-color:var(--manual-line);color:var(--manual)}
+.er .ty2.wn{border-color:#6A3A1C;color:var(--warn)}
+.er .ty2.net{border-color:#2B3F63;color:var(--info)}
+.er .tx{color:var(--text-2);font-weight:500}
+.er .tx b{color:var(--text);font-weight:700}
+.gap{display:flex;align-items:center;gap:8px;padding:6px 10px;font-size:11.5px;color:var(--muted);font-weight:600;border-bottom:1px solid #1C1D21}
+.gap:before,.gap:after{content:"";flex:1;border-top:1px dashed #3A3B42}
+</style>
+</head>
+<body>
+<div class="app">
+<header>
+  <div class="logo"><b></b></div>
+  <div class="ttl">Race Control<small>Пит-уолл</small></div>
+  <div class="sep"></div>
+  <div class="hb"><div class="k">Spa-Francorchamps · 24 часа · гонка</div><div class="v">14:12:30<span>/ 24:00:00 · осталось 9:47:30</span></div></div>
+  <div class="sep"></div>
+  <span class="chip flag"><span class="dot" style="background:#3DDC84"></span>ЗЕЛЁНЫЙ</span>
+  <span class="chip" style="color:var(--text)">LIVE · iRacing</span>
+  <span class="chip"><span class="dot" style="background:#3DDC84"></span>данные свежие · 0.1 с</span>
+  <span class="chip"><i class="rec"></i>История с 00:00 · запись вкл</span>
+  <span class="chip" style="border-color:var(--manual-line);color:var(--manual-text)">✎ Мои отметки: 112 · отменено 4</span>
+  <div class="sp"></div>
+  <div class="own-sum"><b>#17</b> Apex Lab Racing · GT3 P5 · Net P3 <span style="color:var(--text-2);font-weight:600">(P3–P5)</span> · наш пит 362–364</div>
+  <div class="sep"></div>
+  <div class="hdr-r"><span class="kbd">Ctrl K</span>поиск<span class="kbd">F11</span>полный экран</div>
+</header>
+
+<nav class="rail">
+  <div class="ri"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 12l4-3"/></svg>Инженер</div>
+  <div class="ri"><svg viewBox="0 0 24 24"><path d="M4 18l5-6 4 3 7-9"/><path d="M4 4v16h16"/></svg>Стратег</div>
+  <div class="ri on"><svg viewBox="0 0 24 24"><rect x="4" y="6" width="16" height="12" rx="1"/><path d="M8 10h3M8 14h8"/></svg>Пит-уолл</div>
+  <div class="ri"><svg viewBox="0 0 24 24"><circle cx="9" cy="9" r="3"/><circle cx="16" cy="10" r="2.5"/><path d="M4 19c1-3 3-5 5-5s4 2 5 5M14 18c.6-2 1.6-3.4 2.5-3.4S19 16 20 18"/></svg>Менеджер</div>
+  <div class="ri"><svg viewBox="0 0 24 24"><path d="M4 6h16M4 10h16M4 14h16M4 18h16"/></svg>Тайминг</div>
+  <div class="ri"><svg viewBox="0 0 24 24"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>Анализ</div>
+  <div class="sp"></div>
+  <div class="ri"><svg viewBox="0 0 24 24"><path d="M12 4v10M7 10l5 5 5-5M5 20h14"/></svg>Экспорт</div>
+  <div class="ri" style="margin-bottom:6px"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M5.6 18.4l2.1-2.1M16.3 7.7l2.1-2.1"/></svg>Настройки</div>
+</nav>
+
+<!-- ============ S-04 queue ============ -->
+<section class="pnl queue">
+  <div class="ph"><span class="t">Очередь наблюдений</span><span class="m">2 активные · порядок по приоритету (04 §6.3)</span><span class="sp"></span><span class="m">фокус: машина в боксе</span></div>
+  <div class="qbody">
+    <div class="camnote"><b>ⓘ</b>Race Control не переключает камеру iRacing — выберите машину в трансляции сами.</div>
+
+    <!-- card 1: highest priority, still rolling -->
+    <div class="card">
+      <div class="c1"><span class="stripe" style="background:var(--cls-gt3)"></span><span class="no">#55</span><span class="tm">Copperhead Racing</span><span class="m" style="font-weight:600">GT3 · Lamborghini</span><span class="tmr mv">ПИТ-ЛЕЙН 0:06</span></div>
+      <div class="c2">визит 13 · въезд 14:12:24 · пилот B. Kowalski ○<span class="r">обычная стоянка 31.6 с (n 12)</span></div>
+      <div class="chips"><span class="pr">★ WATCHLIST <b>+100</b></span><span class="pr">GT3 <b>+20</b></span><span class="prsum">приоритет 120 · ещё не остановился</span></div>
+      <div class="bts" style="margin-top:9px"><span class="mb sm">Поднимали</span><span class="mb sm">4 шины</span><span class="mb sm">2 шины ▾</span><span class="mb sm">Не меняли</span><span class="mb sm">Заправка</span><span class="mb sm">Пилот</span><span class="mb sm">Пропущено</span><span class="mb sm ghost">Ещё…</span></div>
+    </div>
+
+    <!-- card 2: focused (car stationary in box) -->
+    <div class="card focus">
+      <div class="c1"><span class="stripe" style="background:var(--cls-gt3)"></span><span class="no">#77</span><span class="tm">Kestrel Autosport</span><span class="m" style="font-weight:600">GT3 · Aston Martin</span><span class="tmr">В БОКСЕ 0:21</span></div>
+      <div class="c2">визит 14 · въезд 14:11:52 · пилот D. Ito ○ · в пит-лейне 0:38<span class="r">обычная стоянка 31.0 с (n 13)</span></div>
+      <div class="chips"><span class="pr">СОПЕРНИК ±2 NET <b>+50</b></span><span class="pr">GT3 <b>+20</b></span><span class="pr">В БОКСЕ <b>+30</b></span><span class="prsum">приоритет 100 · в фокусе: клавиши 1–0</span></div>
+      <div class="grp">
+        <div class="gk">Шины <span class="h">— «Поднимали» не значит «4 шины»</span></div>
+        <div class="bts"><span class="mb">Поднимали <span class="kbd">1</span></span><span class="mb on">✓ 4 шины <span class="kbd">2</span></span><span class="mb">2 шины ▾ <span class="kbd">3</span></span><span class="mb">Колёса ▾ <span class="kbd">4</span></span><span class="mb">Не меняли <span class="kbd">5</span></span></div>
+        <div class="bts" style="margin-top:6px"><span class="subl">2 шины:</span><span class="tog"><span>Левые</span><span>Правые</span><span>Перед</span><span>Зад</span></span><span class="subl">колёса:</span><span class="tog"><span>FL</span><span>FR</span><span>RL</span><span>RR</span></span></div>
+      </div>
+      <div class="grp">
+        <div class="gk">Остальное</div>
+        <div class="bts"><span class="mb">Заправка <span class="kbd">6</span></span><span class="mb">Пилот <span class="kbd">7</span></span><span class="mb">Ремонт ▾ <span class="kbd">8</span></span><span class="mb">Частично… <span class="kbd">9</span></span><span class="mb">Пропущено <span class="kbd">0</span></span></div>
+      </div>
+      <div class="done">✎ Записано 14:12:27 · «4 шины» · визит 14<span class="u">Отменить <span class="kbd">Ctrl Z</span></span></div>
+      <div class="hint">Без отметок визит станет <b>«не наблюдался»</b>: возраст шин после него — диапазон «a–b» или «≥ n», а не продолжение старого счёта.</div>
+    </div>
+
+    <!-- other class: one line instead of a card (10 §5.2) -->
+    <div class="more"><span class="stripe" style="background:var(--cls-gtp);height:12px"></span>Ещё 1 в пит-лейне: <b>#2 Arclight Prototype</b> (GTP) · ВЫЕЗД 1:01 — вне фильтра класса<span class="lnk">Показать</span></div>
+
+    <div class="sec closed">
+      <div class="sh">Закрытые за 5 мин <span class="sp" style="flex:1"></span><span style="letter-spacing:0;text-transform:none;font-weight:600">все визиты — в истории ниже</span></div>
+      <div class="row"><span><span class="stripe" style="background:var(--cls-gt3);height:12px"></span> #63</span><span class="t2">Red Kite Racing · визит 14 · <span class="mk">✎ 4 шины</span> <span class="m">· пилот ○ · стоянка 41.2 с (обычно 31.1)</span></span><span class="lnk">Изменить</span></div>
+      <div class="row"><span><span class="stripe" style="background:var(--cls-gt3);height:12px"></span> #91</span><span class="t2">Polar Night Team · визит 14 · <span class="mk">✎ частично: перед сменили, зад ?</span></span><span class="lnk">Дополнить</span></div>
+      <div class="row"><span><span class="stripe" style="background:var(--cls-gt3);height:12px"></span> #36</span><span class="t2">Granite Peak · визит 14 · <span class="m">не наблюдался</span></span><span class="lnk">Отметить</span></div>
+    </div>
+
+    <div class="sec">
+      <div class="sh">Покрытие наблюдений · GT3 · с 00:00</div>
+      <div class="cov">
+        <div><b style="color:var(--text)">61 %</b> визитов отмечено ✎ · <b style="color:var(--text)">6 %</b> частично · <b style="color:var(--text)">33 %</b> не наблюдались (из 307)</div>
+        <div class="covbar"><i style="width:61%;background:var(--manual)"></i><i style="width:6%;background:#1E7F8F"></i><i style="width:33%;background:#3A3B42"></i></div>
+        <div class="m">Чем ниже покрытие, тем шире диапазоны «Шины» и окна соперников (07).</div>
+      </div>
+    </div>
+
+    <div class="sec">
+      <div class="sh">Скоро в боксы ≈ <span style="letter-spacing:0;text-transform:none;font-weight:600">· по окнам пита (оценка, 07)</span></div>
+      <div class="closed">
+        <div class="row"><span><span class="stripe" style="background:var(--cls-gt3);height:12px"></span> #31</span><span class="t2">Northline Motorsport · ★ · окно 361–363 · <b style="color:var(--text)">через 1–3 кр</b></span><span class="m">≈ 2–7 мин</span></div>
+        <div class="row" style="background:#241E0C"><span style="color:var(--gold)"><span class="stripe" style="background:var(--cls-gt3);height:12px"></span> #17</span><span style="color:var(--gold-text)">мы · окно 362–364 · <b>через 2–4 кр</b> · расчёт по топливу</span><span class="t2">≈ 5–9 мин</span></div>
+        <div class="row"><span><span class="stripe" style="background:var(--cls-gt3);height:12px"></span> #5</span><span class="t2">Tidewater Racing · окно 360–363 · <b style="color:var(--text)">через 2–5 кр</b></span><span class="m">≈ 5–12 мин</span></div>
+        <div class="row"><span><span class="stripe" style="background:var(--cls-gt3);height:12px"></span> #12</span><span class="t2">Cobalt Works · окно 362–365 · <b style="color:var(--text)">через 3–6 кр</b></span><span class="m">≈ 7–14 мин</span></div>
+      </div>
+    </div>
+
+    <div class="sec">
+      <div class="keys">
+        <span class="kbd">1 … 0</span><span>отметки PW-01 … PW-10 (карточка в фокусе)</span><span class="kbd">Tab</span><span>следующая карточка</span>
+        <span class="kbd">Ctrl Z</span><span>отменить · <span class="kbd">Ctrl Y</span> повторить</span><span class="kbd">Enter</span><span>визит в истории</span>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ============ right side ============ -->
+<section class="rightc">
+  <div class="tb">
+    <div class="seg"><span>Все <em>45</em></span><span><i style="background:var(--cls-gtp)"></i>GTP <em>10</em></span><span><i style="background:var(--cls-lmp2)"></i>LMP2 <em>12</em></span><span class="on"><i style="background:var(--cls-gt3)"></i>GT3 <em>23</em></span></div>
+    <span class="btn">☆ Только watchlist <em>4</em></span>
+    <span class="btn">Пресет: <b style="color:var(--text)">Питы</b> ▾</span>
+    <span class="btn" style="width:190px;justify-content:space-between;color:var(--muted)">⌕ Машина, команда <span class="kbd">Ctrl K</span></span>
+    <div class="sp"></div>
+    <span class="m" style="font-size:11.5px;font-weight:600">○ наблюдение по SDK · ✎ ваша отметка · ≥ / ? — смену шин не видели</span>
+  </div>
+
+  <!-- pit lane monitor -->
+  <section class="pnl mon">
+    <div class="ph"><span class="t">Монитор пит-лейна</span><span class="m">3 машины · фаза — измерение SDK, положение — расчёт по дистанции круга</span><span class="sp"></span><span class="m">все классы</span></div>
+    <svg id="lane" width="1164" height="80"></svg>
+    <div class="ml" id="ml"></div>
+  </section>
+
+  <!-- S-02 preset «Питы» -->
+  <section class="tbl pnl" id="tbl"></section>
+
+  <!-- bottom: history + events -->
+  <section class="bottom">
+    <div class="pnl hist">
+      <div class="ph"><span class="t">История визитов</span><span class="m">класс GT3 · новые сверху · правка и удаление — по строке</span><span class="sp"></span><span class="m"><span class="kbd">Ctrl Z</span> / <span class="kbd">Ctrl Y</span></span></div>
+      <div class="fl"><span class="fc on">Все <em>307</em></span><span class="fc">Не наблюдались <em>101</em></span><span class="fc">Частично <em>18</em></span><span class="fc">Изменённые <em>9</em></span><span class="fc">★ Watchlist</span><span class="sp" style="flex:1"></span><span class="fc">Экспорт CSV</span></div>
+      <div class="ht" id="ht"></div>
+      <div class="toast"><span class="man" style="font-weight:800">✎</span><span><b>#77 · визит 14:</b> «4 шины» записано</span><span class="m">14:12:27</span><span class="u">Отменить <span class="kbd">Ctrl Z</span></span><span class="m" style="margin-left:6px">✕</span></div>
+    </div>
+    <div class="pnl ev">
+      <div class="tabs"><span class="on">События</span><span>Стинты</span><span>Алерты 2</span></div>
+      <div class="fl"><span class="fc on">Все</span><span class="fc">Питы</span><span class="fc">Пилоты</span><span class="fc">Флаги</span><span class="fc">Данные</span><span class="fc">✎</span></div>
+      <div id="ev"></div>
+    </div>
+  </section>
+</section>
+</div>
+
+<script>
+// ---- pit lane schematic ----
+(function(){
+  let s=`<defs><pattern id="lim" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="6" stroke="rgba(244,244,245,.07)" stroke-width="2"/></pattern></defs>`;
+  const L=86,R=1078,y=24,h=26,X=p=>L+(R-L)*p;
+  s+=`<text x="12" y="${y+17}" fill="#B4B4BC" font-size="11" font-weight="700">ВЪЕЗД</text><text x="${R+12}" y="${y+17}" fill="#B4B4BC" font-size="11" font-weight="700">ВЫЕЗД</text>`;
+  s+=`<rect x="${L}" y="${y}" width="${R-L}" height="${h}" rx="3" fill="#1B1C20" stroke="#2E2F36"/>`;
+  s+=`<rect x="${X(.06)}" y="${y}" width="${X(.94)-X(.06)}" height="${h}" fill="url(#lim)"/>`;
+  s+=`<text x="${X(.06)+4}" y="${y-6}" fill="#8B8B93" font-size="10.5" font-weight="600">ограничение скорости</text>`;
+  for(let p=.16;p<=.861;p+=.0175){s+=`<line x1="${X(p)}" y1="${y+h-6}" x2="${X(p)}" y2="${y+h}" stroke="#3A3B42"/>`;}
+  s+=`<text x="${X(.16)}" y="${y+h+14}" fill="#8B8B93" font-size="10.5" font-weight="600">боксы</text>`;
+  // own box
+  s+=`<path d="M${X(.63)} ${y+h} v-${h+8}" stroke="#F0B90B" stroke-width="1.5"/><path d="M${X(.63)} ${y-8} h10 l-3 4 l3 4 h-10z" fill="#F0B90B"/><text x="${X(.63)+14}" y="${y-1}" fill="#F3E3A8" font-size="10.5" font-weight="700">наш бокс</text>`;
+  const car=(p,no,cls,box,lab)=>{const x=X(p)-24;let c=`<rect x="${x}" y="${y+3}" width="48" height="${h-6}" rx="3" fill="${box?"#F0B90B":"#26272D"}" stroke="${box?"#F0B90B":"#5D5D66"}"/>`;
+    c+=`<path d="M${x+6} ${y+h-7} l3 -${h-14} h4 l-3 ${h-14} z" fill="${cls}"/>`;
+    c+=`<text x="${x+28}" y="${y+17}" fill="${box?"#1B1500":"#F4F4F5"}" font-size="12" font-weight="700" text-anchor="middle">${no}</text>`;
+    c+=`<text x="${X(p)}" y="${y+h+14}" fill="${box?"#F0B90B":"#B4B4BC"}" font-size="11" font-weight="700" text-anchor="middle">${lab}</text>`;return c;};
+  s+=car(.13,"#55","#FFDA59",0,"→ 0:06");
+  s+=car(.47,"#77","#FFDA59",1,"стоит 0:21");
+  s+=car(.905,"#2","#FF5888",0,"→ 1:01");
+  document.getElementById("lane").innerHTML=s;
+  const ML=[["#77","Kestrel Autosport","GT3",'<span class="tag box">БОКС</span>',"14:11:52","0:38",'<span style="color:var(--gold)">0:21 ▸</span>',"31.0 (n 13)","—",'<span style="color:var(--gold)">в фокусе · ✎ 4 шины</span>',"f"],
+  ["#55","Copperhead Racing","GT3",'<span class="tag pit">ПИТ</span>',"14:12:24","0:06","—","31.6 (n 12)","—",'<span class="m">ждёт отметки</span>',""],
+  ["#2","Arclight Prototype","GTP",'<span class="tag out">ВЫЕЗД</span>',"14:11:29","1:01","27.6","28.4 (n 12)",'<span style="color:var(--good)">−0.8</span>','<span class="man">✎ 4 шины · заправка</span>',""]];
+  let m=`<div class="h">№</div><div class="h">Команда</div><div class="h">Класс</div><div class="h">Фаза</div><div class="h">Въезд</div><div class="h rr">В пит-лейне</div><div class="h rr">Стоянка</div><div class="h rr">Обычно ○</div><div class="h rr">Δ</div><div class="h">Наблюдение</div>`;
+  for(const r of ML){const f=r[10];m+=r.slice(0,10).map((c,i)=>`<div class="${f} ${[5,6,7,8].includes(i)?"rr":""}"${i===0?' style="font-weight:700"':''}>${c}</div>`).join("");}
+  document.getElementById("ml").innerHTML=m;
+})();
+
+// ---- timing table, preset «Питы» ----
+const COLS=[["Кл","c",34],["★","c",20],["№","",50],["Команда","",158],["Пилот","",90],["Статус","",92],["Питы","r",42],["Посл. виз.","r",66],["Пит-лейн","r",64],["Стоянка ○","r",70],["Потеря","r",58],["Обычно ○","r",66],["Стинт","r",50],["Шины ✎","",84],["Наблюдения","",104],["Окно ≈","",72],["Кач","c q0",24]];
+document.documentElement.style.setProperty("--cols",COLS.map(c=>c[2]+"px").join(" "));
+const G=c=>`<span class="tyg">${c.map(x=>`<i class="${x}"></i>`).join("")}</span>`;
+const TY={f4:t=>`<span class="ty man">${G(["f","f","f","f"])}${t}</span>`,none:t=>`<span class="ty man">${G(["n","n","n","n"])}${t}</span>`,L2:t=>`<span class="ty man">${G(["f","n","f","n"])}${t}</span>`,part:t=>`<span class="ty man">${G(["f","f","",""])}${t}<span class="t2">·зад ?</span></span>`,own:t=>`<span class="ty">${G(["o","o","o","o"])}${t}</span>`,obs:t=>`<span class="ty" style="color:var(--gold)">${G(["","","",""])}ждёт ✎</span>`,unk:t=>`<span class="ty t2">${G(["","","",""])}${t}</span>`};
+const CB=(a,b,n)=>{const c=n-a-b;return `<span class="cbar"><i style="width:${a/n*100}%;background:#22D3EE"></i><i style="width:${b/n*100}%;background:#1E7F8F"></i><i style="width:${c/n*100}%;background:#3A3B42"></i></span>${a}${b?`+${b}`:""}/${n}`;};
+const ST={box:`<span class="tag box">БОКС</span><span class="stt">0:21</span>`,pit:`<span class="tag pit">ПИТ</span><span class="stt">0:06</span>`,out:`<span class="tag out">ВЫЕЗД</span>`};
+// [кл, №, команда, пилот, статус, питы, посл, лейн, стоянка, потеря, обычно, стинт, шины, текст, a, b, n, окно, класс, watch, q]
+const R=[[1,31,"Northline Motorsport","K. Halvorsen","",13,334,"67.9","30.9","55.6","31.0",26,"unk","26–52",8,0,13,"361–363","",1,""],
+[2,8,"Halcyon GT","S. Okafor","",14,351,"68.2","31.2","55.9","30.8",9,"f4","9",11,1,14,"377–380","",1,""],
+[3,4,"Vortex Engineering","J. Moreau","",13,338,"68.9","31.8","56.4","31.8",22,"unk","22–49",7,1,13,"364–367","sel",0,""],
+[4,63,"Red Kite Racing","L. Brandt","",14,359,"76.4",'<span class="wn">⚠ 41.2</span>',"66.2","31.1",1,"f4","1",12,0,14,"383–385","",1,""],
+[5,17,"Apex Lab Racing","A. Varga","",13,335,"67.5","30.6","55.5","30.7",25,"own","25",0,0,0,"362–364","own",0,""],
+[6,77,"Kestrel Autosport","D. Ito","box",14,359,'<span class="m">идёт</span>','<span style="color:var(--gold)">0:21</span>','<span class="m">…</span>',"31.0",0,"f4","0",10,0,14,"—","foc",0,""],
+[7,12,"Cobalt Works","R. Castellano","",13,336,"68.0","31.5","56.1","31.4",23,"none","49",9,0,13,"362–365","",0,""],
+[8,44,"Silverline Racing","H. Becker","",14,348,"67.6","30.9","55.7","31.2",11,"L2","11",10,1,14,"374–377","",0,""],
+[9,91,"Polar Night Team","E. Novak","",14,358,"68.5","32.0","56.9","31.6",1,"part","1",8,2,14,"384–387","",0,""],
+[10,24,"Meridian 24","C. Duarte","",13,339,"68.1","31.1","55.9","31.3",19,"unk","19–45",6,0,13,"365–368","",0,""],
+[11,5,"Tidewater Racing","F. Moretti","",13,334,"67.4","30.7","55.4","30.9",24,"f4","24",11,0,13,"360–363","",0,""],
+[12,36,"Granite Peak","O. Lindgren","",14,356,"70.6","33.4","58.2","31.5",2,"unk","?",5,0,14,"383–386","",0,"aging"],
+[13,70,"Saltire Speed","I. MacLeod","",13,341,"68.3","31.9","56.6","31.2",16,"none","42",10,0,13,"367–370","",0,""],
+[14,19,"Juniper RT","N. Petrov","",13,336,"67.2","30.4","55.2","30.6",21,"f4","21",12,0,13,"362–365","",0,""],
+[15,55,"Copperhead Racing","B. Kowalski","pit",13,357,'<span class="m">идёт</span>','<span class="m">—</span>','<span class="m">…</span>',"31.6",26,"obs","",8,0,12,"—","",1,""]];
+let h=`<div class="th">`+COLS.map((c,i)=>{let t=c[0].replace(" ≈",'<span class="pv">≈</span>').replace(" ✎",'<span class="pv man">✎</span>').replace(" ○",'<span class="pv">○</span>');return `<div class="${c[1]}${i===3?" pinned":""}">${t}</div>`}).join("")+`</div>`;
+for(const r of R){
+  const [cp,num,team,drv,st,pits,lastV,lane,stop,loss,usual,stint,tk,tt,a,b,n,win,cls,watch,q]=r;
+  const sb=st==="box"||st==="pit"?`<span class="sb" style="background:var(--gold)"></span>`:st==="out"?`<span class="sb" style="background:var(--info-strong)"></span>`:"";
+  const cov=cls==="own"?`<span class="t2">свои: сервис SDK</span>`:CB(a,b,n);
+  h+=`<div class="tr ${cls}">${sb}<div class="cp">${cp}</div><div class="star ${watch?"on":""}">${watch?"★":"☆"}</div><div class="num"><span class="stripe" style="background:var(--cls-gt3)"></span>#${num}</div><div class="team pinned">${team}</div><div class="drv">${drv}</div><div>${ST[st]||""}</div><div class="r">${pits}</div><div class="r m">${lastV}</div><div class="r">${lane}</div><div class="r">${stop}</div><div class="r">${loss}</div><div class="r m">${usual}</div><div class="r">${stint}</div><div>${TY[tk](tt)}</div><div>${cov}</div><div>${win==="—"?'<span class="m">—</span>':win}</div><div class="c">${q==="aging"?'<span class="q aging"></span>':""}</div></div>`;
+}
+h+=`<div class="scroll"></div>`;
+document.getElementById("tbl").innerHTML=h;
+
+// ---- visit history ----
+const HT=[["14:12:24","#55","Copperhead Racing","13","357",'<span class="m">идёт</span>','<span class="m">—</span>','<span class="m">…</span>','<span class="m">ждёт отметки</span>',"Отметить",""],
+["14:11:52","#77","Kestrel Autosport","14","359",'<span class="m">идёт</span>','<span style="color:var(--gold)">0:21</span>','<span class="m">…</span>','<span class="mk">✎ 4 шины</span>',"Изменить","new"],
+["14:09:58","#63","Red Kite Racing","14","359","76.4",'<span class="wn">41.2</span>',"66.2",'<span class="mk">✎ 4 шины</span> <span class="t2">пилот ○</span><span class="edited">ИЗМ.</span>',"Изменить",""],
+["14:09:30","#91","Polar Night Team","14","358","68.5","32.0","56.9",'<span class="mk">✎ частично: перед ✓ · зад ?</span>',"Дополнить",""],
+["14:08:05","#36","Granite Peak","14","356","70.6","33.4","58.2",'<span class="nob">не наблюдался</span>',"Отметить",""],
+["13:56:21","#28","Monarch Motorsport","14","348","69.0","35.8","60.6",'<span class="mk">✎ 2 шины: левые</span> <span class="mk">✎ ремонт</span>',"Изменить",""],
+["13:51:36","#8","Halcyon GT","14","351","68.2","31.2","55.9",'<span class="mk">✎ 4 шины</span>',"Изменить",""],
+["13:46:58","#44","Silverline Racing","14","348","67.6","30.9","55.7",'<span class="mk">✎ 2 шины: левые</span>',"Изменить",""],
+["13:44:20","#48","Ember Lane Racing","13","340","68.4","31.6","56.2",'<span class="mk">✎ 4 шины</span>',"Изменить",""],
+["13:42:10","#82","Lynx Endurance","13","343","68.0","31.0","55.8",'<span class="nob">не наблюдался</span>',"Отметить",""],
+["13:35:40","#70","Saltire Speed","13","341","68.3","31.9","56.6",'<span class="mk">✎ не меняли</span>',"Изменить",""]];
+let t=`<div class="h">Время</div><div class="h">Машина</div><div class="h">Виз.</div><div class="h">Круг</div><div class="h rr">Пит-лейн</div><div class="h rr">Стоянка</div><div class="h rr">Потеря</div><div class="h">Отметки</div><div class="h"></div>`;
+for(const r of HT){const c=r[10];t+=`<div class="${c} m">${r[0]}</div><div class="${c}" style="font-weight:700"><span class="stripe" style="background:${r[1]==="#2"?"var(--cls-gtp)":"var(--cls-gt3)"};margin-right:7px;height:12px"></span>${r[1]} <span class="t2" style="font-weight:600;margin-left:5px">${r[2]}</span></div><div class="${c}">${r[3]}</div><div class="${c}">${r[4]}</div><div class="${c} rr">${r[5]}</div><div class="${c} rr">${r[6]}</div><div class="${c} rr">${r[7]}</div><div class="${c}">${r[8]}</div><div class="${c} rr"><span class="lnk">${r[9]}</span></div>`;}
+document.getElementById("ht").innerHTML=t;
+
+// ---- events ----
+const EV=[["14:12:24","ПИТ","pit",'<b>#55 Copperhead Racing</b> въехал на пит-лейн · визит 13 · ★'],
+["14:11:52","ПИТ","pit",'<b>#77 Kestrel Autosport</b> въехал · визит 14 · соперник ±2'],
+["14:11:40","✎","man",'Вы изменили #63 · визит 14: «2 шины» → «4 шины»'],
+["14:11:14","NET","net",'<b>Net P4 → P3.</b> у #63 теперь 10 остановок (стинты короче)'],
+["14:11:02","ПИЛОТ","",'<b>#63 Red Kite Racing:</b> M. Ruiz → L. Brandt ○ SessionInfo'],
+["14:10:58","⚠","wn",'Стоянка #63 41.2 с, обычно 31.1 с — проверьте отметки'],
+["14:09:58","ПИТ","pit",'<b>#63 Red Kite Racing</b> въехал · визит 14 · ★'],
+["14:09:30","ПИТ","pit",'<b>#91 Polar Night Team</b> въехал · визит 14'],
+["14:08:05","ПИТ","pit",'<b>#36 Granite Peak</b> въехал · визит 14']];
+let e="";EV.forEach(x=>{e+=`<div class="er"><span class="tm">${x[0]}</span><span class="ty2 ${x[2]}">${x[1]}</span><span class="tx">${x[3]}</span></div>`;});
+e+=`<div class="gap">6 мин без событий</div>`;
+[["14:01:55","ФЛАГ","",'Зелёный после локальной жёлтой в секторе 3']].forEach(x=>{e+=`<div class="er"><span class="tm">${x[0]}</span><span class="ty2 ${x[2]}">${x[1]}</span><span class="tx">${x[3]}</span></div>`;});
+document.getElementById("ev").innerHTML=e;
+</script>
+</body>
+</html>

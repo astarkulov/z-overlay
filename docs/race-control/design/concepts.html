@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>ApexHUD Race Control — три концепции (low-fi, ПЛАН)</title>
+<!-- Low-fi сравнение концепций к docs/race-control/08 §5. Это не дизайн экранов, а схемы раскладки. -->
+<style>
+:root{--bg:#0E0F11;--panel:#141417;--hd:#1A1B1F;--line:#24252B;--line2:#2E2F36;--text:#F4F4F5;--text-2:#B4B4BC;--muted:#8B8B93;--gold:#F0B90B;--gold-text:#F3E3A8;--good:#3DDC84;--bad:#FF4D5E;--manual:#22D3EE}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{width:1920px;height:1080px;overflow:hidden;background:var(--bg);color:var(--text);font-family:Bahnschrift,"Segoe UI",sans-serif;font-stretch:semi-condensed;font-variant-numeric:tabular-nums;line-height:1}
+.top{height:58px;display:flex;align-items:center;gap:16px;padding:0 30px;border-bottom:1px solid var(--line2);background:var(--panel)}
+.top h1{font-size:20px;font-weight:700}
+.top .m{font-size:13px;color:var(--muted);font-weight:600}
+.top .sp{flex:1}
+.cols{display:grid;grid-template-columns:600px 600px 600px;gap:30px;padding:16px 30px 0}
+.col{display:flex;flex-direction:column;gap:10px}
+.ch{display:flex;align-items:baseline;gap:12px}
+.ch .l{font-size:26px;font-weight:700;color:var(--gold)}
+.ch .n{font-size:19px;font-weight:700}
+.idea{font-size:13px;color:var(--text-2);font-weight:500;line-height:1.35;height:36px}
+svg{display:block;background:var(--panel);border:1px solid var(--line2);border-radius:4px}
+.crit{display:grid;grid-template-columns:1fr 150px;font-size:12.5px;font-weight:600;border:1px solid var(--line2);border-radius:4px;overflow:hidden}
+.crit div{height:28px;display:flex;align-items:center;padding:0 10px;border-bottom:1px solid var(--line);background:var(--panel)}
+.crit div:nth-last-child(-n+2){border-bottom:0}
+.crit .k{color:var(--text-2);font-weight:500}
+.crit .v{justify-content:flex-end;gap:8px}
+.meter{display:inline-flex;gap:2px}
+.meter i{display:block;width:12px;height:7px;border-radius:1px;background:#2E2F36}
+.meter i.on{background:var(--text-2)}
+.meter.g i.on{background:var(--gold)}
+.take{font-size:12.5px;line-height:1.45;color:var(--text-2);font-weight:500}
+.take b{color:var(--text);font-weight:700}
+.take .y{color:var(--good);font-weight:800}
+.take .n{color:var(--bad);font-weight:800}
+.mix{margin:16px 30px 0;border:1px solid #5A4A17;border-radius:4px;background:#17150D;display:grid;grid-template-columns:560px 1fr;gap:24px;padding:14px 18px;height:214px}
+.mix h2{font-size:17px;font-weight:700;color:var(--gold-text);margin-bottom:10px}
+.mix p{font-size:13px;line-height:1.5;color:var(--text-2);font-weight:500}
+.mix p b{color:var(--text)}
+.tagA,.tagB,.tagC{display:inline-flex;align-items:center;justify-content:center;width:18px;height:18px;border-radius:3px;font-size:11px;font-weight:800;color:#1B1500;background:var(--gold);margin-right:6px;vertical-align:-3px}
+</style>
+</head>
+<body>
+<div class="top"><h1>Race Control — три концепции</h1><span class="m">low-fi схемы раскладки · 1920×1080 · оценка по 8 вопросам 04 §2 · ПЛАН, не дизайн экрана</span><span class="sp"></span><span class="m">шкала: больше делений — лучше для Race Control</span></div>
+<div class="cols">
+  <div class="col">
+    <div class="ch"><span class="l">A</span><span class="n">Motorsport Pit Wall</span></div>
+    <div class="idea">Экран тайминга как на пит-уолле: одна огромная «башня» на всю ширину, статусная полоса сверху, карта и сообщения дирекции справа.</div>
+    <svg id="a" width="600" height="360"></svg>
+    <div class="crit" id="ca"></div>
+    <div class="take"><span class="y">Берём:</span> <b>таблица — главный элемент</b>; цвет класса у номера; статусы ПИТ/БОКС/ВЫЕЗД; лучший/личный круг цветом + знаком; полоса состояния гонки.<br><span class="n">Не берём:</span> всё в колонках башни — нет места диапазонам, объяснениям и графикам с общей осью.</div>
+  </div>
+  <div class="col">
+    <div class="ch"><span class="l">B</span><span class="n">Professional Trading Terminal</span></div>
+    <div class="idea">Терминал трейдера: много плотных панелей с вкладками, watchlist, «лента сделок» событий, командная строка и горячие клавиши на всё.</div>
+    <svg id="b" width="600" height="360"></svg>
+    <div class="crit" id="cb"></div>
+    <div class="take"><span class="y">Берём:</span> <b>плотность и моноширинные цифры</b>; Ctrl+K; клавиши 1–0 для отметок; лента событий; watchlist со звёздочкой; вкладки внутри фиксированных слотов.<br><span class="n">Не берём:</span> свободный docking (дорого в WPF без библиотек, легко потерять панель), мелкий шрифт, «всё сразу».</div>
+  </div>
+  <div class="col">
+    <div class="ch"><span class="l">C</span><span class="n">Modern Analytics Workspace</span></div>
+    <div class="idea">Рабочее пространство аналитики: рельс разделов, строка фильтров и периодов, графики с общей осью, таблица и контекстная панель справа.</div>
+    <svg id="c" width="600" height="360"></svg>
+    <div class="crit" id="cc"></div>
+    <div class="take"><span class="y">Берём:</span> <b>каркас</b>: рельс рабочих пространств, контекстная панель выбранной команды, общая ось и перекрестие, сохранённые виды, пустые состояния, «данные от N с назад».<br><span class="n">Не берём:</span> крупные KPI-карточки и воздух SaaS-дашбордов — на 1920×1080 не помещаются 8 ответов.</div>
+  </div>
+</div>
+<div class="mix">
+  <div>
+    <h2>Выбор: смесь C + A + B</h2>
+    <p><span class="tagC">C</span><b>Каркас Analytics Workspace</b>: 6 рабочих пространств в рельсе, фиксированная сетка слотов, контекстная панель, общая ось времени и единый выбор команды.<br>
+    <span class="tagA">A</span><b>Ядро Pit Wall</b>: большая таблица тайминга занимает центр, статусная полоса гонки сверху, язык статусов и цвета классов из оверлея.<br>
+    <span class="tagB">B</span><b>Приёмы Trading Terminal</b>: плотность 24 px на строку, Ctrl+K, клавиши 1–0, лента событий, вкладки внутри слотов вместо docking.<br><b style="color:var(--gold-text)">Итог: 8/8 ответов на экране «Стратег» без прокрутки</b> — strategist.png.</p>
+  </div>
+  <svg id="m" width="1258" height="168" style="background:#141417"></svg>
+</div>
+<div style="margin:12px 30px 0;font-size:12px;color:var(--muted);font-weight:600">Оценки и источники паттернов — 08 §4–§5. Итоговые макеты: strategist.png, pit-wall.png, analysis.png. Production UI — WPF, HTML только для макетов.</div>
+<script>
+const W="#1F2024",S="#2E2F36",L="#8B8B93",G="#F0B90B";
+function box(x,y,w,h,label,o={}){let s=`<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="2" fill="${o.fill||W}" stroke="${o.stroke||S}" stroke-width="${o.sw||1}" ${o.dash?'stroke-dasharray="4 3"':''}/>`;
+  if(label)s+=`<text x="${x+(o.center?w/2:7)}" y="${y+(o.mid?h/2+4:14)}" fill="${o.lc||L}" font-size="${o.fs||10.5}" font-weight="700" ${o.center?'text-anchor="middle"':''}>${label}</text>`;return s;}
+function rows(x,y,w,h,n,o={}){let s="";const rh=h/n;for(let i=0;i<n;i++){const yy=y+i*rh;if(i%2)s+=`<rect x="${x}" y="${yy}" width="${w}" height="${rh}" fill="#1B1C20"/>`;
+  (o.cols||[]).forEach(c=>{s+=`<line x1="${x+c}" y1="${yy+3}" x2="${x+c}" y2="${yy+rh-3}" stroke="#2A2B31"/>`;});
+  for(let k=0;k<(o.bars||0);k++){const bx=x+8+k*((w-16)/(o.bars));s+=`<rect x="${bx}" y="${yy+rh/2-1.5}" width="${(w-16)/(o.bars)*0.6}" height="3" fill="#3A3B42"/>`;}
+  if(o.hl===i)s+=`<rect x="${x}" y="${yy}" width="${w}" height="${rh}" fill="none" stroke="${G}" stroke-width="1.2"/>`;}
+  return s;}
+function chart(x,y,w,h,seed,col){let s="",d="";for(let i=0;i<=40;i++){const v=Math.sin(i*0.5+seed)*0.3+Math.sin(i*0.17+seed*2)*0.5;d+=(i?"L":"M")+(x+6+i*(w-12)/40).toFixed(1)+" "+(y+h/2+v*h*0.3).toFixed(1);}
+  return s+`<path d="${d}" fill="none" stroke="${col||"#6B6C75"}" stroke-width="1.6"/>`;}
+function lanes(x,y,w,h,n){let s="";const lh=h/n;for(let i=0;i<n;i++){let px=x+6;let k=0;while(px<x+w-20){const len=30+((i*7+k*13)%18);s+=`<rect x="${px}" y="${y+i*lh+3}" width="${Math.min(len,x+w-6-px)}" height="${lh-6}" rx="1.5" fill="#2C2D33" stroke="#3A3B42" stroke-width=".6"/>`;px+=len+2;k++;}}return s;}
+function lab(x,y,t,c){return `<text x="${x}" y="${y}" fill="${c||"#B4B4BC"}" font-size="11" font-weight="700">${t}</text>`;}
+// ---- A: pit wall ----
+let a="";
+a+=box(8,8,584,26,"СТАТУС ГОНКИ · флаг · время · круги · погода",{fill:"#26272D"});
+a+=box(8,40,410,290,"",{});a+=lab(16,54,"БАШНЯ ТАЙМИНГА · 45 машин · 20+ колонок");a+=rows(10,62,406,266,22,{cols:[22,60,140,190,240,290,340,380],hl:6});
+a+=box(424,40,168,150,"КАРТА ТРАССЫ",{});a+=`<ellipse cx="508" cy="122" rx="62" ry="42" fill="none" stroke="#4A4B52" stroke-width="3"/>`;[[0.3,"#F0B90B"],[1.4,"#B4B4BC"],[2.5,"#B4B4BC"],[4,"#B4B4BC"],[5.2,"#B4B4BC"]].forEach(([t,c])=>{a+=`<circle cx="${508+62*Math.cos(t)}" cy="${122+42*Math.sin(t)}" r="4" fill="${c}"/>`;});
+a+=box(424,196,168,134,"СООБЩЕНИЯ ДИРЕКЦИИ",{});a+=rows(428,214,160,112,7,{bars:2});
+a+=box(8,336,584,18,"бегущая строка событий",{fs:9.5});
+document.getElementById("a").innerHTML=a;
+// ---- B: terminal ----
+let b="";
+b+=box(8,8,584,20,"> команда / поиск  Ctrl+K",{fill:"#26272D",fs:10});
+b+=box(8,34,130,320,"WATCHLIST",{});b+=rows(10,52,126,298,14,{bars:2,hl:2});
+b+=box(144,34,300,150,"ГРАФИК · вкладки 1|2|3",{});b+=chart(144,58,300,120,1,"#8B8B93")+chart(144,58,300,120,2.4,"#5D5D66");
+b+=box(450,34,142,150,"NET-ЛЕСТНИЦА",{});b+=rows(452,52,138,130,10,{bars:1});
+b+=box(144,190,220,164,"ЛЕНТА СОБЫТИЙ",{});b+=rows(146,208,216,144,12,{bars:3});
+b+=box(370,190,222,164,"Питы | Стинты | Алерты",{fs:10});b+=rows(372,208,218,144,12,{cols:[30,90,150]});
+[[8,34,130],[144,34,300],[450,34,142],[144,190,220],[370,190,222]].forEach(([x,y,w])=>{b+=`<text x="${x+w-8}" y="${y+14}" fill="#5D5D66" font-size="10" font-weight="700" text-anchor="end">⧉ ✕</text>`;});
+document.getElementById("b").innerHTML=b;
+// ---- C: analytics ----
+let c="";
+c+=box(8,8,36,346,"",{fill:"#101013"});for(let i=0;i<6;i++)c+=`<rect x="16" y="${20+i*34}" width="20" height="20" rx="3" fill="${i===1?"#3A3216":"#2A2B31"}" stroke="${i===1?G:S}"/>`;
+c+=box(50,8,542,22,"фильтры · период 30 мин | 2 ч | 6 ч | гонка · сохранённые виды",{fill:"#26272D",fs:10});
+[0,1,2,3].forEach(i=>{c+=box(50+i*96,36,90,46,"KPI",{});c+=`<rect x="${58+i*96}" y="58" width="44" height="12" fill="#3A3B42"/>`;});
+c+=box(50,88,378,120,"ГРАФИКИ · общая ось времени",{});c+=chart(50,104,378,50,0.6,"#8B8B93")+lanes(54,154,370,50,3);c+=`<line x1="250" y1="98" x2="250" y2="206" stroke="#B4B4BC" stroke-dasharray="3 3"/>`;
+c+=box(50,214,378,140,"ТАБЛИЦА",{});c+=rows(52,232,374,120,8,{cols:[30,120,200,260,320],hl:3});
+c+=box(434,36,158,318,"КОНТЕКСТ. ПАНЕЛЬ",{fs:10,stroke:"#5A4A17"});c+=rows(438,56,150,120,6,{bars:2});c+=box(440,184,146,60,"карточки",{});c+=rows(438,252,150,98,5,{cols:[40,90]});
+document.getElementById("c").innerHTML=c;
+// ---- criteria (same scores as 08 §5) ----
+const CR=[["8 ответов без прокрутки (04 §2)",[5,7,6],"/8"],["Плотность данных",[4,5,2]],["Ответ за один взгляд пилоту",[4,2,3]],["Обучаемость",[4,2,4]],["Место для диапазонов и объяснений",[2,3,5]],["Стоимость в WPF без библиотек (больше = дешевле)",[3,1,4]]];
+["ca","cb","cc"].forEach((id,ci)=>{let h="";CR.forEach(r=>{const v=r[1][ci];h+=`<div class="k">${r[0]}</div><div class="v">`;if(r[2])h+=`<b style="color:var(--text)">${v}${r[2]}</b>`;else{h+=`<span class="meter">${[1,2,3,4,5].map(k=>`<i class="${k<=v?"on":""}"></i>`).join("")}</span>`;}h+=`</div>`;});document.getElementById(id).innerHTML=h;});
+// ---- mix mini layout ----
+let m="";const tg=(x,y,t)=>`<rect x="${x}" y="${y}" width="16" height="16" rx="3" fill="${G}"/><text x="${x+8}" y="${y+12}" fill="#1B1500" font-size="10.5" font-weight="800" text-anchor="middle">${t}</text>`;
+m+=box(6,6,1246,18,"S-01 полоса состояния гонки · свежесть · запись · наша позиция",{fill:"#26272D",fs:10})+tg(1230,7,"A");
+m+=box(6,28,26,134,"",{fill:"#101013"});for(let i=0;i<6;i++)m+=`<rect x="11" y="${34+i*20}" width="16" height="14" rx="2" fill="${i===1?"#3A3216":"#2A2B31"}" stroke="${i===1?G:S}"/>`;m+=tg(10,145,"C");
+m+=box(36,28,760,82,"S-02 таймингова таблица · пресет «Стратегия» · закреплённые колонки",{fs:10});m+=rows(38,44,756,64,6,{cols:[24,60,170,250,330,420,520,620,700],hl:2});m+=tg(776,30,"A");
+m+=box(36,114,760,48,"S-06 стинты + S-08 темп · общая ось · перекрестие",{fs:10});m+=lanes(150,128,640,32,2);m+=tg(776,116,"C");
+m+=box(800,28,452,62,"S-03 стратегическая сводка · Net · «почему изменилось»",{fs:10});m+=rows(804,44,444,44,4,{bars:3});
+m+=box(800,94,452,30,"S-04 очередь Пит-уолла · клавиши 1–0",{fs:10,stroke:"#23474F"})+tg(1232,98,"B");
+m+=box(800,128,452,34,"S-05 выбранная команда (контекстная панель)",{fs:10,stroke:"#5A4A17"})+tg(1232,132,"C");
+m+=`<text x="430" y="20" fill="#8B8B93" font-size="10" font-weight="700"></text>`;
+document.getElementById("m").innerHTML=m;
+</script>
+</body>
+</html>
