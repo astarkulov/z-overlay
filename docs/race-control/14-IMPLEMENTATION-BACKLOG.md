@@ -330,7 +330,7 @@ flowchart LR
 Тесты Category=RealData без каталога .ibt становятся SKIPPED, а не PASSED.
 
 - **Входы:** [12 §1](12-TEST-PLAN.md)
-- **Создаёт:** `tests/ApexHUD.Tests/Support/TestStatus.cs`
+- **Создаёт:** `tests/ApexHUD.Tests/Support/TestStatus.cs`, `tests/ApexHUD.Tests/Support/TestStatusTests.cs`
 - **Меняет:** `tests/ApexHUD.Tests/CornerSpeedRealDataTests.cs`, `tests/ApexHUD.Tests/FuelRealDataTests.cs`, `tests/ApexHUD.Tests/PitStateRealDataTests.cs`, `tests/ApexHUD.Tests/RelativeRealDataTests.cs`, `tests/ApexHUD.Tests/TrackMapRealDataTests.cs`, `tests/ApexHUD.Tests/ApexHUD.Tests.csproj`
 - **Выходы:** механизм SKIPPED для всех следующих тестов с отсутствующими входными данными
 - **Тесты:** существующие RealData-тесты: с каталогом — выполняются как раньше, без каталога — SKIPPED
@@ -339,6 +339,7 @@ flowchart LR
 - **Нужен пользователь:** Q-03 — тестовый пакет Xunit.SkippableFact. Без ответа: без пакета: помощник TestStatus, csproj не меняется
 
 Готово, когда:
+- доработка (решение оркестратора, DL-010): тест SkipReportingMessageBus с поддельной шиной — только TestSkippedException становится Skipped, любое другое исключение остаётся FAILED; FuelRealDataTests при каталоге без пригодных .ibt — SKIPPED, а не пустой PASSED; docs/TESTING.md описывает новое поведение
 - без каталога .ibt — SKIPPED в trx (пакет) или в TestResults/status.json (помощник)
 - число тестов фазы 2 не уменьшилось, ни одна проверка не ослаблена
 - csproj меняется, только если пользователь разрешил пакет
@@ -1128,6 +1129,7 @@ Race Control работает внутри ApexHUD: хост потоков, н�
 - **Риски:** R-12
 
 Готово, когда:
+- детектор заявлений ComplianceText ловит и формы «ApexHUD безопасен», «your account is safe», «approved for use in iRacing» (замечание проверки COMP-03)
 - C-01…C-10 зелёные
 - нет команд в iRacing, сети, новых P/Invoke, новых мест записи файлов
 - 02 меняется, только если найдено расхождение

@@ -129,14 +129,14 @@
       "goal": "Тесты Category=RealData без каталога .ibt становятся SKIPPED, а не PASSED.",
       "inputs": ["12 §1"],
       "files": {
-        "create": ["tests/ApexHUD.Tests/Support/TestStatus.cs"],
+        "create": ["tests/ApexHUD.Tests/Support/TestStatus.cs", "tests/ApexHUD.Tests/Support/TestStatusTests.cs"],
         "modify": ["tests/ApexHUD.Tests/CornerSpeedRealDataTests.cs", "tests/ApexHUD.Tests/FuelRealDataTests.cs", "tests/ApexHUD.Tests/PitStateRealDataTests.cs", "tests/ApexHUD.Tests/RelativeRealDataTests.cs", "tests/ApexHUD.Tests/TrackMapRealDataTests.cs", "tests/ApexHUD.Tests/ApexHUD.Tests.csproj"]
       },
       "sharedEdits": [],
       "outputs": ["механизм SKIPPED для всех следующих тестов с отсутствующими входными данными"],
       "tests": ["существующие RealData-тесты: с каталогом — выполняются как раньше, без каталога — SKIPPED"],
       "ac": ["AC-M-14"],
-      "done": ["без каталога .ibt — SKIPPED в trx (пакет) или в TestResults/status.json (помощник)", "число тестов фазы 2 не уменьшилось, ни одна проверка не ослаблена", "csproj меняется, только если пользователь разрешил пакет"],
+      "done": ["доработка (решение оркестратора, DL-010): тест SkipReportingMessageBus с поддельной шиной — только TestSkippedException становится Skipped, любое другое исключение остаётся FAILED; FuelRealDataTests при каталоге без пригодных .ibt — SKIPPED, а не пустой PASSED; docs/TESTING.md описывает новое поведение", "без каталога .ibt — SKIPPED в trx (пакет) или в TestResults/status.json (помощник)", "число тестов фазы 2 не уменьшилось, ни одна проверка не ослаблена", "csproj меняется, только если пользователь разрешил пакет"],
       "risks": [], "needsUser": { "question": "Q-03", "what": "тестовый пакет Xunit.SkippableFact", "default": "без пакета: помощник TestStatus, csproj не меняется", "decision": "2026-12-06: пакет разрешён только в тестовом проекте после проверки безопасности (издатель, лицензия, нет нативного кода и скриптов установки) и совместимости с версией xunit проекта; несовместим — помощник TestStatus" }
     },
     {
@@ -631,7 +631,7 @@
       "outputs": ["C-06: статическая проверка и STA-проверка стилей окна"],
       "tests": ["T-COMP-06", "T-COMP-01…10"],
       "ac": ["AC-M-18", "AC-M-19"],
-      "done": ["C-01…C-10 зелёные", "нет команд в iRacing, сети, новых P/Invoke, новых мест записи файлов", "02 меняется, только если найдено расхождение", "журнал MVP пишет только в каталог 06 §2 (поправка A, согласовано пользователем 2026-12-06); место записи внесено в 02 §4"],
+      "done": ["детектор заявлений ComplianceText ловит и формы «ApexHUD безопасен», «your account is safe», «approved for use in iRacing» (замечание проверки COMP-03)", "C-01…C-10 зелёные", "нет команд в iRacing, сети, новых P/Invoke, новых мест записи файлов", "02 меняется, только если найдено расхождение", "журнал MVP пишет только в каталог 06 §2 (поправка A, согласовано пользователем 2026-12-06); место записи внесено в 02 §4"],
       "risks": ["R-12"], "needsUser": null
     },
     {
