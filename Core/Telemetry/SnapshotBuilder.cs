@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
 using ApexHUD.Core.Diagnostics;
+using ApexHUD.Core.RaceControl.Contracts;
 using ApexHUD.Core.Telemetry.Engines;
 using ApexHUD.Core.Telemetry.Sdk;
 using ApexHUD.Core.Telemetry.TrackMap;
@@ -31,6 +32,13 @@ public sealed class BuildOptions
     /// synthetic, and the simulator does not produce real geometry. A stored map is still shown for any source.
     /// </summary>
     public bool LearnTrackMap { get; set; }
+    /// <summary>
+    /// Extract Race Control events into <see cref="SnapshotBuilder.Events"/> (05 §5). True only while
+    /// <c>RaceControlHost</c> runs; a recording indexer uses its own builder. When false, <c>Build</c> behaves and
+    /// allocates exactly as without Race Control (R-01). Extraction itself arrives with TEL-03; until then the buffer
+    /// stays empty in both modes.
+    /// </summary>
+    public bool EmitRaceEvents { get; set; }
 }
 
 /// <summary>
@@ -59,6 +67,16 @@ public sealed class SnapshotBuilder
     public SnapshotBuilder() => _gapModel = new RelativeGapModel(_timing);
 
     private readonly PitStateTracker _pits = new();
+
+    private RaceEventBuffer? _events;
+
+    /// <summary>
+    /// Race Control events of the last <see cref="Build"/> call (05 §5): cleared at the start of every <c>Build</c>
+    /// (also for a duplicate tick), filled only when <see cref="BuildOptions.EmitRaceEvents"/> is set, read by
+    /// <c>TelemetryService</c> after <c>Build</c> on the telemetry thread. Created on first access, so a builder that never
+    /// emits events allocates nothing for it.
+    /// </summary>
+    public RaceEventBuffer Events => _events ??= new RaceEventBuffer();
 
     /// <summary>Track map learner owned by the telemetry service (null = no track map). Telemetry thread only.</summary>
     public TrackMapLearner? MapLearner { get; set; }
@@ -252,6 +270,7 @@ public sealed class SnapshotBuilder
     /// </summary>
     public TelemetrySnapshot? Build(TelemetryFrame frame, BuildOptions opt)
     {
+        _events?.Clear(); // events belong to one Build call; a duplicate tick must not re-deliver the previous frame's
         if (frame.Tick == _lastTick && _lastTick != int.MinValue)
         {
             Diagnostics.FramesSkippedDuplicate++;
