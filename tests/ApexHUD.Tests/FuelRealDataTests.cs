@@ -102,14 +102,13 @@ public class FuelRealDataTests
         return m.Success ? double.Parse(m.Groups[1].Value, CultureInfo.InvariantCulture) : double.NaN;
     }
 
-    [Fact]
+    [SkippableFact]
     public void Session_end_rules_and_refuel_rates_from_real_recordings()
     {
         string dir = TrackMapRealDataTests.TelemetryDirectory();
         if (!Directory.Exists(dir))
         {
-            _out.WriteLine("SKIPPED (not a failure): no iRacing telemetry folder on this machine");
-            return;
+            TestStatus.Skip("no iRacing telemetry folder on this machine");
         }
         var files = Directory.EnumerateFiles(dir, "*.ibt").Select(p => new FileInfo(p))
             .Where(f => f.Length is >= MinBytes and <= MaxBytes).OrderByDescending(f => f.Length).ToList();
@@ -285,14 +284,13 @@ public class FuelRealDataTests
     /// covering the next lap in ≥ 75 % of laps (the maximum of 6 i.i.d. laps covers the 7th with probability 6/7),
     /// and every measured flow within 3 % of the independent reading.
     /// </summary>
-    [Fact]
+    [SkippableFact]
     public void Burn_prediction_and_refuel_flow_on_real_recordings()
     {
         string dir = TrackMapRealDataTests.TelemetryDirectory();
         if (!Directory.Exists(dir))
         {
-            _out.WriteLine("SKIPPED (not a failure): no iRacing telemetry folder on this machine");
-            return;
+            TestStatus.Skip("no iRacing telemetry folder on this machine");
         }
         var files = Directory.EnumerateFiles(dir, "*.ibt").Select(p => new FileInfo(p))
             .Where(f => f.Length is >= MinBytes and <= MaxBytes).OrderByDescending(f => f.Length).ToList();
@@ -427,8 +425,7 @@ public class FuelRealDataTests
 
         if (avgErr.Count < 100)
         {
-            _out.WriteLine("INCONCLUSIVE (not a failure): fewer than 100 scored laps on this machine");
-            return;
+            TestStatus.Skip("INCONCLUSIVE: fewer than 100 scored laps on this machine");
         }
         var sorted = avgErr.OrderBy(x => x).ToList();
         Assert.True(sorted[sorted.Count / 2] <= 0.03, $"median AVG error {sorted[sorted.Count / 2] * 100:0.00} % > 3 %");

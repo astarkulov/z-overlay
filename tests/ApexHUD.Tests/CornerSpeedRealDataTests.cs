@@ -94,14 +94,13 @@ public class CornerSpeedRealDataTests
         return res;
     }
 
-    [Fact]
+    [SkippableFact]
     public void Lap_distance_speed_versus_real_speed_at_corner_minima()
     {
         string dir = TrackMapRealDataTests.TelemetryDirectory();
         if (!Directory.Exists(dir))
         {
-            _out.WriteLine("SKIPPED (not a failure): no iRacing telemetry folder on this machine");
-            return;
+            TestStatus.Skip("no iRacing telemetry folder on this machine");
         }
         var files = Directory.EnumerateFiles(dir, "*.ibt").Select(p => new FileInfo(p))
             .Where(f => f.Length is >= MinBytes and <= MaxBytes).OrderByDescending(f => f.Length).ToList();
@@ -153,8 +152,7 @@ public class CornerSpeedRealDataTests
         _out.WriteLine($"corners slower than 100 km/h: median {P(slowErr, 0.5):0.0}, p10 {P(slowErr, 0.1):0.0}, p90 {P(slowErr, 0.9):0.0}; |error| > 2 km/h: {Share(slowErr, 2):P0}, > 5 km/h: {Share(slowErr, 5):P0}");
         if (err.Count < 200)
         {
-            _out.WriteLine("INCONCLUSIVE: fewer than 200 corners");
-            return;
+            TestStatus.Skip("INCONCLUSIVE: fewer than 200 corners");
         }
         // The decision this measurement supports: lap-distance speed is not the car's speed at a corner minimum.
         // If this ever stops holding, opponents' corner speeds could be shown again (as estimates).
@@ -166,14 +164,13 @@ public class CornerSpeedRealDataTests
     /// real lowest Speed since the previous corner was finished — computed here from the raw channel. A difference
     /// means the corner's stretch (taken from the reference lap) missed where this lap was really slowest.
     /// </summary>
-    [Fact]
+    [SkippableFact]
     public void Tracker_corner_minimums_on_real_laps_are_the_real_minimums()
     {
         string dir = TrackMapRealDataTests.TelemetryDirectory();
         if (!Directory.Exists(dir))
         {
-            _out.WriteLine("SKIPPED (not a failure): no iRacing telemetry folder on this machine");
-            return;
+            TestStatus.Skip("no iRacing telemetry folder on this machine");
         }
         var files = Directory.EnumerateFiles(dir, "*.ibt").Select(p => new FileInfo(p))
             .Where(f => f.Length is >= MinBytes and <= MaxBytes).OrderByDescending(f => f.Length).ToList();
@@ -281,8 +278,7 @@ public class CornerSpeedRealDataTests
         _out.WriteLine($"lap's slowest point since the previous corner: in the stretch {captured}, within 50 m outside it {justOutside} ({(judged > 0 ? justOutside / (double)judged : 0):P1}), elsewhere on the approach {betweenCorners}; segments with pit/off-track/yellow {uncleanSegment}");
         if (passes < 500)
         {
-            _out.WriteLine("INCONCLUSIVE: fewer than 500 comparable passes");
-            return;
+            TestStatus.Skip("INCONCLUSIVE: fewer than 500 comparable passes");
         }
         Assert.Equal(passes, exact);
         Assert.True(justOutside <= judged * 0.02, $"{justOutside} of {judged} passes had their slowest point just outside the corner stretch");
