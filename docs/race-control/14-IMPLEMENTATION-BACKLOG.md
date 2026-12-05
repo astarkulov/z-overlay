@@ -14,23 +14,27 @@
 | [QA-02](#qa-02) | Честный пропуск RealData-тестов | QA | M0 | S | — | Q-03 |
 | [QA-03](#qa-03) | Расширения симулятора | QA | M0 | L | — | — |
 | [PIT-02](#pit-02) | Наблюдение заправки своей машины | PIT | M0 | S | — | — |
+| [MATH-06](#math-06) | Оракулы пограничных случаев стратегии (поправка B) | MATH | M0 | M | — | — |
 | [TEL-01](#tel-01) | Канал событий и поверхность SnapshotBuilder | TEL | M1 | M | CORE-01 | — |
 | [TEL-02](#tel-02) | Ключи YAML, ожидающие круги, режим реплея | TEL | M1 | M | CORE-01 | — |
 | [PIT-01](#pit-01) | События пит-визитов | PIT | M1 | M | CORE-01 | — |
 | [HIST-01](#hist-01) | Редьюсеры истории (ядро) | HIST | M1 | L | CORE-01 | — |
-| [MATH-01](#math-01) | Темп, позиция, остановки | MATH | M1 | L | CORE-01 | — |
+| [MATH-01](#math-01) | Темп, позиция, остановки | MATH | M1 | L | CORE-01, MATH-06 | — |
 | [UI-01](#ui-01) | Окно Race Control и оболочка | UI | M1 | L | CORE-01 | — |
 | [INT-02](#int-02) | Компоновщик и очередь наблюдений | INT | M1 | M | CORE-01 | — |
+| [STOR-01](#stor-01) | Журнал .rcj | STOR | M1 | L | CORE-01 | — |
 | [TEL-03](#tel-03) | Извлечение событий в SnapshotBuilder | TEL | M2 | L | TEL-01, TEL-02, PIT-01, PIT-02, QA-03 | — |
 | [HIST-02](#hist-02) | Ручные отметки и шины | HIST | M2 | M | HIST-01 | — |
 | [HIST-03](#hist-03) | Поток истории и линии времени (в памяти) | HIST | M2 | L | HIST-01, TEL-01 | — |
-| [PIT-03](#pit-03) | Потеря на пите и аномалии стоянки | PIT | M2 | M | CORE-01 | — |
+| [PIT-03](#pit-03) | Потеря на пите и аномалии стоянки | PIT | M2 | M | CORE-01, MATH-06 | — |
 | [UI-02](#ui-02) | Advanced Live Timing | UI | M2 | L | UI-01 | — |
 | [UI-03](#ui-03) | Pit Wall | UI | M2 | L | UI-01 | — |
 | [VIZ-01](#viz-01) | Stint Timeline, карта, темп (MVP) | VIZ | M2 | L | UI-01 | — |
+| [STOR-05](#stor-05) | Манифест и базовое восстановление (MVP) | STOR | M2 | M | STOR-01 | — |
 | [TEL-04](#tel-04) | Интеграция TelemetryService | TEL | M3 | M | TEL-01 | — |
-| [MATH-02](#math-02) | Чистая позиция, алерты, поток стратегии | MATH | M3 | L | MATH-01, PIT-03, HIST-01 | — |
+| [MATH-02](#math-02) | Чистая позиция, алерты, поток стратегии | MATH | M3 | L | MATH-01, PIT-03, HIST-01, MATH-06 | — |
 | [UI-04](#ui-04) | Overview, Strategy, Teams, Events и Strategist | UI | M3 | L | UI-02, UI-03, VIZ-01 | — |
+| [HIST-06](#hist-06) | Журнал в потоке истории (MVP) | HIST | M3 | M | HIST-03, STOR-05 | — |
 | [INT-01](#int-01) | Хост, настройки, App, горячая клавиша | INT | M4 | L | TEL-03, TEL-04, HIST-02, HIST-03, MATH-02, INT-02, UI-01 | — |
 | [QA-04](#qa-04) | Сценарии MVP сквозь конвейер | QA | M4 | L | TEL-03, TEL-04, HIST-02, HIST-03, MATH-02, PIT-03, INT-02, QA-03 | — |
 | [UI-05](#ui-05) | Hub: вход в Race Control и оговорка | UI | M5 | S | INT-01, COMP-03 | — |
@@ -38,9 +42,12 @@
 | [QA-05](#qa-05) | Харнесс снимков Race Control | QA | M5 | M | INT-01, UI-04 | Q-04 |
 | [QA-07M](#qa-07m) | Мутации MVP | QA | M5 | M | TEL-03, TEL-04, HIST-02, HIST-03, MATH-02, PIT-03, INT-02, QA-04 | — |
 | [PERF-01](#perf-01) | Бюджеты MVP (класс A) | PERF | M5 | M | QA-04 | — |
-| [COMP-02M](#comp-02m) | Гейт MVP и C-06 | COMP | M6 | S | UI-05, INT-03, QA-05, QA-07M, PERF-01 | — |
+| [INT-08](#int-08) | Хост: явная запись и восстановление (MVP) | INT | M5 | M | INT-01, HIST-06 | — |
+| [UI-09](#ui-09) | Запись истории и сохранность отметок в окне | UI | M5 | S | UI-04, INT-01, HIST-06 | — |
+| [COMP-02M](#comp-02m) | Гейт MVP и C-06 | COMP | M6 | S | UI-05, INT-03, QA-05, QA-07M, PERF-01, INT-08, UI-09 | — |
 | [PERF-03](#perf-03) | Стоимость UI: B-09, B-10 | PERF | M6 | S | QA-05 | Q-04 |
-| [QA-08M](#qa-08m) | Отчёт MVP | QA | M7 | S | COMP-02M, PERF-03, QA-07M, PERF-01, QA-04, QA-02 | — |
+| [QA-11](#qa-11) | Сценарии хранения и потерь MVP | QA | M6 | M | INT-08, UI-09, QA-04 | — |
+| [QA-08M](#qa-08m) | Отчёт MVP | QA | M7 | S | COMP-02M, PERF-03, QA-07M, PERF-01, QA-04, QA-02, QA-11 | — |
 | [ACC-M](#acc-m) | Приёмка MVP | ORCH | M8 | S | QA-08M | ACC-M |
 | [CORE-02](#core-02) | Контракты Advanced | CORE | A0 | M | ACC-M | — |
 | [MATH-03](#math-03) | Прогноз финиша | MATH | A1 | L | CORE-02 | — |
@@ -58,19 +65,18 @@
 | [QA-08A](#qa-08a) | Отчёт Advanced | QA | A4 | S | PERF-05, QA-07A, COMP-02A | — |
 | [ACC-A](#acc-a) | Приёмка Advanced | ORCH | A5 | S | QA-08A | ACC-A |
 | [CORE-03](#core-03) | Контракты Hardening | CORE | H0 | M | ACC-A | — |
-| [STOR-01](#stor-01) | Журнал .rcj | STOR | H1 | L | CORE-03 | — |
 | [RPL-01](#rpl-01) | RecordingId и группы записей | RPL | H1 | M | CORE-03 | — |
 | [QA-06](#qa-06) | Гонки 24 и 48 часов | QA | H1 | M | CORE-03 | — |
 | [DPI-01](#dpi-01) | DPI: проверка режима и opt-in PerMonitorV2 | INT | H1 | L | CORE-03 | Q-06 |
-| [STOR-02](#stor-02) | Чекпоинты, манифест, восстановление | STOR | H2 | L | STOR-01 | — |
+| [STOR-02](#stor-02) | Чекпоинты, манифест, восстановление | STOR | H2 | L | CORE-03, STOR-05 | — |
 | [RPL-02](#rpl-02) | RecordingGroupSource | RPL | H2 | M | RPL-01 | — |
 | [HIST-05](#hist-05) | Пространство IracingReplay | HIST | H2 | M | CORE-03 | — |
 | [PERF-04](#perf-04) | Окно Race Control в отдельном STA-потоке (условная) | PERF | H2 | M | CORE-03, PERF-03 | — |
-| [HIST-04](#hist-04) | Журнал и восстановление в потоке истории | HIST | H3 | L | STOR-02 | — |
+| [HIST-04](#hist-04) | Журнал и восстановление в потоке истории | HIST | H3 | L | STOR-02, HIST-06 | — |
 | [STOR-03](#stor-03) | Архив, хранение, Корзина | STOR | H3 | M | STOR-02 | — |
 | [TEL-05](#tel-05) | Группы записей в TelemetryService | TEL | H3 | M | RPL-02 | — |
 | [RPL-03](#rpl-03) | Горизонт H и перемотка истории записи | RPL | H3 | L | RPL-02, STOR-02 | — |
-| [INT-04](#int-04) | Хост: запись, восстановление, плейбек | INT | H4 | L | HIST-04, STOR-03, RPL-03, TEL-05, HIST-05 | — |
+| [INT-04](#int-04) | Хост: запись, восстановление, плейбек | INT | H4 | L | HIST-04, STOR-03, RPL-03, TEL-05, HIST-05, INT-08 | — |
 | [RPL-04](#rpl-04) | Индексатор записей | RPL | H4 | M | RPL-03 | — |
 | [UI-08](#ui-08) | История, справка, индикатор линии времени | UI | H5 | L | INT-04, RPL-04 | — |
 | [PERF-02](#perf-02) | Бюджеты 24–48 часов | PERF | H5 | M | INT-04, RPL-04, QA-06 | Q-04 |
@@ -86,7 +92,7 @@
 
 Объём — [04 §9 (MVP)](04-PRODUCT-REQUIREMENTS.md). Приёмка — [15 §2, 15 §5](15-ACCEPTANCE-CRITERIA.md), задача ACC-M.
 
-Критический путь стадии (17 ед.): CORE-01 → HIST-01 → HIST-03 → INT-01 → QA-05 → COMP-02M → QA-08M → ACC-M.
+Критический путь стадии (18 ед.): CORE-01 → HIST-01 → HIST-03 → INT-01 → INT-08 → QA-11 → QA-08M → ACC-M.
 
 ```mermaid
 flowchart LR
@@ -97,6 +103,7 @@ flowchart LR
     QA_02["QA-02 · S"]
     QA_03["QA-03 · L"]
     PIT_02["PIT-02 · S"]
+    MATH_06["MATH-06 · M"]
   end
   subgraph M1["M1"]
     TEL_01["TEL-01 · M"]
@@ -106,6 +113,7 @@ flowchart LR
     MATH_01["MATH-01 · L"]
     UI_01["UI-01 · L"]
     INT_02["INT-02 · M"]
+    STOR_01["STOR-01 · L"]
   end
   subgraph M2["M2"]
     TEL_03["TEL-03 · L"]
@@ -115,11 +123,13 @@ flowchart LR
     UI_02["UI-02 · L"]
     UI_03["UI-03 · L"]
     VIZ_01["VIZ-01 · L"]
+    STOR_05["STOR-05 · M"]
   end
   subgraph M3["M3"]
     TEL_04["TEL-04 · M"]
     MATH_02["MATH-02 · L"]
     UI_04["UI-04 · L"]
+    HIST_06["HIST-06 · M"]
   end
   subgraph M4["M4"]
     INT_01["INT-01 · L"]
@@ -131,10 +141,13 @@ flowchart LR
     QA_05["QA-05 · M"]
     QA_07M["QA-07M · M"]
     PERF_01["PERF-01 · M"]
+    INT_08["INT-08 · M"]
+    UI_09["UI-09 · S"]
   end
   subgraph M6["M6"]
     COMP_02M["COMP-02M · S"]
     PERF_03["PERF-03 · S"]
+    QA_11["QA-11 · M"]
   end
   subgraph M7["M7"]
     QA_08M["QA-08M · S"]
@@ -147,8 +160,10 @@ flowchart LR
   CORE_01 --> PIT_01
   CORE_01 --> HIST_01
   CORE_01 --> MATH_01
+  MATH_06 --> MATH_01
   CORE_01 --> UI_01
   CORE_01 --> INT_02
+  CORE_01 --> STOR_01
   TEL_01 --> TEL_03
   TEL_02 --> TEL_03
   PIT_01 --> TEL_03
@@ -158,16 +173,21 @@ flowchart LR
   HIST_01 --> HIST_03
   TEL_01 --> HIST_03
   CORE_01 --> PIT_03
+  MATH_06 --> PIT_03
   UI_01 --> UI_02
   UI_01 --> UI_03
   UI_01 --> VIZ_01
+  STOR_01 --> STOR_05
   TEL_01 --> TEL_04
   MATH_01 --> MATH_02
   PIT_03 --> MATH_02
   HIST_01 --> MATH_02
+  MATH_06 --> MATH_02
   UI_02 --> UI_04
   UI_03 --> UI_04
   VIZ_01 --> UI_04
+  HIST_03 --> HIST_06
+  STOR_05 --> HIST_06
   TEL_03 --> INT_01
   TEL_04 --> INT_01
   HIST_02 --> INT_01
@@ -197,21 +217,32 @@ flowchart LR
   INT_02 --> QA_07M
   QA_04 --> QA_07M
   QA_04 --> PERF_01
+  INT_01 --> INT_08
+  HIST_06 --> INT_08
+  UI_04 --> UI_09
+  INT_01 --> UI_09
+  HIST_06 --> UI_09
   UI_05 --> COMP_02M
   INT_03 --> COMP_02M
   QA_05 --> COMP_02M
   QA_07M --> COMP_02M
   PERF_01 --> COMP_02M
+  INT_08 --> COMP_02M
+  UI_09 --> COMP_02M
   QA_05 --> PERF_03
+  INT_08 --> QA_11
+  UI_09 --> QA_11
+  QA_04 --> QA_11
   COMP_02M --> QA_08M
   PERF_03 --> QA_08M
   QA_07M --> QA_08M
   PERF_01 --> QA_08M
   QA_04 --> QA_08M
   QA_02 --> QA_08M
+  QA_11 --> QA_08M
   QA_08M --> ACC_M
   classDef crit stroke-width:3px
-  class CORE_01,HIST_01,HIST_03,INT_01,QA_05,COMP_02M,QA_08M,ACC_M crit
+  class CORE_01,HIST_01,HIST_03,INT_01,INT_08,QA_11,QA_08M,ACC_M crit
 ```
 
 Жирная рамка — критический путь. Зависимости от прошлой стадии не показаны: каждая стадия начинается после приёмки предыдущей.
@@ -222,16 +253,16 @@ flowchart LR
 
 #### CORE-01. Контракты MVP
 
-`CORE` · размер L · зависит от: — · параллельно с: COMP-01, COMP-03, QA-02, QA-03, PIT-02
+`CORE` · размер L · зависит от: — · параллельно с: COMP-01, COMP-03, QA-02, QA-03, PIT-02, MATH-06
 
 Зафиксировать типы, через которые работают все потоки: конверт и каталог событий, полезные нагрузки, идентичность, происхождение и свежесть, буфер кадра, канал, представления, команды, состояние истории, снимок стратегии, кадр компоновщика. Только типы и инварианты.
 
-- **Входы:** [05 §3](05-SYSTEM-ARCHITECTURE.md), [05 §4](05-SYSTEM-ARCHITECTURE.md), [05 §6.1](05-SYSTEM-ARCHITECTURE.md), [05 §7](05-SYSTEM-ARCHITECTURE.md), [05 §12](05-SYSTEM-ARCHITECTURE.md), [06 §4](06-DATA-MODEL-AND-STORAGE.md), [06 §5](06-DATA-MODEL-AND-STORAGE.md), [03 §2](03-SDK-CAPABILITY-MATRIX.md), [04 §3](04-PRODUCT-REQUIREMENTS.md), [04 §5](04-PRODUCT-REQUIREMENTS.md), [04 §6.1](04-PRODUCT-REQUIREMENTS.md), [07 §1](07-STRATEGY-MATHEMATICS.md)
-- **Создаёт:** `Core/RaceControl/Contracts/RaceEvent.cs`, `Core/RaceControl/Contracts/RaceEventKind.cs`, `Core/RaceControl/Contracts/Payloads.cs`, `Core/RaceControl/Contracts/Identity.cs`, `Core/RaceControl/Contracts/ValueOrigin.cs`, `Core/RaceControl/Contracts/RaceEventBuffer.cs`, `Core/RaceControl/Contracts/IRaceEventChannel.cs`, `Core/RaceControl/Contracts/Views.cs`, `Core/RaceControl/Contracts/LiveRaceSample.cs`, `Core/RaceControl/Contracts/Commands.cs`, `Core/RaceControl/Contracts/HistoryState.cs`, `Core/RaceControl/Contracts/StrategySnapshot.cs`, `Core/RaceControl/Contracts/RaceControlFrame.cs`, `tests/ApexHUD.Tests/RaceControl/Contracts/ContractTests.cs`
+- **Входы:** [05 §3](05-SYSTEM-ARCHITECTURE.md), [05 §4](05-SYSTEM-ARCHITECTURE.md), [05 §6.1](05-SYSTEM-ARCHITECTURE.md), [05 §7](05-SYSTEM-ARCHITECTURE.md), [05 §7.5](05-SYSTEM-ARCHITECTURE.md), [05 §12](05-SYSTEM-ARCHITECTURE.md), [06 §4](06-DATA-MODEL-AND-STORAGE.md), [06 §5](06-DATA-MODEL-AND-STORAGE.md), [06 §14](06-DATA-MODEL-AND-STORAGE.md), [03 §2](03-SDK-CAPABILITY-MATRIX.md), [04 §3](04-PRODUCT-REQUIREMENTS.md), [04 §5](04-PRODUCT-REQUIREMENTS.md), [04 §6.1](04-PRODUCT-REQUIREMENTS.md), [04 §10](04-PRODUCT-REQUIREMENTS.md), [07 §1](07-STRATEGY-MATHEMATICS.md), [10 §12](10-UI-UX-SPECIFICATION.md)
+- **Создаёт:** `Core/RaceControl/Contracts/RaceEvent.cs`, `Core/RaceControl/Contracts/RaceEventKind.cs`, `Core/RaceControl/Contracts/Payloads.cs`, `Core/RaceControl/Contracts/Identity.cs`, `Core/RaceControl/Contracts/ValueOrigin.cs`, `Core/RaceControl/Contracts/RaceEventBuffer.cs`, `Core/RaceControl/Contracts/IRaceEventChannel.cs`, `Core/RaceControl/Contracts/Views.cs`, `Core/RaceControl/Contracts/LiveRaceSample.cs`, `Core/RaceControl/Contracts/Commands.cs`, `Core/RaceControl/Contracts/HistoryState.cs`, `Core/RaceControl/Contracts/StrategySnapshot.cs`, `Core/RaceControl/Contracts/RaceControlFrame.cs`, `Core/RaceControl/Contracts/Persistence.cs`, `tests/ApexHUD.Tests/RaceControl/Contracts/ContractTests.cs`
 - **Меняет:** —
 - **Выходы:** Contracts v1 — заморожены до A0; поле, которого не хватает исполнителю, добавляет только CORE-задача
 - **Тесты:** ContractTests: размер RaceEventDraft фиксирован; значения enum заданы явными числами; естественные ключи 05 §4.2 различают дубликаты; RaceEventBuffer не аллоцирует при записи
-- **Критерии приёмки:** AC-M-01, AC-M-05
+- **Критерии приёмки:** AC-M-01, AC-M-05, AC-M-20, AC-M-21
 - **Риски:** R-09
 
 Готово, когда:
@@ -241,12 +272,15 @@ flowchart LR
 - каждой отметке PW-01…PW-10 соответствует значение ObservationKind
 - нет логики потоков, IO и времени системы
 - XML-комментарии ссылаются на разделы документов
+- поправка A (06 §14): Persistence.cs — JournalPosition, минимальный RaceManifest (TimelineId, RaceKey, статус Active/Closed/Recovered/Aborted/Incomplete, formatVersion), DurabilityState отметки (Pending, Durable, Failed, MemoryOnly) в представлении отметки, команда SetHistoryRecording, состояние записи в HistoryState (Off, Recording, MemoryOnly с причиной)
+- поправка C (05 §7.5): состояние канала содержит накопленный разрыв (from/to ExtractorSeq и SessionTime, dropped u64, SourceGeneration); HistoryState различает линию Incomplete с причиной
+- поправка E (10 §12): в Views — DensityMode (Compact, Comfortable, Large); числа в RowModel без форматирования (форматирует UI)
 
 <a id="comp-01"></a>
 
 #### COMP-01. Гейт соответствия C-01…C-10 (без C-06)
 
-`COMP` · размер M · зависит от: — · параллельно с: CORE-01, COMP-03, QA-02, QA-03, PIT-02
+`COMP` · размер M · зависит от: — · параллельно с: CORE-01, COMP-03, QA-02, QA-03, PIT-02, MATH-06
 
 Автоматические проверки 02 §7.1 в обычном прогоне CI.
 
@@ -270,7 +304,7 @@ flowchart LR
 
 #### COMP-03. Оговорка о правилах iRacing
 
-`COMP` · размер S · зависит от: — · параллельно с: CORE-01, COMP-01, QA-02, QA-03, PIT-02
+`COMP` · размер S · зависит от: — · параллельно с: CORE-01, COMP-01, QA-02, QA-03, PIT-02, MATH-06
 
 Текст об остаточном риске для README и окна «О программе», без заявлений об одобрении.
 
@@ -291,7 +325,7 @@ flowchart LR
 
 #### QA-02. Честный пропуск RealData-тестов
 
-`QA` · размер S · зависит от: — · параллельно с: CORE-01, COMP-01, COMP-03, QA-03, PIT-02
+`QA` · размер S · зависит от: — · параллельно с: CORE-01, COMP-01, COMP-03, QA-03, PIT-02, MATH-06
 
 Тесты Category=RealData без каталога .ibt становятся SKIPPED, а не PASSED.
 
@@ -313,7 +347,7 @@ flowchart LR
 
 #### QA-03. Расширения симулятора
 
-`QA` · размер L · зависит от: — · параллельно с: CORE-01, COMP-01, COMP-03, QA-02, PIT-02
+`QA` · размер L · зависит от: — · параллельно с: CORE-01, COMP-01, COMP-03, QA-02, PIT-02, MATH-06
 
 Симулятор порождает всё, что нужно сценариям SC-01…SC-22.
 
@@ -339,7 +373,7 @@ flowchart LR
 
 #### PIT-02. Наблюдение заправки своей машины
 
-`PIT` · размер S · зависит от: — · параллельно с: CORE-01, COMP-01, COMP-03, QA-02, QA-03
+`PIT` · размер S · зависит от: — · параллельно с: CORE-01, COMP-01, COMP-03, QA-02, QA-03, MATH-06
 
 Завершённая заправка доступна второму потребителю, не ломая TakeNewRefuelMeasurement.
 
@@ -355,26 +389,52 @@ flowchart LR
 - очередь отдельно от TakeNewRefuelMeasurement
 - формулы FuelTracker и FuelTelemetry не меняются
 
+<a id="math-06"></a>
+
+#### MATH-06. Оракулы пограничных случаев стратегии (поправка B)
+
+`MATH` · размер M · зависит от: — · параллельно с: CORE-01, COMP-01, COMP-03, QA-02, QA-03, PIT-02
+
+Независимые числовые оракулы E10 и далее для случаев 07 §13 — до появления кода стратегии, чтобы ожидаемые значения не зависели от проверяемых реализаций.
+
+- **Входы:** [07 §2](07-STRATEGY-MATHEMATICS.md), [07 §4](07-STRATEGY-MATHEMATICS.md), [07 §5](07-STRATEGY-MATHEMATICS.md), [07 §7](07-STRATEGY-MATHEMATICS.md), [07 §8](07-STRATEGY-MATHEMATICS.md), [07 §12](07-STRATEGY-MATHEMATICS.md), [07 §13](07-STRATEGY-MATHEMATICS.md), [12 §3](12-TEST-PLAN.md)
+- **Создаёт:** —
+- **Меняет:** `docs/race-control/07-STRATEGY-MATHEMATICS.md`, `docs/race-control/tools/Verify-Oracles.ps1`
+- **Чужие файлы:** `docs/race-control/07-STRATEGY-MATHEMATICS.md` (владелец ORCH: оракулы живут в 07 §13; оркестратор не правит 07, пока идёт задача); `docs/race-control/tools/Verify-Oracles.ps1` (владелец ORCH: независимый пересчёт новых оракулов)
+- **Выходы:** оракулы E10 и далее в 07 §13 с входами, ручным расчётом и ожидаемыми числами, Verify-Oracles.ps1 печатает и сверяет их
+- **Тесты:** Verify-Oracles.ps1: каждое число E10 и далее совпадает с 07 §13, T-MATH-21…26 — литералы для MATH-01, MATH-02, PIT-03, MATH-03
+- **Критерии приёмки:** AC-M-22
+- **Риски:** —
+
+Готово, когда:
+- каждый из 14 случаев 07 §13 покрыт оракулом или явным инвариантом с числовым примером
+- входы каждого примера заданы полностью (темпы, прогресс, длины стинтов, время до конца), расчёт по шагам в тексте
+- пересчёт в Verify-Oracles.ps1 написан независимо от текста (не копирует промежуточные числа) и сверяет результат с 07 §13; E1–E9 не меняются
+- для «неизвестное не улучшает позицию» — пример, где наивное «0 остановок» дало бы лучшую позицию, и ожидаемый диапазон
+- для гонки на время — смена абсолютного лидера в последнем круге и равенство прогнозных времён с правилом ничьей
+- не трогает код ApexHUD
+
 ### Волна M1 — Канал, движки, редьюсеры, математика, окно
 
 <a id="tel-01"></a>
 
 #### TEL-01. Канал событий и поверхность SnapshotBuilder
 
-`TEL` · размер M · зависит от: CORE-01 · параллельно с: TEL-02, PIT-01, HIST-01, MATH-01, UI-01, INT-02
+`TEL` · размер M · зависит от: CORE-01 · параллельно с: TEL-02, PIT-01, HIST-01, MATH-01, UI-01, INT-02, STOR-01
 
 SPSC-канал с честными разрывами и флаг EmitRaceEvents без извлечения.
 
-- **Входы:** [05 §7.1](05-SYSTEM-ARCHITECTURE.md), [05 §7.2](05-SYSTEM-ARCHITECTURE.md), [05 §12](05-SYSTEM-ARCHITECTURE.md), [11 §2 (B-02, B-03, B-16)](11-PERFORMANCE-ARCHITECTURE.md)
+- **Входы:** [05 §7.1](05-SYSTEM-ARCHITECTURE.md), [05 §7.2](05-SYSTEM-ARCHITECTURE.md), [05 §7.5](05-SYSTEM-ARCHITECTURE.md), [05 §12](05-SYSTEM-ARCHITECTURE.md), [11 §2 (B-02, B-03, B-16)](11-PERFORMANCE-ARCHITECTURE.md)
 - **Создаёт:** `Core/RaceControl/Extraction/RaceEventChannel.cs`, `tests/ApexHUD.Tests/RaceControl/Channel/RaceEventChannelTests.cs`
 - **Меняет:** `Core/Telemetry/SnapshotBuilder.cs`
 - **Выходы:** RaceEventChannel : IRaceEventChannel, BuildOptions.EmitRaceEvents, SnapshotBuilder.Events (очищается в начале Build, пока пустой)
-- **Тесты:** T-CHAN-01…04, SC-16 (уровень канала), T-EXT-08 (0 аллокаций при EmitRaceEvents = false)
-- **Критерии приёмки:** AC-M-02, AC-M-14, AC-M-15
+- **Тесты:** T-CHAN-01…08, SC-16 (уровень канала), SC-23 (уровень канала), T-EXT-08 (0 аллокаций при EmitRaceEvents = false)
+- **Критерии приёмки:** AC-M-02, AC-M-14, AC-M-15, AC-M-21
 - **Риски:** R-01
 
 Готово, когда:
 - кольцо 8192 без блокировок, TryWrite не блокирует
+- поправка C (05 §7.5): переполнение RaceEventBuffer внутри кадра попадает в тот же накопленный разрыв; Complete отдаёт накопленный разрыв читателю в обход кольца; смена поколения закрывает разрыв в старом поколении; счётчик потерь u64 без переполнения; ExtractorSeq продолжается после переподключения
 - при переполнении — счётчик; первым после освобождения пишется TelemetryGapDetected{ChannelOverflow, from, to, dropped}
 - ExtractorSeq монотонен
 - при EmitRaceEvents = false поведение и аллокации SnapshotBuilder как в v1.4.0, 532 теста проходят
@@ -383,7 +443,7 @@ SPSC-канал с честными разрывами и флаг EmitRaceEvent
 
 #### TEL-02. Ключи YAML, ожидающие круги, режим реплея
 
-`TEL` · размер M · зависит от: CORE-01 · параллельно с: TEL-01, PIT-01, HIST-01, MATH-01, UI-01, INT-02
+`TEL` · размер M · зависит от: CORE-01 · параллельно с: TEL-01, PIT-01, HIST-01, MATH-01, UI-01, INT-02, STOR-01
 
 Входные данные экстрактора, которые не зависят от движков.
 
@@ -405,7 +465,7 @@ SPSC-канал с честными разрывами и флаг EmitRaceEvent
 
 #### PIT-01. События пит-визитов
 
-`PIT` · размер M · зависит от: CORE-01 · параллельно с: TEL-01, TEL-02, HIST-01, MATH-01, UI-01, INT-02
+`PIT` · размер M · зависит от: CORE-01 · параллельно с: TEL-01, TEL-02, HIST-01, MATH-01, UI-01, INT-02, STOR-01
 
 PitStateTracker пишет переходы визита в буфер кадра и классифицирует визиты, которые сейчас закрываются молча.
 
@@ -428,7 +488,7 @@ PitStateTracker пишет переходы визита в буфер кадр�
 
 #### HIST-01. Редьюсеры истории (ядро)
 
-`HIST` · размер L · зависит от: CORE-01 · параллельно с: TEL-01, TEL-02, PIT-01, MATH-01, UI-01, INT-02
+`HIST` · размер L · зависит от: CORE-01 · параллельно с: TEL-01, TEL-02, PIT-01, MATH-01, UI-01, INT-02, STOR-01
 
 Чистые детерминированные редьюсеры: идентичность, круги, визиты, стинты, флаги, разрывы и покрытие.
 
@@ -454,16 +514,16 @@ PitStateTracker пишет переходы визита в буфер кадр�
 
 #### MATH-01. Темп, позиция, остановки
 
-`MATH` · размер L · зависит от: CORE-01 · параллельно с: TEL-01, TEL-02, PIT-01, HIST-01, UI-01, INT-02
+`MATH` · размер L · зависит от: CORE-01, MATH-06 · параллельно с: TEL-01, TEL-02, PIT-01, HIST-01, UI-01, INT-02, STOR-01
 
 Модели темпа, прогресса и фактической позиции, отрывов и оставшихся остановок.
 
-- **Входы:** [07 §2](07-STRATEGY-MATHEMATICS.md), [07 §3](07-STRATEGY-MATHEMATICS.md), [07 §5.1](07-STRATEGY-MATHEMATICS.md), [07 §5.2](07-STRATEGY-MATHEMATICS.md), [07 §6.1](07-STRATEGY-MATHEMATICS.md), [07 §6.2](07-STRATEGY-MATHEMATICS.md), [07 §6.4](07-STRATEGY-MATHEMATICS.md), [07 §12](07-STRATEGY-MATHEMATICS.md)
+- **Входы:** [07 §2](07-STRATEGY-MATHEMATICS.md), [07 §3](07-STRATEGY-MATHEMATICS.md), [07 §5.1](07-STRATEGY-MATHEMATICS.md), [07 §5.2](07-STRATEGY-MATHEMATICS.md), [07 §6.1](07-STRATEGY-MATHEMATICS.md), [07 §6.2](07-STRATEGY-MATHEMATICS.md), [07 §6.4](07-STRATEGY-MATHEMATICS.md), [07 §12](07-STRATEGY-MATHEMATICS.md), [07 §13](07-STRATEGY-MATHEMATICS.md)
 - **Создаёт:** `Core/RaceControl/Strategy/PaceModel.cs`, `Core/RaceControl/Strategy/PositionModel.cs`, `Core/RaceControl/Strategy/StopsModel.cs`, `tests/ApexHUD.Tests/RaceControl/Strategy/PaceModelTests.cs`, `tests/ApexHUD.Tests/RaceControl/Strategy/PositionModelTests.cs`, `tests/ApexHUD.Tests/RaceControl/Strategy/StopsModelTests.cs`
 - **Меняет:** —
 - **Выходы:** PaceModel, PositionModel, StopsModel
-- **Тесты:** T-MATH-01…06, E1, E3, E9 литералами, SC-18 (на уровне модели)
-- **Критерии приёмки:** AC-M-08
+- **Тесты:** T-MATH-01…06, E1, E3, E9 литералами, SC-18 (на уровне модели), T-MATH-21…23
+- **Критерии приёмки:** AC-M-08, AC-M-22
 - **Риски:** —
 
 Готово, когда:
@@ -473,21 +533,22 @@ PitStateTracker пишет переходы визита в буфер кадр�
 - круговое отставание по разнице прогресса, даже при равных счётчиках
 - своя машина — через FuelTelemetry, без новых формул топлива
 - неизвестное значение → Unknown, не 0
+- поправка B (07 §13, случаи 3, 7, 8, 9, 10, 11, 13, 14): в длину стинта соперника входят только полные стинты; неизвестная причина стоянки сохраняет неопределённость; неизвестная стратегия не даёт «0 остановок»; оракулы E10 и далее литералами
 
 <a id="ui-01"></a>
 
 #### UI-01. Окно Race Control и оболочка
 
-`UI` · размер L · зависит от: CORE-01 · параллельно с: TEL-01, TEL-02, PIT-01, HIST-01, MATH-01, INT-02
+`UI` · размер L · зависит от: CORE-01 · параллельно с: TEL-01, TEL-02, PIT-01, HIST-01, MATH-01, INT-02, STOR-01
 
 Обычное окно с полноэкранным режимом, выбором монитора, восстановлением положения и навигацией по разделам.
 
-- **Входы:** [05 §11.1](05-SYSTEM-ARCHITECTURE.md), [09](09-DESIGN-SYSTEM.md), [10 §4](10-UI-UX-SPECIFICATION.md), [10 §7](10-UI-UX-SPECIFICATION.md), [10 §8](10-UI-UX-SPECIFICATION.md), [04 §4](04-PRODUCT-REQUIREMENTS.md), [04 §8](04-PRODUCT-REQUIREMENTS.md), [15 §5](15-ACCEPTANCE-CRITERIA.md)
+- **Входы:** [05 §11.1](05-SYSTEM-ARCHITECTURE.md), [09](09-DESIGN-SYSTEM.md), [10 §4](10-UI-UX-SPECIFICATION.md), [10 §7](10-UI-UX-SPECIFICATION.md), [10 §8](10-UI-UX-SPECIFICATION.md), [04 §4](04-PRODUCT-REQUIREMENTS.md), [04 §8](04-PRODUCT-REQUIREMENTS.md), [15 §5](15-ACCEPTANCE-CRITERIA.md), [10 §12](10-UI-UX-SPECIFICATION.md)
 - **Создаёт:** `Windows/RaceControl/RaceControlWindow.xaml`, `Windows/RaceControl/RaceControlWindow.xaml.cs`, `Windows/RaceControl/RaceControlWindowLauncher.cs`, `Windows/RaceControl/WindowPlacement.cs`, `Windows/RaceControl/Shell/ShellViewModel.cs`, `Windows/RaceControl/Shell/Workspaces.cs`, `Core/Theme/LabWorkspace.cs`, `Core/Theme/LabWorkspaceIcons.cs`, `tests/ApexHUD.Tests/RaceControl/UI/WindowStyleTests.cs`, `tests/ApexHUD.Tests/RaceControl/UI/WindowPlacementTests.cs`, `tests/ApexHUD.Tests/RaceControl/UI/ShellNavigationTests.cs`, `tests/ApexHUD.Tests/RaceControl/UI/ThemeTokenTests.cs`
 - **Меняет:** —
 - **Выходы:** RaceControlWindowLauncher (открыть или активировать; одно окно), ShellViewModel.ApplyFrame(RaceControlFrame), LabWorkspace и LabWorkspaceIcons — токены и значки (09 §2.7, 09 §8)
 - **Тесты:** T-UI-01, T-UI-02 (окно), T-UI-03, ThemeTokenTests: контраст текстовых токенов ≥ 4.5:1 к фонам строк по формуле WCAG, реализованной в тесте (09 §11, 12 §8)
-- **Критерии приёмки:** AC-M-12, AC-M-13, AC-UX-03
+- **Критерии приёмки:** AC-M-12, AC-M-13, AC-UX-03, AC-UX-11
 - **Риски:** R-02, R-13
 
 Готово, когда:
@@ -499,12 +560,13 @@ PitStateTracker пишет переходы визита в буфер кадр�
 - любой раздел S-01…S-11 — не больше 2 действий
 - существующие токены LabTheme не меняются
 - пустое состояние без данных
+- поправка E (10 §12): режимы плотности Compact/Comfortable/Large как наборы токенов размера; масштаб 80…200 % через LayoutTransform корня (Ctrl+= / Ctrl+− / Ctrl+0); UX-07 в каждом режиме; механизм сворачивания панелей и разворота панели на всю область в оболочке
 
 <a id="int-02"></a>
 
 #### INT-02. Компоновщик и очередь наблюдений
 
-`INT` · размер M · зависит от: CORE-01 · параллельно с: TEL-01, TEL-02, PIT-01, HIST-01, MATH-01, UI-01
+`INT` · размер M · зависит от: CORE-01 · параллельно с: TEL-01, TEL-02, PIT-01, HIST-01, MATH-01, UI-01, STOR-01
 
 Кадр 4 Гц для UI с происхождением и свежестью каждого значения и очередью карточек Pit Wall.
 
@@ -522,13 +584,38 @@ PitStateTracker пишет переходы визита в буфер кадр�
 - Unknown никогда не превращается в 0
 - компоновщик не вызывает движки телеметрии
 
+<a id="stor-01"></a>
+
+#### STOR-01. Журнал .rcj
+
+`STOR` · размер L · зависит от: CORE-01 · параллельно с: TEL-01, TEL-02, PIT-01, HIST-01, MATH-01, UI-01, INT-02
+
+Журнал событий с CRC и восстановлением целого префикса; чтение журнала как недоверенного ввода (поправки A и D).
+
+- **Входы:** [06 §1…§4](06-DATA-MODEL-AND-STORAGE.md), [06 §7](06-DATA-MODEL-AND-STORAGE.md), [06 §14](06-DATA-MODEL-AND-STORAGE.md)
+- **Создаёт:** `Core/RaceControl/Storage/Crc32.cs`, `Core/RaceControl/Storage/JournalFormat.cs`, `Core/RaceControl/Storage/EventCodec.cs`, `Core/RaceControl/Storage/JournalWriter.cs`, `Core/RaceControl/Storage/JournalReader.cs`, `tests/ApexHUD.Tests/RaceControl/Storage/Crc32Tests.cs`, `tests/ApexHUD.Tests/RaceControl/Storage/JournalTests.cs`, `tests/ApexHUD.Tests/RaceControl/Storage/TornTailTests.cs`, `tests/ApexHUD.Tests/RaceControl/Storage/JournalLimitsTests.cs`
+- **Меняет:** —
+- **Выходы:** JournalWriter, JournalReader
+- **Тесты:** T-STOR-01, T-STOR-02, T-STOR-11, T-STOR-12
+- **Критерии приёмки:** AC-M-20, AC-H-01
+- **Риски:** R-05
+
+Готово, когда:
+- CRC32 написан вручную (System.IO.Hashing — пакет NuGet); «123456789» → CBF43926
+- 300 порванных и испорченных хвостов → ожидаемый префикс по смещению
+- ручные отметки — отдельный пакет и немедленный Flush(true); автоматические — пакетами ≤ 1 с или 256 событий; писатель сообщает, какие Seq стали Durable
+- нет IO в потоке телеметрии
+- поправка D (06 §14.3): длина и count проверяются до выделения памяти, арифметика checked, неизвестная старшая версия сегмента — отказ без изменения файла, неизвестный вид события — пропуск со счётчиком
+- читатель никогда не удаляет и не обрезает файл сам: обрезку делает восстановление (STOR-05) после копии хвоста
+- JSON через source-generated контекст, без reflection; тестовые журналы — синтетика
+
 ### Волна M2 — Извлечение, поток истории, Live Timing, Pit Wall
 
 <a id="tel-03"></a>
 
 #### TEL-03. Извлечение событий в SnapshotBuilder
 
-`TEL` · размер L · зависит от: TEL-01, TEL-02, PIT-01, PIT-02, QA-03 · параллельно с: HIST-02, HIST-03, PIT-03, UI-02, UI-03, VIZ-01
+`TEL` · размер L · зависит от: TEL-01, TEL-02, PIT-01, PIT-02, QA-03 · параллельно с: HIST-02, HIST-03, PIT-03, UI-02, UI-03, VIZ-01, STOR-05
 
 При EmitRaceEvents кадр телеметрии порождает события истории и LiveRaceSample.
 
@@ -554,7 +641,7 @@ PitStateTracker пишет переходы визита в буфер кадр�
 
 #### HIST-02. Ручные отметки и шины
 
-`HIST` · размер M · зависит от: HIST-01 · параллельно с: TEL-03, HIST-03, PIT-03, UI-02, UI-03, VIZ-01
+`HIST` · размер M · зависит от: HIST-01 · параллельно с: TEL-03, HIST-03, PIT-03, UI-02, UI-03, VIZ-01, STOR-05
 
 Отметки Pit Wall с правкой и отменой; возраст шин диапазоном.
 
@@ -577,16 +664,16 @@ PitStateTracker пишет переходы визита в буфер кадр�
 
 #### HIST-03. Поток истории и линии времени (в памяти)
 
-`HIST` · размер L · зависит от: HIST-01, TEL-01 · параллельно с: TEL-03, HIST-02, PIT-03, UI-02, UI-03, VIZ-01
+`HIST` · размер L · зависит от: HIST-01, TEL-01 · параллельно с: TEL-03, HIST-02, PIT-03, UI-02, UI-03, VIZ-01, STOR-05
 
 Поток ApexHUD-History: вычитка канала, Seq, редьюсеры, команды, пространства истории.
 
-- **Входы:** [05 §2](05-SYSTEM-ARCHITECTURE.md), [05 §6.3](05-SYSTEM-ARCHITECTURE.md), [05 §7](05-SYSTEM-ARCHITECTURE.md), [05 §9.1](05-SYSTEM-ARCHITECTURE.md), [05 §13](05-SYSTEM-ARCHITECTURE.md)
+- **Входы:** [05 §2](05-SYSTEM-ARCHITECTURE.md), [05 §6.3](05-SYSTEM-ARCHITECTURE.md), [05 §7](05-SYSTEM-ARCHITECTURE.md), [05 §9.1](05-SYSTEM-ARCHITECTURE.md), [05 §13](05-SYSTEM-ARCHITECTURE.md), [05 §7.5](05-SYSTEM-ARCHITECTURE.md)
 - **Создаёт:** `Core/RaceControl/History/HistoryEngine.cs`, `Core/RaceControl/History/TimelineRouter.cs`, `tests/ApexHUD.Tests/RaceControl/History/HistoryEngineTests.cs`, `tests/ApexHUD.Tests/RaceControl/History/TimelineRouterTests.cs`
 - **Меняет:** —
 - **Выходы:** HistoryEngine : IHistoryView, IRaceCommandSink
-- **Тесты:** T-HIST-08, SC-16 (с потоком), SC-19, SC-20, SC-21, SC-22 (уровень маршрутизатора), внедрение сбоя в поток
-- **Критерии приёмки:** AC-M-02, AC-M-03, AC-M-17
+- **Тесты:** T-HIST-08, SC-16 (с потоком), SC-19, SC-20, SC-21, SC-22 (уровень маршрутизатора), внедрение сбоя в поток, SC-23 (уровень потока истории)
+- **Критерии приёмки:** AC-M-02, AC-M-03, AC-M-17, AC-M-21
 - **Риски:** R-03, R-08
 
 Готово, когда:
@@ -596,21 +683,22 @@ PitStateTracker пишет переходы визита в буфер кадр�
 - Live, FilePlayback, IracingReplay, Simulation, Demo не смешиваются; SourceGeneration разделяет линии
 - исключение → лог, «история остановлена», перезапуск с разрывом
 - только память; журнал — HIST-04
+- поправка C (05 §7.5): накопленный разрыв применяется раньше RaceSessionEnded и до первого события нового поколения; отмена потока не теряет применённые события; Seq линии без дыр и без повторного использования после переподключения
 
 <a id="pit-03"></a>
 
 #### PIT-03. Потеря на пите и аномалии стоянки
 
-`PIT` · размер M · зависит от: CORE-01 · параллельно с: TEL-03, HIST-02, HIST-03, UI-02, UI-03, VIZ-01
+`PIT` · размер M · зависит от: CORE-01, MATH-06 · параллельно с: TEL-03, HIST-02, HIST-03, UI-02, UI-03, VIZ-01, STOR-05
 
 Потеря времени на визите против обычного проезда участка и время сервиса.
 
-- **Входы:** [07 §4.2](07-STRATEGY-MATHEMATICS.md), [07 §4.3](07-STRATEGY-MATHEMATICS.md), [07 §4.4](07-STRATEGY-MATHEMATICS.md), [07 §5.1](07-STRATEGY-MATHEMATICS.md), [07 §12](07-STRATEGY-MATHEMATICS.md)
+- **Входы:** [07 §4.2](07-STRATEGY-MATHEMATICS.md), [07 §4.3](07-STRATEGY-MATHEMATICS.md), [07 §4.4](07-STRATEGY-MATHEMATICS.md), [07 §5.1](07-STRATEGY-MATHEMATICS.md), [07 §12](07-STRATEGY-MATHEMATICS.md), [07 §13](07-STRATEGY-MATHEMATICS.md)
 - **Создаёт:** `Core/RaceControl/Strategy/PitLossModel.cs`, `Core/RaceControl/Strategy/PitAnomaly.cs`, `tests/ApexHUD.Tests/RaceControl/Pit/PitLossModelTests.cs`
 - **Меняет:** —
 - **Выходы:** PitLossModel, PitAnomaly
-- **Тесты:** T-MATH-07…10, E2, E7 литералами, SC-03 (на синтетических данных модели)
-- **Критерии приёмки:** AC-M-09, AC-M-10
+- **Тесты:** T-MATH-07…10, E2, E7 литералами, SC-03 (на синтетических данных модели), T-MATH-24
+- **Критерии приёмки:** AC-M-09, AC-M-10, AC-M-22
 - **Риски:** —
 
 Готово, когда:
@@ -619,21 +707,22 @@ PitStateTracker пишет переходы визита в буфер кадр�
 - пит-лейн через линию и до линии дают одинаковый LL (±0.05 с)
 - пороги аномалий 07 §4.4; стоянка со сменой пилота ≥ 30 с — не аномалия
 - правило сервиса — допущение (L-18)
+- поправка B (07 §13, случаи 2, 9, 14): остаток текущего пита ≥ 0; ремонт, штраф и splash-and-dash соперника не закрывают полный стинт
 
 <a id="ui-02"></a>
 
 #### UI-02. Advanced Live Timing
 
-`UI` · размер L · зависит от: UI-01 · параллельно с: TEL-03, HIST-02, HIST-03, PIT-03, UI-03, VIZ-01
+`UI` · размер L · зависит от: UI-01 · параллельно с: TEL-03, HIST-02, HIST-03, PIT-03, UI-03, VIZ-01, STOR-05
 
 Большая таблица с M-колонками, фильтрами, пресетами и устойчивым обновлением.
 
-- **Входы:** [04 §5](04-PRODUCT-REQUIREMENTS.md), [09](09-DESIGN-SYSTEM.md), [10](10-UI-UX-SPECIFICATION.md), [11 §3](11-PERFORMANCE-ARCHITECTURE.md)
+- **Входы:** [04 §5](04-PRODUCT-REQUIREMENTS.md), [09](09-DESIGN-SYSTEM.md), [10](10-UI-UX-SPECIFICATION.md), [11 §3](11-PERFORMANCE-ARCHITECTURE.md), [10 §12](10-UI-UX-SPECIFICATION.md)
 - **Создаёт:** `Windows/RaceControl/Controls/TimingGrid/TimingGrid.cs`, `Windows/RaceControl/Controls/TimingGrid/TimingGridColumns.cs`, `Windows/RaceControl/Views/LiveTiming/LiveTimingView.xaml`, `Windows/RaceControl/Views/LiveTiming/LiveTimingView.xaml.cs`, `Windows/RaceControl/Views/LiveTiming/LiveTimingViewModel.cs`, `Windows/RaceControl/Views/LiveTiming/RowViewModel.cs`, `tests/ApexHUD.Tests/RaceControl/UI/LiveTimingViewModelTests.cs`
 - **Меняет:** —
 - **Выходы:** LiveTimingView, RowViewModel (стабильный по EntryId)
 - **Тесты:** T-UI-04, T-UI-05, T-UI-08
-- **Критерии приёмки:** AC-M-04, AC-M-05, AC-UX-04, AC-UX-05, AC-UX-06, AC-UX-07, AC-UX-09, AC-UX-10
+- **Критерии приёмки:** AC-M-04, AC-M-05, AC-UX-04, AC-UX-05, AC-UX-06, AC-UX-07, AC-UX-09, AC-UX-10, AC-UX-11
 - **Риски:** R-02, R-17
 
 Готово, когда:
@@ -645,21 +734,22 @@ PitStateTracker пишет переходы визита в буфер кадр�
 - «—» или «?» вместо 0
 - происхождение не только цветом; табличные цифры фиксированной ширины (09 §4.2)
 - шапка «NET ≈ / с учётом питов», колонка не на месте LT-01 / LT-02 (UX-12)
+- поправка E: свои колонки (показать, скрыть, переставить) как пресет пользователя; высота строки и кегль из режима плотности; смена режима сохраняет выделение, прокрутку и замороженный порядок
 
 <a id="ui-03"></a>
 
 #### UI-03. Pit Wall
 
-`UI` · размер L · зависит от: UI-01 · параллельно с: TEL-03, HIST-02, HIST-03, PIT-03, UI-02, VIZ-01
+`UI` · размер L · зависит от: UI-01 · параллельно с: TEL-03, HIST-02, HIST-03, PIT-03, UI-02, VIZ-01, STOR-05
 
 Очередь наблюдений, монитор пит-лейна и ручные отметки за минимум кликов.
 
-- **Входы:** [04 §6](04-PRODUCT-REQUIREMENTS.md), [09](09-DESIGN-SYSTEM.md), [10](10-UI-UX-SPECIFICATION.md)
+- **Входы:** [04 §6](04-PRODUCT-REQUIREMENTS.md), [09](09-DESIGN-SYSTEM.md), [10](10-UI-UX-SPECIFICATION.md), [06 §14](06-DATA-MODEL-AND-STORAGE.md)
 - **Создаёт:** `Windows/RaceControl/Views/PitWall/PitWallView.xaml`, `Windows/RaceControl/Views/PitWall/PitWallView.xaml.cs`, `Windows/RaceControl/Views/PitWall/PitWallViewModel.cs`, `Windows/RaceControl/Views/PitWall/VisitEditorViewModel.cs`, `tests/ApexHUD.Tests/RaceControl/UI/PitWallViewModelTests.cs`
 - **Меняет:** —
 - **Выходы:** PitWallView
 - **Тесты:** T-UI-06, T-UI-07, SC-08 (UI)
-- **Критерии приёмки:** AC-M-06, AC-UX-02, AC-UX-10
+- **Критерии приёмки:** AC-M-06, AC-UX-02, AC-UX-10, AC-M-20
 - **Риски:** —
 
 Готово, когда:
@@ -668,27 +758,54 @@ PitStateTracker пишет переходы визита в буфер кадр�
 - фокус очереди не уходит сам 1.5 с после ввода (UX-15)
 - отмена и повтор через IRaceCommandSink; отказ очереди виден пользователю
 - правила «поднимали ≠ 4 шины» и «не видели ≠ не делали»
+- отметка с DurabilityState Pending или Failed показана как несохранённая знаком и подписью (06 §14.2)
 
 <a id="viz-01"></a>
 
 #### VIZ-01. Stint Timeline, карта, темп (MVP)
 
-`VIZ` · размер L · зависит от: UI-01 · параллельно с: TEL-03, HIST-02, HIST-03, PIT-03, UI-02, UI-03
+`VIZ` · размер L · зависит от: UI-01 · параллельно с: TEL-03, HIST-02, HIST-03, PIT-03, UI-02, UI-03, STOR-05
 
 Разделы S-06, S-09 и график темпа своей и выбранной машины.
 
-- **Входы:** [04 §4 (S-06, S-08, S-09)](04-PRODUCT-REQUIREMENTS.md), [01 §3.2 (TrackMap)](01-PHASE2-INTEGRATION.md), [09](09-DESIGN-SYSTEM.md), [10](10-UI-UX-SPECIFICATION.md), [11 §2 (B-11)](11-PERFORMANCE-ARCHITECTURE.md)
+- **Входы:** [04 §4 (S-06, S-08, S-09)](04-PRODUCT-REQUIREMENTS.md), [01 §3.2 (TrackMap)](01-PHASE2-INTEGRATION.md), [09](09-DESIGN-SYSTEM.md), [10](10-UI-UX-SPECIFICATION.md), [11 §2 (B-11)](11-PERFORMANCE-ARCHITECTURE.md), [10 §12](10-UI-UX-SPECIFICATION.md)
 - **Создаёт:** `Windows/RaceControl/Controls/Charts/TimeAxis.cs`, `Windows/RaceControl/Controls/Charts/StintBars.cs`, `Windows/RaceControl/Views/Stints/StintTimelineView.xaml`, `Windows/RaceControl/Views/Stints/StintTimelineView.xaml.cs`, `Windows/RaceControl/Views/Stints/StintTimelineViewModel.cs`, `Windows/RaceControl/Views/TrackMap/RaceTrackMapView.cs`, `Windows/RaceControl/Views/TrackMap/RaceTrackMapViewModel.cs`, `Windows/RaceControl/Views/Pace/PaceView.xaml`, `Windows/RaceControl/Views/Pace/PaceView.xaml.cs`, `Windows/RaceControl/Views/Pace/PaceViewModel.cs`, `tests/ApexHUD.Tests/RaceControl/Charts/StintTimelineTests.cs`
 - **Меняет:** —
 - **Выходы:** TimeAxis — общая ось времени гонки для всех графиков
 - **Тесты:** StintTimelineTests: полосы из стинтов, сумма длительностей = интервал, разрывы истории видны на оси
-- **Критерии приёмки:** AC-M-07
+- **Критерии приёмки:** AC-M-07, AC-UX-11
 - **Риски:** R-02
 
 Готово, когда:
 - полосы стинтов, питы, смены пилотов, отметки шин, разрывы
 - карта читает TrackMapStore и TrackMapProjector; TrackMapWindow не используется; карта не обучается
 - ≤ 2 000 точек на серию; кисти и геометрии заморожены
+- любой график разворачивается на всю рабочую область и обратно; ось времени и выбор сохраняются (10 §12)
+
+<a id="stor-05"></a>
+
+#### STOR-05. Манифест и базовое восстановление (MVP)
+
+`STOR` · размер M · зависит от: STOR-01 · параллельно с: TEL-03, HIST-02, HIST-03, PIT-03, UI-02, UI-03, VIZ-01
+
+Устойчивые ID гонки, атомарный манифест и восстановление свёрткой журнала без чекпоинтов (поправка A).
+
+- **Входы:** [06 §2](06-DATA-MODEL-AND-STORAGE.md), [06 §8.2](06-DATA-MODEL-AND-STORAGE.md), [06 §10](06-DATA-MODEL-AND-STORAGE.md), [06 §14](06-DATA-MODEL-AND-STORAGE.md), [05 §13](05-SYSTEM-ARCHITECTURE.md)
+- **Создаёт:** `Core/RaceControl/Storage/RaceManifest.cs`, `Core/RaceControl/Storage/Recovery.cs`, `Core/RaceControl/Storage/RaceDirectory.cs`, `tests/ApexHUD.Tests/RaceControl/Storage/ManifestTests.cs`, `tests/ApexHUD.Tests/RaceControl/Storage/RecoveryMvpTests.cs`
+- **Меняет:** —
+- **Выходы:** RaceManifest (атомарная запись), RaceDirectory (каталог 06 §2), Recovery.RecoverActive → события целых пакетов + разрыв ProcessRestart
+- **Тесты:** T-STOR-13, T-STOR-14, T-STOR-15
+- **Критерии приёмки:** AC-M-20
+- **Риски:** R-05
+
+Готово, когда:
+- каталог 06 §2 под %AppData%\ApexHUD\racecontrol\live; имя папки без имён людей, трасса очищена до [a-z0-9-]
+- манифест: временный файл → Flush(true) → замена; испорченный манифест → восстановление по заголовкам сегментов, файл переименован в race.json.corrupt-<n>, не удалён
+- восстановление: целые пакеты, Seq без дыр, хвост до 1 МиБ сохранён как *.corrupt-tail до обрезки; два восстановления подряд дают одинаковый результат
+- дубликаты по Seq и естественному ключу при повторном восстановлении не создаются
+- нет места или доступа → результат «только память» с причиной, исключение не выходит наружу
+- лимит размера линии 2 ГиБ (06 §14.3)
+- тесты пишут только во временный каталог теста, не в %AppData%
 
 ### Волна M3 — Стратегия, Strategist, TelemetryService
 
@@ -696,7 +813,7 @@ PitStateTracker пишет переходы визита в буфер кадр�
 
 #### TEL-04. Интеграция TelemetryService
 
-`TEL` · размер M · зависит от: TEL-01 · параллельно с: MATH-02, UI-04
+`TEL` · размер M · зависит от: TEL-01 · параллельно с: MATH-02, UI-04, HIST-06
 
 Сервис телеметрии передаёт события в канал и сам порождает события разрывов.
 
@@ -719,16 +836,16 @@ PitStateTracker пишет переходы визита в буфер кадр�
 
 #### MATH-02. Чистая позиция, алерты, поток стратегии
 
-`MATH` · размер L · зависит от: MATH-01, PIT-03, HIST-01 · параллельно с: TEL-04, UI-04
+`MATH` · размер L · зависит от: MATH-01, PIT-03, HIST-01, MATH-06 · параллельно с: TEL-04, UI-04, HIST-06
 
 Базовая чистая позиция, алерты и поток ApexHUD-Strategy с ограниченной частотой.
 
-- **Входы:** [07 §7](07-STRATEGY-MATHEMATICS.md), [07 §9](07-STRATEGY-MATHEMATICS.md), [07 §10](07-STRATEGY-MATHEMATICS.md), [04 §7.3](04-PRODUCT-REQUIREMENTS.md), [04 §7.4](04-PRODUCT-REQUIREMENTS.md), [05 §8](05-SYSTEM-ARCHITECTURE.md)
+- **Входы:** [07 §7](07-STRATEGY-MATHEMATICS.md), [07 §9](07-STRATEGY-MATHEMATICS.md), [07 §10](07-STRATEGY-MATHEMATICS.md), [04 §7.3](04-PRODUCT-REQUIREMENTS.md), [04 §7.4](04-PRODUCT-REQUIREMENTS.md), [05 §8](05-SYSTEM-ARCHITECTURE.md), [07 §13](07-STRATEGY-MATHEMATICS.md)
 - **Создаёт:** `Core/RaceControl/Strategy/NetPositionModel.cs`, `Core/RaceControl/Strategy/Alerts.cs`, `Core/RaceControl/Strategy/Explanations.cs`, `Core/RaceControl/Strategy/StrategyEngine.cs`, `tests/ApexHUD.Tests/RaceControl/Strategy/NetPositionTests.cs`, `tests/ApexHUD.Tests/RaceControl/Strategy/AlertsTests.cs`, `tests/ApexHUD.Tests/RaceControl/Strategy/StrategyEngineTests.cs`
 - **Меняет:** —
 - **Выходы:** StrategyEngine : IStrategyView, StrategySnapshot (MVP)
-- **Тесты:** T-MATH-11…14, E4 литералами, StrategyEngineTests: частота, отмена, ошибка
-- **Критерии приёмки:** AC-M-08, AC-M-11, AC-M-17
+- **Тесты:** T-MATH-11…14, E4 литералами, StrategyEngineTests: частота, отмена, ошибка, T-MATH-25, T-MATH-26
+- **Критерии приёмки:** AC-M-08, AC-M-11, AC-M-17, AC-M-22
 - **Риски:** R-17
 
 Готово, когда:
@@ -738,21 +855,22 @@ PitStateTracker пишет переходы визита в буфер кадр�
 - debounce 250 мс, не чаще раза в секунду, отмена между участниками; не пересчитывается на каждом кадре
 - ошибка → прошлый снимок с пометкой «устарел»
 - «почему изменилось» (MVP): какие входы изменились
+- поправка B (07 §13, случаи 1, 2, 5, 6, 7, 12): текущий пит учитывается один раз; неизвестные данные не улучшают чистую позицию соперников; детерминированное правило ничьей; пересекающиеся диапазоны; только внутри класса
 
 <a id="ui-04"></a>
 
 #### UI-04. Overview, Strategy, Teams, Events и Strategist
 
-`UI` · размер L · зависит от: UI-02, UI-03, VIZ-01 · параллельно с: TEL-04, MATH-02
+`UI` · размер L · зависит от: UI-02, UI-03, VIZ-01 · параллельно с: TEL-04, MATH-02, HIST-06
 
 Разделы S-01, S-03 (база), S-05, S-10 и рабочее пространство Strategist из всех M-разделов.
 
-- **Входы:** [04 §2](04-PRODUCT-REQUIREMENTS.md), [04 §4](04-PRODUCT-REQUIREMENTS.md), [04 §7](04-PRODUCT-REQUIREMENTS.md), [04 §8](04-PRODUCT-REQUIREMENTS.md), [09](09-DESIGN-SYSTEM.md), [10](10-UI-UX-SPECIFICATION.md)
+- **Входы:** [04 §2](04-PRODUCT-REQUIREMENTS.md), [04 §4](04-PRODUCT-REQUIREMENTS.md), [04 §7](04-PRODUCT-REQUIREMENTS.md), [04 §8](04-PRODUCT-REQUIREMENTS.md), [09](09-DESIGN-SYSTEM.md), [10](10-UI-UX-SPECIFICATION.md), [10 §12](10-UI-UX-SPECIFICATION.md)
 - **Создаёт:** `Windows/RaceControl/Views/Overview/**`, `Windows/RaceControl/Views/Strategy/**`, `Windows/RaceControl/Views/Teams/**`, `Windows/RaceControl/Views/Events/**`, `Windows/RaceControl/Shell/StrategistWorkspace.xaml`, `Windows/RaceControl/Shell/StrategistWorkspace.xaml.cs`, `tests/ApexHUD.Tests/RaceControl/UI/StrategistLayoutTests.cs`
 - **Меняет:** `Windows/RaceControl/Shell/Workspaces.cs`
 - **Выходы:** Strategist и остальные M-пространства из 04 §8
 - **Тесты:** StrategistLayoutTests, AC-UX-01 и AC-UX-08 — через харнесс QA-05
-- **Критерии приёмки:** AC-M-11, AC-UX-01, AC-UX-08
+- **Критерии приёмки:** AC-M-11, AC-UX-01, AC-UX-08, AC-UX-11
 - **Риски:** R-02, R-17
 
 Готово, когда:
@@ -760,6 +878,31 @@ PitStateTracker пишет переходы визита в буфер кадр�
 - Q1–Q8 при 1920×1080 без прокрутки (Q7 — Advanced)
 - выбор команды синхронизирован во всех панелях за ≤ 250 мс
 - покрытие истории и свежесть видны
+- второстепенные панели S-06, S-08, S-10 сворачиваются в заголовок; S-03 не сворачивается (10 §12)
+
+<a id="hist-06"></a>
+
+#### HIST-06. Журнал в потоке истории (MVP)
+
+`HIST` · размер M · зависит от: HIST-03, STOR-05 · параллельно с: TEL-04, MATH-02, UI-04
+
+Поток истории пишет журнал при включённой записи и восстанавливает линию после перезапуска свёрткой журнала (поправка A).
+
+- **Входы:** [05 §6.3](05-SYSTEM-ARCHITECTURE.md), [05 §7.5](05-SYSTEM-ARCHITECTURE.md), [05 §13](05-SYSTEM-ARCHITECTURE.md), [06 §7](06-DATA-MODEL-AND-STORAGE.md), [06 §14](06-DATA-MODEL-AND-STORAGE.md)
+- **Создаёт:** `tests/ApexHUD.Tests/RaceControl/History/HistoryJournalMvpTests.cs`
+- **Меняет:** `Core/RaceControl/History/HistoryEngine.cs`
+- **Выходы:** HistoryEngine: SetHistoryRecording, восстановление при старте, DurabilityState отметок
+- **Тесты:** HistoryJournalMvpTests, T-STOR-15 (с потоком истории)
+- **Критерии приёмки:** AC-M-20, AC-M-21
+- **Риски:** R-05
+
+Готово, когда:
+- пишется только живая линия (D-13) и только при включённой записи
+- ручные отметки — сразу, автоматические — пакетами ≤ 1 с; отметка Durable только после подтверждения писателя
+- восстановление Active-линии свёрткой журнала; первым после восстановления — разрыв ProcessRestart
+- Dispose: дочитать канал, применить накопленный разрыв, сбросить журнал; не успели — манифест Incomplete (05 §7.5)
+- ошибка диска → «только память», алерт, отметки Failed; повтор не чаще раза в 30 с
+- IO только в потоке истории; телеметрия не ждёт
 
 ### Волна M4 — Хост и сквозные сценарии
 
@@ -771,12 +914,12 @@ PitStateTracker пишет переходы визита в буфер кадр�
 
 Race Control работает внутри ApexHUD: хост потоков, настройки v4, открытие окна, завершение.
 
-- **Входы:** [05 §2](05-SYSTEM-ARCHITECTURE.md), [05 §10](05-SYSTEM-ARCHITECTURE.md), [05 §13](05-SYSTEM-ARCHITECTURE.md), [04 §10](04-PRODUCT-REQUIREMENTS.md), [01 §3.5](01-PHASE2-INTEGRATION.md)
+- **Входы:** [05 §2](05-SYSTEM-ARCHITECTURE.md), [05 §10](05-SYSTEM-ARCHITECTURE.md), [05 §13](05-SYSTEM-ARCHITECTURE.md), [04 §10](04-PRODUCT-REQUIREMENTS.md), [01 §3.5](01-PHASE2-INTEGRATION.md), [05 §7.5](05-SYSTEM-ARCHITECTURE.md), [10 §12](10-UI-UX-SPECIFICATION.md)
 - **Создаёт:** `Core/RaceControl/RaceControlHost.cs`, `Core/Settings/RaceControlSettings.cs`, `tests/ApexHUD.Tests/RaceControl/Integration/HostLifecycleTests.cs`, `tests/ApexHUD.Tests/RaceControl/Integration/SettingsMigrationV4Tests.cs`, `tests/ApexHUD.Tests/RaceControl/Integration/OpenRaceControlHotkeyTests.cs`
 - **Меняет:** `App.xaml.cs`, `Core/Settings/AppSettings.cs`, `Core/Settings/SettingsPersistence.cs`, `Core/Input/Hotkeys.cs`
 - **Выходы:** RaceControlHost, настройки RaceControl (схема 4), HotkeyAction.OpenRaceControl
 - **Тесты:** T-UI-02 (хост), HostLifecycleTests: внедрение сбоя в потоки, SettingsMigrationV4Tests на синтетических копиях схем v1–v3
-- **Критерии приёмки:** AC-M-12, AC-M-13, AC-M-14, AC-M-17
+- **Критерии приёмки:** AC-M-12, AC-M-13, AC-M-14, AC-M-17, AC-M-21, AC-UX-11
 - **Риски:** R-01, R-02, R-06
 
 Готово, когда:
@@ -788,6 +931,8 @@ Race Control работает внутри ApexHUD: хост потоков, н�
 - исключения потоков изолированы, оверлеи работают
 - схема 3 → 4 только добавляет значения по умолчанию; Sanitize ограничивает диапазоны; ResetToDefault не трогает RaceControl.Window
 - HistoryRecording = Off; запись на диск — INT-04
+- порядок завершения: телеметрия остановлена → канал Complete с накопленным разрывом → поток истории дочитал (05 §7.5)
+- настройки v4 содержат Density, UiScale, CollapsedPanels, UserColumns (10 §12) со значениями по умолчанию; Sanitize ограничивает UiScale 80…200
 
 <a id="qa-04"></a>
 
@@ -801,8 +946,8 @@ Race Control работает внутри ApexHUD: хост потоков, н�
 - **Создаёт:** `tests/ApexHUD.Tests/RaceControl/Scenarios/RaceControlRig.cs`, `tests/ApexHUD.Tests/RaceControl/Scenarios/MvpScenarioTests.cs`
 - **Меняет:** —
 - **Выходы:** RaceControlRig — стенд без App для сценарных и нагрузочных тестов
-- **Тесты:** SC-01, SC-03, SC-04, SC-05, SC-06, SC-07, SC-08, SC-09, SC-10, SC-11, SC-16, SC-18, SC-19, SC-20, SC-21, SC-22
-- **Критерии приёмки:** AC-M-01, AC-M-02, AC-M-03, AC-M-07, AC-M-08, AC-M-09, AC-M-10
+- **Тесты:** SC-01, SC-03, SC-04, SC-05, SC-06, SC-07, SC-08, SC-09, SC-10, SC-11, SC-16, SC-18, SC-19, SC-20, SC-21, SC-22, SC-23
+- **Критерии приёмки:** AC-M-01, AC-M-02, AC-M-03, AC-M-07, AC-M-08, AC-M-09, AC-M-10, AC-M-21
 - **Риски:** R-07
 
 Готово, когда:
@@ -815,7 +960,7 @@ Race Control работает внутри ApexHUD: хост потоков, н�
 
 #### UI-05. Hub: вход в Race Control и оговорка
 
-`UI` · размер S · зависит от: INT-01, COMP-03 · параллельно с: INT-03, QA-05, QA-07M, PERF-01
+`UI` · размер S · зависит от: INT-01, COMP-03 · параллельно с: INT-03, QA-05, QA-07M, PERF-01, INT-08, UI-09
 
 Кнопка «Race Control», строка состояния истории и текст ComplianceText в Hub.
 
@@ -837,7 +982,7 @@ Race Control работает внутри ApexHUD: хост потоков, н�
 
 #### INT-03. Диагностика Race Control
 
-`INT` · размер S · зависит от: INT-01 · параллельно с: UI-05, QA-05, QA-07M, PERF-01
+`INT` · размер S · зависит от: INT-01 · параллельно с: UI-05, QA-05, QA-07M, PERF-01, INT-08, UI-09
 
 Раздел «Race Control» в диагностическом отчёте.
 
@@ -857,16 +1002,16 @@ Race Control работает внутри ApexHUD: хост потоков, н�
 
 #### QA-05. Харнесс снимков Race Control
 
-`QA` · размер M · зависит от: INT-01, UI-04 · параллельно с: UI-05, INT-03, QA-07M, PERF-01
+`QA` · размер M · зависит от: INT-01, UI-04 · параллельно с: UI-05, INT-03, QA-07M, PERF-01, INT-08, UI-09
 
 --capture-scenarios <dir> --racecontrol рисует настоящее окно на данных симулятора и проверяет вёрстку автоматически.
 
-- **Входы:** [12 §8](12-TEST-PLAN.md), [10 §8](10-UI-UX-SPECIFICATION.md), [01 §3.4](01-PHASE2-INTEGRATION.md)
+- **Входы:** [12 §8](12-TEST-PLAN.md), [10 §8](10-UI-UX-SPECIFICATION.md), [01 §3.4](01-PHASE2-INTEGRATION.md), [10 §12](10-UI-UX-SPECIFICATION.md)
 - **Создаёт:** `Core/Diagnostics/RaceControlCapture.cs`, `tests/ApexHUD.Tests/RaceControl/Visual/CaptureChecksTests.cs`
 - **Меняет:** `Core/Diagnostics/ScenarioScreenshots.cs`
 - **Выходы:** сцены 12 §8, режим замера стоимости снимка оверлеев с окном и без (для PERF-03)
 - **Тесты:** CaptureChecksTests: обрезанный текст, моноширинные цифры, элементы в пределах окна (контраст токенов — ThemeTokenTests в UI-01)
-- **Критерии приёмки:** AC-UX-01, AC-UX-04, AC-UX-05, AC-UX-07, AC-H-06
+- **Критерии приёмки:** AC-UX-01, AC-UX-04, AC-UX-05, AC-UX-07, AC-H-06, AC-UX-12
 - **Риски:** R-02
 - **Нужен пользователь:** Q-04 — запуск харнесса: открывает окна WPF. Без ответа: харнесс написан и собран; запуск и снимки — BLOCKED
 
@@ -875,12 +1020,13 @@ Race Control работает внутри ApexHUD: хост потоков, н�
 - фиксированное время; подмена DefaultDirectory — данные пользователя не трогаются
 - PNG прикладываются к отчёту; «визуально верно» агент не объявляет
 - запуск — только с разрешения пользователя, иначе BLOCKED
+- сцены при 1920×1080, 2560×1440, 3840×2160 в режимах Compact, Comfortable, Large и с масштабом 150 % (12 §8, UX-17)
 
 <a id="qa-07m"></a>
 
 #### QA-07M. Мутации MVP
 
-`QA` · размер M · зависит от: TEL-03, TEL-04, HIST-02, HIST-03, MATH-02, PIT-03, INT-02, QA-04 · параллельно с: UI-05, INT-03, QA-05, PERF-01
+`QA` · размер M · зависит от: TEL-03, TEL-04, HIST-02, HIST-03, MATH-02, PIT-03, INT-02, QA-04 · параллельно с: UI-05, INT-03, QA-05, PERF-01, INT-08, UI-09
 
 Набор phase3.json для кода MVP; каждая мутация убита.
 
@@ -901,7 +1047,7 @@ Race Control работает внутри ApexHUD: хост потоков, н�
 
 #### PERF-01. Бюджеты MVP (класс A)
 
-`PERF` · размер M · зависит от: QA-04 · параллельно с: UI-05, INT-03, QA-05, QA-07M
+`PERF` · размер M · зависит от: QA-04 · параллельно с: UI-05, INT-03, QA-05, QA-07M, INT-08, UI-09
 
 Замеры B-01…B-04, B-07, B-16 и сводка в TestResults/racecontrol-perf.json.
 
@@ -918,13 +1064,58 @@ Race Control работает внутри ApexHUD: хост потоков, н�
 - тест падает только при нарушении ≥ 50 %; точное сравнение — в отчёте
 - числа — замеры, а не оценки
 
+<a id="int-08"></a>
+
+#### INT-08. Хост: явная запись и восстановление (MVP)
+
+`INT` · размер M · зависит от: INT-01, HIST-06 · параллельно с: UI-05, INT-03, QA-05, QA-07M, PERF-01, UI-09
+
+Пользователь явно включает запись; история живой гонки переживает перезапуск ApexHUD (поправка A).
+
+- **Входы:** [04 §10](04-PRODUCT-REQUIREMENTS.md), [05 §10](05-SYSTEM-ARCHITECTURE.md), [06 §14](06-DATA-MODEL-AND-STORAGE.md)
+- **Создаёт:** `tests/ApexHUD.Tests/RaceControl/Integration/HostRecordingMvpTests.cs`
+- **Меняет:** `Core/RaceControl/RaceControlHost.cs`, `Core/Settings/RaceControlSettings.cs`
+- **Выходы:** —
+- **Тесты:** HostRecordingMvpTests
+- **Критерии приёмки:** AC-M-20, AC-M-13
+- **Риски:** R-05, R-06
+
+Готово, когда:
+- HistoryRecording = Off по умолчанию; включение — только действием пользователя (UI-09)
+- при LiveRaces пишется история, которую ведёт окно; запись при закрытом окне без открытия — INT-04 (H)
+- при старте ApexHUD найденная Active-линия восстанавливается в фоне после старта телеметрии, без IO на UI-потоке
+- закрытие ApexHUD: Dispose хоста ≤ 5 с, журнал сброшен или линия Incomplete
+- исключения записи и восстановления изолированы; оверлеи работают
+
+<a id="ui-09"></a>
+
+#### UI-09. Запись истории и сохранность отметок в окне
+
+`UI` · размер S · зависит от: UI-04, INT-01, HIST-06 · параллельно с: UI-05, INT-03, QA-05, QA-07M, PERF-01, INT-08
+
+Пользователь видит, пишется ли история на диск, и не путает несохранённую отметку с сохранённой (поправка A).
+
+- **Входы:** [04 §10](04-PRODUCT-REQUIREMENTS.md), [06 §14](06-DATA-MODEL-AND-STORAGE.md), [09](09-DESIGN-SYSTEM.md), [10 §10](10-UI-UX-SPECIFICATION.md)
+- **Создаёт:** `Windows/RaceControl/Views/Recording/RecordingStatusView.xaml`, `Windows/RaceControl/Views/Recording/RecordingStatusView.xaml.cs`, `Windows/RaceControl/Views/Recording/RecordingStatusViewModel.cs`, `tests/ApexHUD.Tests/RaceControl/UI/RecordingStatusTests.cs`
+- **Меняет:** `Windows/RaceControl/Shell/ShellViewModel.cs`
+- **Выходы:** RecordingStatusView в строке состояния окна
+- **Тесты:** RecordingStatusTests
+- **Критерии приёмки:** AC-M-20
+- **Риски:** —
+
+Готово, когда:
+- переключатель записи с текстом, что и куда пишется; по умолчанию выключено
+- статус: выкл / пишется / только память (причина) / восстановлено с разрывом
+- отметки Pending и Failed видны знаком и подписью, не только цветом (AC-UX-06)
+- без нового диалога при первом открытии — это UI-08 (H)
+
 ### Волна M6 — Гейт MVP и стоимость UI
 
 <a id="comp-02m"></a>
 
 #### COMP-02M. Гейт MVP и C-06
 
-`COMP` · размер S · зависит от: UI-05, INT-03, QA-05, QA-07M, PERF-01 · параллельно с: PERF-03
+`COMP` · размер S · зависит от: UI-05, INT-03, QA-05, QA-07M, PERF-01, INT-08, UI-09 · параллельно с: PERF-03, QA-11
 
 Гейт на объединённом MVP и ревью кода по 02 §6 и §7.2.
 
@@ -940,12 +1131,13 @@ Race Control работает внутри ApexHUD: хост потоков, н�
 - C-01…C-10 зелёные
 - нет команд в iRacing, сети, новых P/Invoke, новых мест записи файлов
 - 02 меняется, только если найдено расхождение
+- журнал MVP пишет только в каталог 06 §2 (поправка A, согласовано пользователем 2026-12-06); место записи внесено в 02 §4
 
 <a id="perf-03"></a>
 
 #### PERF-03. Стоимость UI: B-09, B-10
 
-`PERF` · размер S · зависит от: QA-05 · параллельно с: COMP-02M
+`PERF` · размер S · зависит от: QA-05 · параллельно с: COMP-02M, QA-11
 
 Замерить влияние открытого окна на оверлеи и решить, нужен ли PERF-04.
 
@@ -962,13 +1154,34 @@ Race Control работает внутри ApexHUD: хост потоков, н�
 - замер класса A на машине агента; класс B — у пользователя
 - решение по PERF-04 записано с числами
 
+<a id="qa-11"></a>
+
+#### QA-11. Сценарии хранения и потерь MVP
+
+`QA` · размер M · зависит от: INT-08, UI-09, QA-04 · параллельно с: COMP-02M, PERF-03
+
+Сквозные проверки поправок A, C, D через симулятор и стенд QA-04.
+
+- **Входы:** [12 §4](12-TEST-PLAN.md), [06 §14](06-DATA-MODEL-AND-STORAGE.md), [05 §7.5](05-SYSTEM-ARCHITECTURE.md)
+- **Создаёт:** `tests/ApexHUD.Tests/RaceControl/Scenarios/PersistenceScenarioTests.cs`, `tests/ApexHUD.Tests/RaceControl/Scenarios/LossBoundaryScenarioTests.cs`
+- **Меняет:** —
+- **Выходы:** —
+- **Тесты:** SC-24, SC-23 (сквозь конвейер)
+- **Критерии приёмки:** AC-M-20, AC-M-21
+- **Риски:** R-05
+
+Готово, когда:
+- ожидания — литералы и инварианты 12 §4, не результат проверяемого кода
+- время восстановления 24 ч синтетики измерено (класс A) и сравнено с B-14
+- все файлы — во временном каталоге теста
+
 ### Волна M7 — Отчёт MVP
 
 <a id="qa-08m"></a>
 
 #### QA-08M. Отчёт MVP
 
-`QA` · размер S · зависит от: COMP-02M, PERF-03, QA-07M, PERF-01, QA-04, QA-02 · параллельно с: —
+`QA` · размер S · зависит от: COMP-02M, PERF-03, QA-07M, PERF-01, QA-04, QA-02, QA-11 · параллельно с: —
 
 REPORT_PHASE3.md: статус каждого AC-M и AC-UX с доказательствами.
 
@@ -1110,7 +1323,7 @@ flowchart LR
 
 Дискретно-событийная модель пересечений линии с правилами окончания и огибающей сценариев.
 
-- **Входы:** [07 §8](07-STRATEGY-MATHEMATICS.md), [07 §9](07-STRATEGY-MATHEMATICS.md), [11 §2 (B-08)](11-PERFORMANCE-ARCHITECTURE.md)
+- **Входы:** [07 §8](07-STRATEGY-MATHEMATICS.md), [07 §9](07-STRATEGY-MATHEMATICS.md), [11 §2 (B-08)](11-PERFORMANCE-ARCHITECTURE.md), [07 §13](07-STRATEGY-MATHEMATICS.md)
 - **Создаёт:** `Core/RaceControl/Strategy/FinishModel.cs`, `tests/ApexHUD.Tests/RaceControl/Strategy/FinishModelTests.cs`
 - **Меняет:** `Core/RaceControl/Strategy/StrategyEngine.cs`
 - **Выходы:** FinishPrediction в StrategySnapshot
@@ -1124,6 +1337,7 @@ flowchart LR
 - модель сужена до класса и абсолютного лидера
 - огибающая — не чаще раза в 10 с на значимых событиях
 - нигде нет процентов вероятности
+- поправка B (07 §13, случаи 3, 4, 5, 12): абсолютный лидер по прогрессу; смена лидера в последнем круге; правило ничьей; оракулы E10 и далее литералами
 
 <a id="stor-04"></a>
 
@@ -1409,7 +1623,7 @@ SC-02 сквозь конвейер и сверка с RaceEndModel.
 
 Объём — [04 §9 (Hardening)](04-PRODUCT-REQUIREMENTS.md). Приёмка — [15 §4](15-ACCEPTANCE-CRITERIA.md), задача ACC-H.
 
-Критический путь стадии (20 ед.): CORE-03 → STOR-01 → STOR-02 → HIST-04 → INT-04 → QA-10 → QA-07H → QA-08H → ACC-H.
+Критический путь стадии (18 ед.): CORE-03 → RPL-01 → RPL-02 → RPL-03 → INT-04 → QA-10 → QA-07H → QA-08H → ACC-H.
 
 ```mermaid
 flowchart LR
@@ -1417,7 +1631,6 @@ flowchart LR
     CORE_03["CORE-03 · M"]
   end
   subgraph H1["H1"]
-    STOR_01["STOR-01 · L"]
     RPL_01["RPL-01 · M"]
     QA_06["QA-06 · M"]
     DPI_01["DPI-01 · L"]
@@ -1455,11 +1668,10 @@ flowchart LR
   subgraph H8["H8"]
     ACC_H["ACC-H · S"]
   end
-  CORE_03 --> STOR_01
   CORE_03 --> RPL_01
   CORE_03 --> QA_06
   CORE_03 --> DPI_01
-  STOR_01 --> STOR_02
+  CORE_03 --> STOR_02
   RPL_01 --> RPL_02
   CORE_03 --> HIST_05
   CORE_03 --> PERF_04
@@ -1499,7 +1711,7 @@ flowchart LR
   QA_06 --> QA_08H
   QA_08H --> ACC_H
   classDef crit stroke-width:3px
-  class CORE_03,STOR_01,STOR_02,HIST_04,INT_04,QA_10,QA_07H,QA_08H,ACC_H crit
+  class CORE_03,RPL_01,RPL_02,RPL_03,INT_04,QA_10,QA_07H,QA_08H,ACC_H crit
 ```
 
 Жирная рамка — критический путь. Зависимости от прошлой стадии не показаны: каждая стадия начинается после приёмки предыдущей.
@@ -1515,8 +1727,8 @@ flowchart LR
 Типы журнала, чекпоинтов, манифеста, групп записей и линий времени плейбека.
 
 - **Входы:** [06 §2…§8](06-DATA-MODEL-AND-STORAGE.md), [05 §9.2](05-SYSTEM-ARCHITECTURE.md)
-- **Создаёт:** `Core/RaceControl/Contracts/Persistence.cs`, `Core/RaceControl/Contracts/Playback.cs`, `tests/ApexHUD.Tests/RaceControl/Contracts/HardeningContractTests.cs`
-- **Меняет:** `Core/RaceControl/Contracts/Commands.cs`, `Core/RaceControl/Contracts/Views.cs`, `Core/RaceControl/Contracts/Identity.cs`
+- **Создаёт:** `Core/RaceControl/Contracts/Playback.cs`, `tests/ApexHUD.Tests/RaceControl/Contracts/HardeningContractTests.cs`
+- **Меняет:** `Core/RaceControl/Contracts/Persistence.cs`, `Core/RaceControl/Contracts/Commands.cs`, `Core/RaceControl/Contracts/Views.cs`, `Core/RaceControl/Contracts/Identity.cs`
 - **Выходы:** Contracts v3
 - **Тесты:** HardeningContractTests
 - **Критерии приёмки:** —
@@ -1530,33 +1742,11 @@ flowchart LR
 
 ### Волна H1 — Журнал, группы записей, 24–48 ч, DPI
 
-<a id="stor-01"></a>
-
-#### STOR-01. Журнал .rcj
-
-`STOR` · размер L · зависит от: CORE-03 · параллельно с: RPL-01, QA-06, DPI-01
-
-Журнал событий с CRC и восстановлением целого префикса.
-
-- **Входы:** [06 §1…§4](06-DATA-MODEL-AND-STORAGE.md), [06 §7](06-DATA-MODEL-AND-STORAGE.md)
-- **Создаёт:** `Core/RaceControl/Storage/Crc32.cs`, `Core/RaceControl/Storage/JournalFormat.cs`, `Core/RaceControl/Storage/EventCodec.cs`, `Core/RaceControl/Storage/JournalWriter.cs`, `Core/RaceControl/Storage/JournalReader.cs`, `tests/ApexHUD.Tests/RaceControl/Storage/Crc32Tests.cs`, `tests/ApexHUD.Tests/RaceControl/Storage/JournalTests.cs`, `tests/ApexHUD.Tests/RaceControl/Storage/TornTailTests.cs`
-- **Меняет:** —
-- **Выходы:** JournalWriter, JournalReader
-- **Тесты:** T-STOR-01, T-STOR-02
-- **Критерии приёмки:** AC-H-01
-- **Риски:** R-05
-
-Готово, когда:
-- CRC32 написан вручную (System.IO.Hashing — пакет NuGet); «123456789» → CBF43926
-- 300 порванных и испорченных хвостов → ожидаемый префикс по смещению
-- ручные отметки сбрасываются сразу, автоматические — пакетами ≤ 1 с
-- нет IO в потоке телеметрии
-
 <a id="rpl-01"></a>
 
 #### RPL-01. RecordingId и группы записей
 
-`RPL` · размер M · зависит от: CORE-03 · параллельно с: STOR-01, QA-06, DPI-01
+`RPL` · размер M · зависит от: CORE-03 · параллельно с: QA-06, DPI-01
 
 Части одной записи связаны идентификатором; старые записи группируются эвристикой.
 
@@ -1579,7 +1769,7 @@ flowchart LR
 
 #### QA-06. Гонки 24 и 48 часов
 
-`QA` · размер M · зависит от: CORE-03 · параллельно с: STOR-01, RPL-01, DPI-01
+`QA` · размер M · зависит от: CORE-03 · параллельно с: RPL-01, DPI-01
 
 Инварианты длинных гонок на ускоренном симуляторе.
 
@@ -1599,7 +1789,7 @@ flowchart LR
 
 #### DPI-01. DPI: проверка режима и opt-in PerMonitorV2
 
-`INT` · размер L · зависит от: CORE-03 · параллельно с: STOR-01, RPL-01, QA-06
+`INT` · размер L · зависит от: CORE-03 · параллельно с: RPL-01, QA-06
 
 Проверить режим DPI во время выполнения и добавить выключенную по умолчанию настройку PerMonitorV2.
 
@@ -1626,16 +1816,16 @@ flowchart LR
 
 #### STOR-02. Чекпоинты, манифест, восстановление
 
-`STOR` · размер L · зависит от: STOR-01 · параллельно с: RPL-02, HIST-05, PERF-04
+`STOR` · размер L · зависит от: CORE-03, STOR-05 · параллельно с: RPL-02, HIST-05, PERF-04
 
 Быстрое восстановление после сбоя и проверка убийством процесса.
 
-- **Входы:** [06 §7](06-DATA-MODEL-AND-STORAGE.md), [06 §8](06-DATA-MODEL-AND-STORAGE.md), [11 §2 (B-06, B-14)](11-PERFORMANCE-ARCHITECTURE.md)
-- **Создаёт:** `Core/RaceControl/Storage/Checkpoints.cs`, `Core/RaceControl/Storage/RaceManifest.cs`, `Core/RaceControl/Storage/Recovery.cs`, `tests/ApexHUD.CrashHelper/ApexHUD.CrashHelper.csproj`, `tests/ApexHUD.CrashHelper/Program.cs`, `tests/ApexHUD.Tests/RaceControl/Storage/CheckpointTests.cs`, `tests/ApexHUD.Tests/RaceControl/Storage/CrashRecoveryTests.cs`
-- **Меняет:** `tests/ApexHUD.Tests/ApexHUD.Tests.csproj`, `ApexHUD.sln`
+- **Входы:** [06 §7](06-DATA-MODEL-AND-STORAGE.md), [06 §8](06-DATA-MODEL-AND-STORAGE.md), [11 §2 (B-06, B-14)](11-PERFORMANCE-ARCHITECTURE.md), [06 §14](06-DATA-MODEL-AND-STORAGE.md)
+- **Создаёт:** `Core/RaceControl/Storage/Checkpoints.cs`, `tests/ApexHUD.CrashHelper/ApexHUD.CrashHelper.csproj`, `tests/ApexHUD.CrashHelper/Program.cs`, `tests/ApexHUD.Tests/RaceControl/Storage/CheckpointTests.cs`, `tests/ApexHUD.Tests/RaceControl/Storage/CrashRecoveryTests.cs`
+- **Меняет:** `Core/RaceControl/Storage/RaceManifest.cs`, `Core/RaceControl/Storage/Recovery.cs`, `tests/ApexHUD.Tests/ApexHUD.Tests.csproj`, `ApexHUD.sln`
 - **Чужие файлы:** `tests/ApexHUD.Tests/ApexHUD.Tests.csproj` (владелец QA: ссылка на помощник сбоя; у QA нет правок csproj в Hardening); `ApexHUD.sln` (владелец INT: CI собирает решение и запускает тесты с --no-build)
 - **Выходы:** Checkpoints, RaceManifest, Recovery
-- **Тесты:** T-STOR-03…06, SC-17
+- **Тесты:** T-STOR-03…06, SC-17, T-STOR-16
 - **Критерии приёмки:** AC-H-01
 - **Риски:** R-05
 
@@ -1645,6 +1835,8 @@ flowchart LR
 - манифест пишется атомарно
 - SC-17: 15 убийств → префикс целых пакетов, Seq без дыр, разрыв ProcessRestart
 - помощник без пакетов NuGet, net10.0-windows, входит в ApexHUD.sln
+- восстановление MVP (STOR-05) расширяется чекпоинтами, а не заменяется
+- поправка D: чекпоинт ≤ 64 МиБ, распаковка gzip ≤ 256 МиБ с подсчётом байт (06 §14.3)
 
 <a id="rpl-02"></a>
 
@@ -1717,7 +1909,7 @@ flowchart LR
 
 #### HIST-04. Журнал и восстановление в потоке истории
 
-`HIST` · размер L · зависит от: STOR-02 · параллельно с: STOR-03, TEL-05, RPL-03
+`HIST` · размер L · зависит от: STOR-02, HIST-06 · параллельно с: STOR-03, TEL-05, RPL-03
 
 Поток истории пишет журнал и чекпоинты и восстанавливает линию после сбоя.
 
@@ -1730,10 +1922,9 @@ flowchart LR
 - **Риски:** R-05
 
 Готово, когда:
-- автоматические события — пакетами ≤ 1 с, ручные — сразу
 - чекпоинты вне потока телеметрии
-- восстановление → разрыв ProcessRestart
 - ошибка диска → режим «только память», алерт, новый сегмент после освобождения места
+- журнал и базовое восстановление — уже в MVP (HIST-06); здесь — чекпоинты и восстановление с чекпоинта
 
 <a id="stor-03"></a>
 
@@ -1808,7 +1999,7 @@ flowchart LR
 
 #### INT-04. Хост: запись, восстановление, плейбек
 
-`INT` · размер L · зависит от: HIST-04, STOR-03, RPL-03, TEL-05, HIST-05 · параллельно с: RPL-04
+`INT` · размер L · зависит от: HIST-04, STOR-03, RPL-03, TEL-05, HIST-05, INT-08 · параллельно с: RPL-04
 
 Явная запись истории на диск, в том числе при закрытом окне, и плейбек записей.
 
@@ -1823,7 +2014,7 @@ flowchart LR
 Готово, когда:
 - HistoryRecording = LiveRaces: журнал живой гонки пишется, даже если окно не открывали; по умолчанию Off
 - при первом открытии окна — вопрос о записи (UI-08)
-- восстановление при старте
+- восстановление с чекпоинтов (базовое — INT-08)
 - плейбек записи → PlaybackTimeline
 - по закрытию гонки — архив и удержание
 - Dispose: дочитать канал, сбросить журнал, финальный чекпоинт ≤ 5 с

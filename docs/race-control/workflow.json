@@ -11,7 +11,7 @@
     "maxAgentsPerLaunch": 10,
     "mergeOrder": "по зависимостям, затем по id",
     "afterEachMerge": "dotnet build ApexHUD.sln -c Release -warnaserror; dotnet test tests/ApexHUD.Tests -c Release",
-    "commit": "только с согласия пользователя",
+    "commit": "Q-08 (решение 2026-12-06): агенты коммитят в ветки своих рабочих деревьев; оркестратор локально сливает в main после зелёной проверки, сборки и тестов; рабочие деревья не удаляются без согласия пользователя",
     "push": "запрещён",
     "release": "запрещён"
   },
@@ -82,16 +82,16 @@
     {
       "id": "CORE-01", "title": "Контракты MVP", "stream": "CORE", "stage": "MVP", "wave": "M0", "size": "L", "mode": "agent", "deps": [],
       "goal": "Зафиксировать типы, через которые работают все потоки: конверт и каталог событий, полезные нагрузки, идентичность, происхождение и свежесть, буфер кадра, канал, представления, команды, состояние истории, снимок стратегии, кадр компоновщика. Только типы и инварианты.",
-      "inputs": ["05 §3", "05 §4", "05 §6.1", "05 §7", "05 §12", "06 §4", "06 §5", "03 §2", "04 §3", "04 §5", "04 §6.1", "07 §1"],
+      "inputs": ["05 §3", "05 §4", "05 §6.1", "05 §7", "05 §7.5", "05 §12", "06 §4", "06 §5", "06 §14", "03 §2", "04 §3", "04 §5", "04 §6.1", "04 §10", "07 §1", "10 §12"],
       "files": {
-        "create": ["Core/RaceControl/Contracts/RaceEvent.cs", "Core/RaceControl/Contracts/RaceEventKind.cs", "Core/RaceControl/Contracts/Payloads.cs", "Core/RaceControl/Contracts/Identity.cs", "Core/RaceControl/Contracts/ValueOrigin.cs", "Core/RaceControl/Contracts/RaceEventBuffer.cs", "Core/RaceControl/Contracts/IRaceEventChannel.cs", "Core/RaceControl/Contracts/Views.cs", "Core/RaceControl/Contracts/LiveRaceSample.cs", "Core/RaceControl/Contracts/Commands.cs", "Core/RaceControl/Contracts/HistoryState.cs", "Core/RaceControl/Contracts/StrategySnapshot.cs", "Core/RaceControl/Contracts/RaceControlFrame.cs", "tests/ApexHUD.Tests/RaceControl/Contracts/ContractTests.cs"],
+        "create": ["Core/RaceControl/Contracts/RaceEvent.cs", "Core/RaceControl/Contracts/RaceEventKind.cs", "Core/RaceControl/Contracts/Payloads.cs", "Core/RaceControl/Contracts/Identity.cs", "Core/RaceControl/Contracts/ValueOrigin.cs", "Core/RaceControl/Contracts/RaceEventBuffer.cs", "Core/RaceControl/Contracts/IRaceEventChannel.cs", "Core/RaceControl/Contracts/Views.cs", "Core/RaceControl/Contracts/LiveRaceSample.cs", "Core/RaceControl/Contracts/Commands.cs", "Core/RaceControl/Contracts/HistoryState.cs", "Core/RaceControl/Contracts/StrategySnapshot.cs", "Core/RaceControl/Contracts/RaceControlFrame.cs", "Core/RaceControl/Contracts/Persistence.cs", "tests/ApexHUD.Tests/RaceControl/Contracts/ContractTests.cs"],
         "modify": []
       },
       "sharedEdits": [],
       "outputs": ["Contracts v1 — заморожены до A0; поле, которого не хватает исполнителю, добавляет только CORE-задача"],
       "tests": ["ContractTests: размер RaceEventDraft фиксирован; значения enum заданы явными числами; естественные ключи 05 §4.2 различают дубликаты; RaceEventBuffer не аллоцирует при записи"],
-      "ac": ["AC-M-01", "AC-M-05"],
-      "done": ["каждый вид события 05 §4.2 имеет полезную нагрузку и естественный ключ", "ValueOrigin и Freshness — как в 03 §2", "RowModel покрывает M-колонки LT-xx из 04 §5", "каждой отметке PW-01…PW-10 соответствует значение ObservationKind", "нет логики потоков, IO и времени системы", "XML-комментарии ссылаются на разделы документов"],
+      "ac": ["AC-M-01", "AC-M-05", "AC-M-20", "AC-M-21"],
+      "done": ["каждый вид события 05 §4.2 имеет полезную нагрузку и естественный ключ", "ValueOrigin и Freshness — как в 03 §2", "RowModel покрывает M-колонки LT-xx из 04 §5", "каждой отметке PW-01…PW-10 соответствует значение ObservationKind", "нет логики потоков, IO и времени системы", "XML-комментарии ссылаются на разделы документов", "поправка A (06 §14): Persistence.cs — JournalPosition, минимальный RaceManifest (TimelineId, RaceKey, статус Active/Closed/Recovered/Aborted/Incomplete, formatVersion), DurabilityState отметки (Pending, Durable, Failed, MemoryOnly) в представлении отметки, команда SetHistoryRecording, состояние записи в HistoryState (Off, Recording, MemoryOnly с причиной)", "поправка C (05 §7.5): состояние канала содержит накопленный разрыв (from/to ExtractorSeq и SessionTime, dropped u64, SourceGeneration); HistoryState различает линию Incomplete с причиной", "поправка E (10 §12): в Views — DensityMode (Compact, Comfortable, Large); числа в RowModel без форматирования (форматирует UI)"],
       "risks": ["R-09"], "needsUser": null
     },
     {
@@ -137,7 +137,7 @@
       "tests": ["существующие RealData-тесты: с каталогом — выполняются как раньше, без каталога — SKIPPED"],
       "ac": ["AC-M-14"],
       "done": ["без каталога .ibt — SKIPPED в trx (пакет) или в TestResults/status.json (помощник)", "число тестов фазы 2 не уменьшилось, ни одна проверка не ослаблена", "csproj меняется, только если пользователь разрешил пакет"],
-      "risks": [], "needsUser": { "question": "Q-03", "what": "тестовый пакет Xunit.SkippableFact", "default": "без пакета: помощник TestStatus, csproj не меняется" }
+      "risks": [], "needsUser": { "question": "Q-03", "what": "тестовый пакет Xunit.SkippableFact", "default": "без пакета: помощник TestStatus, csproj не меняется", "decision": "2026-12-06: пакет разрешён только в тестовом проекте после проверки безопасности (издатель, лицензия, нет нативного кода и скриптов установки) и совместимости с версией xunit проекта; несовместим — помощник TestStatus" }
     },
     {
       "id": "QA-03", "title": "Расширения симулятора", "stream": "QA", "stage": "MVP", "wave": "M0", "size": "L", "mode": "agent", "deps": [],
@@ -170,18 +170,33 @@
       "risks": ["R-01"], "needsUser": null
     },
     {
+      "id": "MATH-06", "title": "Оракулы пограничных случаев стратегии (поправка B)", "stream": "MATH", "stage": "MVP", "wave": "M0", "size": "M", "mode": "agent", "deps": [],
+      "goal": "Независимые числовые оракулы E10 и далее для случаев 07 §13 — до появления кода стратегии, чтобы ожидаемые значения не зависели от проверяемых реализаций.",
+      "inputs": ["07 §2", "07 §4", "07 §5", "07 §7", "07 §8", "07 §12", "07 §13", "12 §3"],
+      "files": {
+        "create": [],
+        "modify": ["docs/race-control/07-STRATEGY-MATHEMATICS.md", "docs/race-control/tools/Verify-Oracles.ps1"]
+      },
+      "sharedEdits": [{ "path": "docs/race-control/07-STRATEGY-MATHEMATICS.md", "owner": "ORCH", "why": "оракулы живут в 07 §13; оркестратор не правит 07, пока идёт задача" }, { "path": "docs/race-control/tools/Verify-Oracles.ps1", "owner": "ORCH", "why": "независимый пересчёт новых оракулов" }],
+      "outputs": ["оракулы E10 и далее в 07 §13 с входами, ручным расчётом и ожидаемыми числами", "Verify-Oracles.ps1 печатает и сверяет их"],
+      "tests": ["Verify-Oracles.ps1: каждое число E10 и далее совпадает с 07 §13", "T-MATH-21…26 — литералы для MATH-01, MATH-02, PIT-03, MATH-03"],
+      "ac": ["AC-M-22"],
+      "done": ["каждый из 14 случаев 07 §13 покрыт оракулом или явным инвариантом с числовым примером", "входы каждого примера заданы полностью (темпы, прогресс, длины стинтов, время до конца), расчёт по шагам в тексте", "пересчёт в Verify-Oracles.ps1 написан независимо от текста (не копирует промежуточные числа) и сверяет результат с 07 §13; E1–E9 не меняются", "для «неизвестное не улучшает позицию» — пример, где наивное «0 остановок» дало бы лучшую позицию, и ожидаемый диапазон", "для гонки на время — смена абсолютного лидера в последнем круге и равенство прогнозных времён с правилом ничьей", "не трогает код ApexHUD"],
+      "risks": [], "needsUser": null
+    },
+    {
       "id": "TEL-01", "title": "Канал событий и поверхность SnapshotBuilder", "stream": "TEL", "stage": "MVP", "wave": "M1", "size": "M", "mode": "agent", "deps": ["CORE-01"],
       "goal": "SPSC-канал с честными разрывами и флаг EmitRaceEvents без извлечения.",
-      "inputs": ["05 §7.1", "05 §7.2", "05 §12", "11 §2 (B-02, B-03, B-16)"],
+      "inputs": ["05 §7.1", "05 §7.2", "05 §7.5", "05 §12", "11 §2 (B-02, B-03, B-16)"],
       "files": {
         "create": ["Core/RaceControl/Extraction/RaceEventChannel.cs", "tests/ApexHUD.Tests/RaceControl/Channel/RaceEventChannelTests.cs"],
         "modify": ["Core/Telemetry/SnapshotBuilder.cs"]
       },
       "sharedEdits": [],
       "outputs": ["RaceEventChannel : IRaceEventChannel", "BuildOptions.EmitRaceEvents", "SnapshotBuilder.Events (очищается в начале Build, пока пустой)"],
-      "tests": ["T-CHAN-01…04", "SC-16 (уровень канала)", "T-EXT-08 (0 аллокаций при EmitRaceEvents = false)"],
-      "ac": ["AC-M-02", "AC-M-14", "AC-M-15"],
-      "done": ["кольцо 8192 без блокировок, TryWrite не блокирует", "при переполнении — счётчик; первым после освобождения пишется TelemetryGapDetected{ChannelOverflow, from, to, dropped}", "ExtractorSeq монотонен", "при EmitRaceEvents = false поведение и аллокации SnapshotBuilder как в v1.4.0, 532 теста проходят"],
+      "tests": ["T-CHAN-01…08", "SC-16 (уровень канала)", "SC-23 (уровень канала)", "T-EXT-08 (0 аллокаций при EmitRaceEvents = false)"],
+      "ac": ["AC-M-02", "AC-M-14", "AC-M-15", "AC-M-21"],
+      "done": ["кольцо 8192 без блокировок, TryWrite не блокирует", "поправка C (05 §7.5): переполнение RaceEventBuffer внутри кадра попадает в тот же накопленный разрыв; Complete отдаёт накопленный разрыв читателю в обход кольца; смена поколения закрывает разрыв в старом поколении; счётчик потерь u64 без переполнения; ExtractorSeq продолжается после переподключения", "при переполнении — счётчик; первым после освобождения пишется TelemetryGapDetected{ChannelOverflow, from, to, dropped}", "ExtractorSeq монотонен", "при EmitRaceEvents = false поведение и аллокации SnapshotBuilder как в v1.4.0, 532 теста проходят"],
       "risks": ["R-01"], "needsUser": null
     },
     {
@@ -230,24 +245,24 @@
       "risks": ["R-03", "R-07"], "needsUser": null
     },
     {
-      "id": "MATH-01", "title": "Темп, позиция, остановки", "stream": "MATH", "stage": "MVP", "wave": "M1", "size": "L", "mode": "agent", "deps": ["CORE-01"],
+      "id": "MATH-01", "title": "Темп, позиция, остановки", "stream": "MATH", "stage": "MVP", "wave": "M1", "size": "L", "mode": "agent", "deps": ["CORE-01", "MATH-06"],
       "goal": "Модели темпа, прогресса и фактической позиции, отрывов и оставшихся остановок.",
-      "inputs": ["07 §2", "07 §3", "07 §5.1", "07 §5.2", "07 §6.1", "07 §6.2", "07 §6.4", "07 §12"],
+      "inputs": ["07 §2", "07 §3", "07 §5.1", "07 §5.2", "07 §6.1", "07 §6.2", "07 §6.4", "07 §12", "07 §13"],
       "files": {
         "create": ["Core/RaceControl/Strategy/PaceModel.cs", "Core/RaceControl/Strategy/PositionModel.cs", "Core/RaceControl/Strategy/StopsModel.cs", "tests/ApexHUD.Tests/RaceControl/Strategy/PaceModelTests.cs", "tests/ApexHUD.Tests/RaceControl/Strategy/PositionModelTests.cs", "tests/ApexHUD.Tests/RaceControl/Strategy/StopsModelTests.cs"],
         "modify": []
       },
       "sharedEdits": [],
       "outputs": ["PaceModel", "PositionModel", "StopsModel"],
-      "tests": ["T-MATH-01…06", "E1, E3, E9 литералами", "SC-18 (на уровне модели)"],
-      "ac": ["AC-M-08"],
-      "done": ["E1: A впереди при P 40.012 против 39.995; отрыв 1.70 с", "E3: «2 (2–3)», окно через 15–17; граница 54/27", "E9: 109.84 исключён, c = 104.16, среднее пяти = 104.194", "круговое отставание по разнице прогресса, даже при равных счётчиках", "своя машина — через FuelTelemetry, без новых формул топлива", "неизвестное значение → Unknown, не 0"],
+      "tests": ["T-MATH-01…06", "E1, E3, E9 литералами", "SC-18 (на уровне модели)", "T-MATH-21…23"],
+      "ac": ["AC-M-08", "AC-M-22"],
+      "done": ["E1: A впереди при P 40.012 против 39.995; отрыв 1.70 с", "E3: «2 (2–3)», окно через 15–17; граница 54/27", "E9: 109.84 исключён, c = 104.16, среднее пяти = 104.194", "круговое отставание по разнице прогресса, даже при равных счётчиках", "своя машина — через FuelTelemetry, без новых формул топлива", "неизвестное значение → Unknown, не 0", "поправка B (07 §13, случаи 3, 7, 8, 9, 10, 11, 13, 14): в длину стинта соперника входят только полные стинты; неизвестная причина стоянки сохраняет неопределённость; неизвестная стратегия не даёт «0 остановок»; оракулы E10 и далее литералами"],
       "risks": [], "needsUser": null
     },
     {
       "id": "UI-01", "title": "Окно Race Control и оболочка", "stream": "UI", "stage": "MVP", "wave": "M1", "size": "L", "mode": "agent", "deps": ["CORE-01"],
       "goal": "Обычное окно с полноэкранным режимом, выбором монитора, восстановлением положения и навигацией по разделам.",
-      "inputs": ["05 §11.1", "09", "10 §4", "10 §7", "10 §8", "04 §4", "04 §8", "15 §5"],
+      "inputs": ["05 §11.1", "09", "10 §4", "10 §7", "10 §8", "04 §4", "04 §8", "15 §5", "10 §12"],
       "files": {
         "create": ["Windows/RaceControl/RaceControlWindow.xaml", "Windows/RaceControl/RaceControlWindow.xaml.cs", "Windows/RaceControl/RaceControlWindowLauncher.cs", "Windows/RaceControl/WindowPlacement.cs", "Windows/RaceControl/Shell/ShellViewModel.cs", "Windows/RaceControl/Shell/Workspaces.cs", "Core/Theme/LabWorkspace.cs", "Core/Theme/LabWorkspaceIcons.cs", "tests/ApexHUD.Tests/RaceControl/UI/WindowStyleTests.cs", "tests/ApexHUD.Tests/RaceControl/UI/WindowPlacementTests.cs", "tests/ApexHUD.Tests/RaceControl/UI/ShellNavigationTests.cs", "tests/ApexHUD.Tests/RaceControl/UI/ThemeTokenTests.cs"],
         "modify": []
@@ -255,8 +270,8 @@
       "sharedEdits": [],
       "outputs": ["RaceControlWindowLauncher (открыть или активировать; одно окно)", "ShellViewModel.ApplyFrame(RaceControlFrame)", "LabWorkspace и LabWorkspaceIcons — токены и значки (09 §2.7, 09 §8)"],
       "tests": ["T-UI-01", "T-UI-02 (окно)", "T-UI-03", "ThemeTokenTests: контраст текстовых токенов ≥ 4.5:1 к фонам строк по формуле WCAG, реализованной в тесте (09 §11, 12 §8)"],
-      "ac": ["AC-M-12", "AC-M-13", "AC-UX-03"],
-      "done": ["в панели задач, активируется, Topmost = false, без WS_EX_TRANSPARENT, WS_EX_LAYERED, WS_EX_NOACTIVATE; не MainWindow; без владельца", "не забирает фокус у iRacing: при открытии горячей клавишей, из трея или по OpenOnRaceStart — ShowActivated = false; SetForegroundWindow не вызывается (10 §7.1)", "F11 и Esc: полноэкранный без рамки на Bounds монитора", "меню «Переместить на монитор…»", "WindowPlacement — чистая функция: монитор по DeviceName, иначе основной; обрезка по рабочей области; окно не вне экранов", "любой раздел S-01…S-11 — не больше 2 действий", "существующие токены LabTheme не меняются", "пустое состояние без данных"],
+      "ac": ["AC-M-12", "AC-M-13", "AC-UX-03", "AC-UX-11"],
+      "done": ["в панели задач, активируется, Topmost = false, без WS_EX_TRANSPARENT, WS_EX_LAYERED, WS_EX_NOACTIVATE; не MainWindow; без владельца", "не забирает фокус у iRacing: при открытии горячей клавишей, из трея или по OpenOnRaceStart — ShowActivated = false; SetForegroundWindow не вызывается (10 §7.1)", "F11 и Esc: полноэкранный без рамки на Bounds монитора", "меню «Переместить на монитор…»", "WindowPlacement — чистая функция: монитор по DeviceName, иначе основной; обрезка по рабочей области; окно не вне экранов", "любой раздел S-01…S-11 — не больше 2 действий", "существующие токены LabTheme не меняются", "пустое состояние без данных", "поправка E (10 §12): режимы плотности Compact/Comfortable/Large как наборы токенов размера; масштаб 80…200 % через LayoutTransform корня (Ctrl+= / Ctrl+− / Ctrl+0); UX-07 в каждом режиме; механизм сворачивания панелей и разворота панели на всю область в оболочке"],
       "risks": ["R-02", "R-13"], "needsUser": null
     },
     {
@@ -273,6 +288,21 @@
       "ac": ["AC-M-05", "AC-M-06"],
       "done": ["строки по EntryId — стабильные ключи для разностного применения", "StrategySnapshot может отсутствовать", "Unknown никогда не превращается в 0", "компоновщик не вызывает движки телеметрии"],
       "risks": ["R-17"], "needsUser": null
+    },
+    {
+      "id": "STOR-01", "title": "Журнал .rcj", "stream": "STOR", "stage": "MVP", "wave": "M1", "size": "L", "mode": "agent", "deps": ["CORE-01"],
+      "goal": "Журнал событий с CRC и восстановлением целого префикса; чтение журнала как недоверенного ввода (поправки A и D).",
+      "inputs": ["06 §1…§4", "06 §7", "06 §14"],
+      "files": {
+        "create": ["Core/RaceControl/Storage/Crc32.cs", "Core/RaceControl/Storage/JournalFormat.cs", "Core/RaceControl/Storage/EventCodec.cs", "Core/RaceControl/Storage/JournalWriter.cs", "Core/RaceControl/Storage/JournalReader.cs", "tests/ApexHUD.Tests/RaceControl/Storage/Crc32Tests.cs", "tests/ApexHUD.Tests/RaceControl/Storage/JournalTests.cs", "tests/ApexHUD.Tests/RaceControl/Storage/TornTailTests.cs", "tests/ApexHUD.Tests/RaceControl/Storage/JournalLimitsTests.cs"],
+        "modify": []
+      },
+      "sharedEdits": [],
+      "outputs": ["JournalWriter, JournalReader"],
+      "tests": ["T-STOR-01", "T-STOR-02", "T-STOR-11", "T-STOR-12"],
+      "ac": ["AC-M-20", "AC-H-01"],
+      "done": ["CRC32 написан вручную (System.IO.Hashing — пакет NuGet); «123456789» → CBF43926", "300 порванных и испорченных хвостов → ожидаемый префикс по смещению", "ручные отметки — отдельный пакет и немедленный Flush(true); автоматические — пакетами ≤ 1 с или 256 событий; писатель сообщает, какие Seq стали Durable", "нет IO в потоке телеметрии", "поправка D (06 §14.3): длина и count проверяются до выделения памяти, арифметика checked, неизвестная старшая версия сегмента — отказ без изменения файла, неизвестный вид события — пропуск со счётчиком", "читатель никогда не удаляет и не обрезает файл сам: обрезку делает восстановление (STOR-05) после копии хвоста", "JSON через source-generated контекст, без reflection; тестовые журналы — синтетика"],
+      "risks": ["R-05"], "needsUser": null
     },
     {
       "id": "TEL-03", "title": "Извлечение событий в SnapshotBuilder", "stream": "TEL", "stage": "MVP", "wave": "M2", "size": "L", "mode": "agent", "deps": ["TEL-01", "TEL-02", "PIT-01", "PIT-02", "QA-03"],
@@ -307,37 +337,37 @@
     {
       "id": "HIST-03", "title": "Поток истории и линии времени (в памяти)", "stream": "HIST", "stage": "MVP", "wave": "M2", "size": "L", "mode": "agent", "deps": ["HIST-01", "TEL-01"],
       "goal": "Поток ApexHUD-History: вычитка канала, Seq, редьюсеры, команды, пространства истории.",
-      "inputs": ["05 §2", "05 §6.3", "05 §7", "05 §9.1", "05 §13"],
+      "inputs": ["05 §2", "05 §6.3", "05 §7", "05 §9.1", "05 §13", "05 §7.5"],
       "files": {
         "create": ["Core/RaceControl/History/HistoryEngine.cs", "Core/RaceControl/History/TimelineRouter.cs", "tests/ApexHUD.Tests/RaceControl/History/HistoryEngineTests.cs", "tests/ApexHUD.Tests/RaceControl/History/TimelineRouterTests.cs"],
         "modify": []
       },
       "sharedEdits": [],
       "outputs": ["HistoryEngine : IHistoryView, IRaceCommandSink"],
-      "tests": ["T-HIST-08", "SC-16 (с потоком)", "SC-19, SC-20, SC-21, SC-22 (уровень маршрутизатора)", "внедрение сбоя в поток"],
-      "ac": ["AC-M-02", "AC-M-03", "AC-M-17"],
-      "done": ["ожидание DataAvailable ≤ 250 мс; публикация состояния через Volatile; VersionChanged только ставит флаг", "очередь команд 1024, пишет только UI-поток; TryEnqueue = false → ничего не применено", "скачок ExtractorSeq без маркера → разрыв", "Live, FilePlayback, IracingReplay, Simulation, Demo не смешиваются; SourceGeneration разделяет линии", "исключение → лог, «история остановлена», перезапуск с разрывом", "только память; журнал — HIST-04"],
+      "tests": ["T-HIST-08", "SC-16 (с потоком)", "SC-19, SC-20, SC-21, SC-22 (уровень маршрутизатора)", "внедрение сбоя в поток", "SC-23 (уровень потока истории)"],
+      "ac": ["AC-M-02", "AC-M-03", "AC-M-17", "AC-M-21"],
+      "done": ["ожидание DataAvailable ≤ 250 мс; публикация состояния через Volatile; VersionChanged только ставит флаг", "очередь команд 1024, пишет только UI-поток; TryEnqueue = false → ничего не применено", "скачок ExtractorSeq без маркера → разрыв", "Live, FilePlayback, IracingReplay, Simulation, Demo не смешиваются; SourceGeneration разделяет линии", "исключение → лог, «история остановлена», перезапуск с разрывом", "только память; журнал — HIST-04", "поправка C (05 §7.5): накопленный разрыв применяется раньше RaceSessionEnded и до первого события нового поколения; отмена потока не теряет применённые события; Seq линии без дыр и без повторного использования после переподключения"],
       "risks": ["R-03", "R-08"], "needsUser": null
     },
     {
-      "id": "PIT-03", "title": "Потеря на пите и аномалии стоянки", "stream": "PIT", "stage": "MVP", "wave": "M2", "size": "M", "mode": "agent", "deps": ["CORE-01"],
+      "id": "PIT-03", "title": "Потеря на пите и аномалии стоянки", "stream": "PIT", "stage": "MVP", "wave": "M2", "size": "M", "mode": "agent", "deps": ["CORE-01", "MATH-06"],
       "goal": "Потеря времени на визите против обычного проезда участка и время сервиса.",
-      "inputs": ["07 §4.2", "07 §4.3", "07 §4.4", "07 §5.1", "07 §12"],
+      "inputs": ["07 §4.2", "07 §4.3", "07 §4.4", "07 §5.1", "07 §12", "07 §13"],
       "files": {
         "create": ["Core/RaceControl/Strategy/PitLossModel.cs", "Core/RaceControl/Strategy/PitAnomaly.cs", "tests/ApexHUD.Tests/RaceControl/Pit/PitLossModelTests.cs"],
         "modify": []
       },
       "sharedEdits": [],
       "outputs": ["PitLossModel", "PitAnomaly"],
-      "tests": ["T-MATH-07…10", "E2, E7 литералами", "SC-03 (на синтетических данных модели)"],
-      "ac": ["AC-M-09", "AC-M-10"],
-      "done": ["E2: LL = 51.20, OH = 23.40, N = 55.20, X = 4.00", "E7: 62.1 л, 23.9 с; 43.9 с при последовательном и 23.9 с при одновременном сервисе", "пит-лейн через линию и до линии дают одинаковый LL (±0.05 с)", "пороги аномалий 07 §4.4; стоянка со сменой пилота ≥ 30 с — не аномалия", "правило сервиса — допущение (L-18)"],
+      "tests": ["T-MATH-07…10", "E2, E7 литералами", "SC-03 (на синтетических данных модели)", "T-MATH-24"],
+      "ac": ["AC-M-09", "AC-M-10", "AC-M-22"],
+      "done": ["E2: LL = 51.20, OH = 23.40, N = 55.20, X = 4.00", "E7: 62.1 л, 23.9 с; 43.9 с при последовательном и 23.9 с при одновременном сервисе", "пит-лейн через линию и до линии дают одинаковый LL (±0.05 с)", "пороги аномалий 07 §4.4; стоянка со сменой пилота ≥ 30 с — не аномалия", "правило сервиса — допущение (L-18)", "поправка B (07 §13, случаи 2, 9, 14): остаток текущего пита ≥ 0; ремонт, штраф и splash-and-dash соперника не закрывают полный стинт"],
       "risks": [], "needsUser": null
     },
     {
       "id": "UI-02", "title": "Advanced Live Timing", "stream": "UI", "stage": "MVP", "wave": "M2", "size": "L", "mode": "agent", "deps": ["UI-01"],
       "goal": "Большая таблица с M-колонками, фильтрами, пресетами и устойчивым обновлением.",
-      "inputs": ["04 §5", "09", "10", "11 §3"],
+      "inputs": ["04 §5", "09", "10", "11 §3", "10 §12"],
       "files": {
         "create": ["Windows/RaceControl/Controls/TimingGrid/TimingGrid.cs", "Windows/RaceControl/Controls/TimingGrid/TimingGridColumns.cs", "Windows/RaceControl/Views/LiveTiming/LiveTimingView.xaml", "Windows/RaceControl/Views/LiveTiming/LiveTimingView.xaml.cs", "Windows/RaceControl/Views/LiveTiming/LiveTimingViewModel.cs", "Windows/RaceControl/Views/LiveTiming/RowViewModel.cs", "tests/ApexHUD.Tests/RaceControl/UI/LiveTimingViewModelTests.cs"],
         "modify": []
@@ -345,14 +375,14 @@
       "sharedEdits": [],
       "outputs": ["LiveTimingView", "RowViewModel (стабильный по EntryId)"],
       "tests": ["T-UI-04", "T-UI-05", "T-UI-08"],
-      "ac": ["AC-M-04", "AC-M-05", "AC-UX-04", "AC-UX-05", "AC-UX-06", "AC-UX-07", "AC-UX-09", "AC-UX-10"],
-      "done": ["все M-колонки LT-xx из 04 §5; подписи, ширины и пресеты — 10 §4", "фильтр класса, watchlist, закреплённые колонки, пресеты, сортировка", "VirtualizingStackPanel в режиме Recycling, фиксированная высота строки", "разностное применение кадра сохраняет выделение и прокрутку", "порядок строк заморожен под курсором и 1.5 с после ввода (UX-09)", "«—» или «?» вместо 0", "происхождение не только цветом; табличные цифры фиксированной ширины (09 §4.2)", "шапка «NET ≈ / с учётом питов», колонка не на месте LT-01 / LT-02 (UX-12)"],
+      "ac": ["AC-M-04", "AC-M-05", "AC-UX-04", "AC-UX-05", "AC-UX-06", "AC-UX-07", "AC-UX-09", "AC-UX-10", "AC-UX-11"],
+      "done": ["все M-колонки LT-xx из 04 §5; подписи, ширины и пресеты — 10 §4", "фильтр класса, watchlist, закреплённые колонки, пресеты, сортировка", "VirtualizingStackPanel в режиме Recycling, фиксированная высота строки", "разностное применение кадра сохраняет выделение и прокрутку", "порядок строк заморожен под курсором и 1.5 с после ввода (UX-09)", "«—» или «?» вместо 0", "происхождение не только цветом; табличные цифры фиксированной ширины (09 §4.2)", "шапка «NET ≈ / с учётом питов», колонка не на месте LT-01 / LT-02 (UX-12)", "поправка E: свои колонки (показать, скрыть, переставить) как пресет пользователя; высота строки и кегль из режима плотности; смена режима сохраняет выделение, прокрутку и замороженный порядок"],
       "risks": ["R-02", "R-17"], "needsUser": null
     },
     {
       "id": "UI-03", "title": "Pit Wall", "stream": "UI", "stage": "MVP", "wave": "M2", "size": "L", "mode": "agent", "deps": ["UI-01"],
       "goal": "Очередь наблюдений, монитор пит-лейна и ручные отметки за минимум кликов.",
-      "inputs": ["04 §6", "09", "10"],
+      "inputs": ["04 §6", "09", "10", "06 §14"],
       "files": {
         "create": ["Windows/RaceControl/Views/PitWall/PitWallView.xaml", "Windows/RaceControl/Views/PitWall/PitWallView.xaml.cs", "Windows/RaceControl/Views/PitWall/PitWallViewModel.cs", "Windows/RaceControl/Views/PitWall/VisitEditorViewModel.cs", "tests/ApexHUD.Tests/RaceControl/UI/PitWallViewModelTests.cs"],
         "modify": []
@@ -360,14 +390,14 @@
       "sharedEdits": [],
       "outputs": ["PitWallView"],
       "tests": ["T-UI-06", "T-UI-07", "SC-08 (UI)"],
-      "ac": ["AC-M-06", "AC-UX-02", "AC-UX-10"],
-      "done": ["очередь карточек из кадра, монитор пит-лейна, история визитов с правкой", "PW-01…PW-10 с числом действий по 10 §8: PW-01, 02, 05, 06, 07, 10 — 1; PW-03, 08 — 2; PW-04 — 1 на колесо; PW-09 — ≤ 4 (UX-02, UX-03)", "фокус очереди не уходит сам 1.5 с после ввода (UX-15)", "отмена и повтор через IRaceCommandSink; отказ очереди виден пользователю", "правила «поднимали ≠ 4 шины» и «не видели ≠ не делали»"],
+      "ac": ["AC-M-06", "AC-UX-02", "AC-UX-10", "AC-M-20"],
+      "done": ["очередь карточек из кадра, монитор пит-лейна, история визитов с правкой", "PW-01…PW-10 с числом действий по 10 §8: PW-01, 02, 05, 06, 07, 10 — 1; PW-03, 08 — 2; PW-04 — 1 на колесо; PW-09 — ≤ 4 (UX-02, UX-03)", "фокус очереди не уходит сам 1.5 с после ввода (UX-15)", "отмена и повтор через IRaceCommandSink; отказ очереди виден пользователю", "правила «поднимали ≠ 4 шины» и «не видели ≠ не делали»", "отметка с DurabilityState Pending или Failed показана как несохранённая знаком и подписью (06 §14.2)"],
       "risks": [], "needsUser": null
     },
     {
       "id": "VIZ-01", "title": "Stint Timeline, карта, темп (MVP)", "stream": "VIZ", "stage": "MVP", "wave": "M2", "size": "L", "mode": "agent", "deps": ["UI-01"],
       "goal": "Разделы S-06, S-09 и график темпа своей и выбранной машины.",
-      "inputs": ["04 §4 (S-06, S-08, S-09)", "01 §3.2 (TrackMap)", "09", "10", "11 §2 (B-11)"],
+      "inputs": ["04 §4 (S-06, S-08, S-09)", "01 §3.2 (TrackMap)", "09", "10", "11 §2 (B-11)", "10 §12"],
       "files": {
         "create": ["Windows/RaceControl/Controls/Charts/TimeAxis.cs", "Windows/RaceControl/Controls/Charts/StintBars.cs", "Windows/RaceControl/Views/Stints/StintTimelineView.xaml", "Windows/RaceControl/Views/Stints/StintTimelineView.xaml.cs", "Windows/RaceControl/Views/Stints/StintTimelineViewModel.cs", "Windows/RaceControl/Views/TrackMap/RaceTrackMapView.cs", "Windows/RaceControl/Views/TrackMap/RaceTrackMapViewModel.cs", "Windows/RaceControl/Views/Pace/PaceView.xaml", "Windows/RaceControl/Views/Pace/PaceView.xaml.cs", "Windows/RaceControl/Views/Pace/PaceViewModel.cs", "tests/ApexHUD.Tests/RaceControl/Charts/StintTimelineTests.cs"],
         "modify": []
@@ -375,9 +405,24 @@
       "sharedEdits": [],
       "outputs": ["TimeAxis — общая ось времени гонки для всех графиков"],
       "tests": ["StintTimelineTests: полосы из стинтов, сумма длительностей = интервал", "разрывы истории видны на оси"],
-      "ac": ["AC-M-07"],
-      "done": ["полосы стинтов, питы, смены пилотов, отметки шин, разрывы", "карта читает TrackMapStore и TrackMapProjector; TrackMapWindow не используется; карта не обучается", "≤ 2 000 точек на серию; кисти и геометрии заморожены"],
+      "ac": ["AC-M-07", "AC-UX-11"],
+      "done": ["полосы стинтов, питы, смены пилотов, отметки шин, разрывы", "карта читает TrackMapStore и TrackMapProjector; TrackMapWindow не используется; карта не обучается", "≤ 2 000 точек на серию; кисти и геометрии заморожены", "любой график разворачивается на всю рабочую область и обратно; ось времени и выбор сохраняются (10 §12)"],
       "risks": ["R-02"], "needsUser": null
+    },
+    {
+      "id": "STOR-05", "title": "Манифест и базовое восстановление (MVP)", "stream": "STOR", "stage": "MVP", "wave": "M2", "size": "M", "mode": "agent", "deps": ["STOR-01"],
+      "goal": "Устойчивые ID гонки, атомарный манифест и восстановление свёрткой журнала без чекпоинтов (поправка A).",
+      "inputs": ["06 §2", "06 §8.2", "06 §10", "06 §14", "05 §13"],
+      "files": {
+        "create": ["Core/RaceControl/Storage/RaceManifest.cs", "Core/RaceControl/Storage/Recovery.cs", "Core/RaceControl/Storage/RaceDirectory.cs", "tests/ApexHUD.Tests/RaceControl/Storage/ManifestTests.cs", "tests/ApexHUD.Tests/RaceControl/Storage/RecoveryMvpTests.cs"],
+        "modify": []
+      },
+      "sharedEdits": [],
+      "outputs": ["RaceManifest (атомарная запись), RaceDirectory (каталог 06 §2), Recovery.RecoverActive → события целых пакетов + разрыв ProcessRestart"],
+      "tests": ["T-STOR-13", "T-STOR-14", "T-STOR-15"],
+      "ac": ["AC-M-20"],
+      "done": ["каталог 06 §2 под %AppData%\\ApexHUD\\racecontrol\\live; имя папки без имён людей, трасса очищена до [a-z0-9-]", "манифест: временный файл → Flush(true) → замена; испорченный манифест → восстановление по заголовкам сегментов, файл переименован в race.json.corrupt-<n>, не удалён", "восстановление: целые пакеты, Seq без дыр, хвост до 1 МиБ сохранён как *.corrupt-tail до обрезки; два восстановления подряд дают одинаковый результат", "дубликаты по Seq и естественному ключу при повторном восстановлении не создаются", "нет места или доступа → результат «только память» с причиной, исключение не выходит наружу", "лимит размера линии 2 ГиБ (06 §14.3)", "тесты пишут только во временный каталог теста, не в %AppData%"],
+      "risks": ["R-05"], "needsUser": null
     },
     {
       "id": "TEL-04", "title": "Интеграция TelemetryService", "stream": "TEL", "stage": "MVP", "wave": "M3", "size": "M", "mode": "agent", "deps": ["TEL-01"],
@@ -395,24 +440,24 @@
       "risks": ["R-01"], "needsUser": null
     },
     {
-      "id": "MATH-02", "title": "Чистая позиция, алерты, поток стратегии", "stream": "MATH", "stage": "MVP", "wave": "M3", "size": "L", "mode": "agent", "deps": ["MATH-01", "PIT-03", "HIST-01"],
+      "id": "MATH-02", "title": "Чистая позиция, алерты, поток стратегии", "stream": "MATH", "stage": "MVP", "wave": "M3", "size": "L", "mode": "agent", "deps": ["MATH-01", "PIT-03", "HIST-01", "MATH-06"],
       "goal": "Базовая чистая позиция, алерты и поток ApexHUD-Strategy с ограниченной частотой.",
-      "inputs": ["07 §7", "07 §9", "07 §10", "04 §7.3", "04 §7.4", "05 §8"],
+      "inputs": ["07 §7", "07 §9", "07 §10", "04 §7.3", "04 §7.4", "05 §8", "07 §13"],
       "files": {
         "create": ["Core/RaceControl/Strategy/NetPositionModel.cs", "Core/RaceControl/Strategy/Alerts.cs", "Core/RaceControl/Strategy/Explanations.cs", "Core/RaceControl/Strategy/StrategyEngine.cs", "tests/ApexHUD.Tests/RaceControl/Strategy/NetPositionTests.cs", "tests/ApexHUD.Tests/RaceControl/Strategy/AlertsTests.cs", "tests/ApexHUD.Tests/RaceControl/Strategy/StrategyEngineTests.cs"],
         "modify": []
       },
       "sharedEdits": [],
       "outputs": ["StrategyEngine : IStrategyView", "StrategySnapshot (MVP)"],
-      "tests": ["T-MATH-11…14", "E4 литералами", "StrategyEngineTests: частота, отмена, ошибка"],
-      "ac": ["AC-M-08", "AC-M-11", "AC-M-17"],
-      "done": ["E4: порядок B, A, D, C; диапазоны P1–P2, P1–P2, P3, P4", "инварианты: без остановок = фактическая позиция в классе; лишняя остановка не улучшает позицию; общий сдвиг R не меняет порядок", "алерты 04 §7.4 с причиной и ссылкой на событие, повторы гасятся", "debounce 250 мс, не чаще раза в секунду, отмена между участниками; не пересчитывается на каждом кадре", "ошибка → прошлый снимок с пометкой «устарел»", "«почему изменилось» (MVP): какие входы изменились"],
+      "tests": ["T-MATH-11…14", "E4 литералами", "StrategyEngineTests: частота, отмена, ошибка", "T-MATH-25", "T-MATH-26"],
+      "ac": ["AC-M-08", "AC-M-11", "AC-M-17", "AC-M-22"],
+      "done": ["E4: порядок B, A, D, C; диапазоны P1–P2, P1–P2, P3, P4", "инварианты: без остановок = фактическая позиция в классе; лишняя остановка не улучшает позицию; общий сдвиг R не меняет порядок", "алерты 04 §7.4 с причиной и ссылкой на событие, повторы гасятся", "debounce 250 мс, не чаще раза в секунду, отмена между участниками; не пересчитывается на каждом кадре", "ошибка → прошлый снимок с пометкой «устарел»", "«почему изменилось» (MVP): какие входы изменились", "поправка B (07 §13, случаи 1, 2, 5, 6, 7, 12): текущий пит учитывается один раз; неизвестные данные не улучшают чистую позицию соперников; детерминированное правило ничьей; пересекающиеся диапазоны; только внутри класса"],
       "risks": ["R-17"], "needsUser": null
     },
     {
       "id": "UI-04", "title": "Overview, Strategy, Teams, Events и Strategist", "stream": "UI", "stage": "MVP", "wave": "M3", "size": "L", "mode": "agent", "deps": ["UI-02", "UI-03", "VIZ-01"],
       "goal": "Разделы S-01, S-03 (база), S-05, S-10 и рабочее пространство Strategist из всех M-разделов.",
-      "inputs": ["04 §2", "04 §4", "04 §7", "04 §8", "09", "10"],
+      "inputs": ["04 §2", "04 §4", "04 §7", "04 §8", "09", "10", "10 §12"],
       "files": {
         "create": ["Windows/RaceControl/Views/Overview/**", "Windows/RaceControl/Views/Strategy/**", "Windows/RaceControl/Views/Teams/**", "Windows/RaceControl/Views/Events/**", "Windows/RaceControl/Shell/StrategistWorkspace.xaml", "Windows/RaceControl/Shell/StrategistWorkspace.xaml.cs", "tests/ApexHUD.Tests/RaceControl/UI/StrategistLayoutTests.cs"],
         "modify": ["Windows/RaceControl/Shell/Workspaces.cs"]
@@ -420,14 +465,29 @@
       "sharedEdits": [],
       "outputs": ["Strategist и остальные M-пространства из 04 §8"],
       "tests": ["StrategistLayoutTests", "AC-UX-01 и AC-UX-08 — через харнесс QA-05"],
-      "ac": ["AC-M-11", "AC-UX-01", "AC-UX-08"],
-      "done": ["S-01, S-03 (база), S-05, S-10 с алертами и причинами", "Q1–Q8 при 1920×1080 без прокрутки (Q7 — Advanced)", "выбор команды синхронизирован во всех панелях за ≤ 250 мс", "покрытие истории и свежесть видны"],
+      "ac": ["AC-M-11", "AC-UX-01", "AC-UX-08", "AC-UX-11"],
+      "done": ["S-01, S-03 (база), S-05, S-10 с алертами и причинами", "Q1–Q8 при 1920×1080 без прокрутки (Q7 — Advanced)", "выбор команды синхронизирован во всех панелях за ≤ 250 мс", "покрытие истории и свежесть видны", "второстепенные панели S-06, S-08, S-10 сворачиваются в заголовок; S-03 не сворачивается (10 §12)"],
       "risks": ["R-02", "R-17"], "needsUser": null
+    },
+    {
+      "id": "HIST-06", "title": "Журнал в потоке истории (MVP)", "stream": "HIST", "stage": "MVP", "wave": "M3", "size": "M", "mode": "agent", "deps": ["HIST-03", "STOR-05"],
+      "goal": "Поток истории пишет журнал при включённой записи и восстанавливает линию после перезапуска свёрткой журнала (поправка A).",
+      "inputs": ["05 §6.3", "05 §7.5", "05 §13", "06 §7", "06 §14"],
+      "files": {
+        "create": ["tests/ApexHUD.Tests/RaceControl/History/HistoryJournalMvpTests.cs"],
+        "modify": ["Core/RaceControl/History/HistoryEngine.cs"]
+      },
+      "sharedEdits": [],
+      "outputs": ["HistoryEngine: SetHistoryRecording, восстановление при старте, DurabilityState отметок"],
+      "tests": ["HistoryJournalMvpTests", "T-STOR-15 (с потоком истории)"],
+      "ac": ["AC-M-20", "AC-M-21"],
+      "done": ["пишется только живая линия (D-13) и только при включённой записи", "ручные отметки — сразу, автоматические — пакетами ≤ 1 с; отметка Durable только после подтверждения писателя", "восстановление Active-линии свёрткой журнала; первым после восстановления — разрыв ProcessRestart", "Dispose: дочитать канал, применить накопленный разрыв, сбросить журнал; не успели — манифест Incomplete (05 §7.5)", "ошибка диска → «только память», алерт, отметки Failed; повтор не чаще раза в 30 с", "IO только в потоке истории; телеметрия не ждёт"],
+      "risks": ["R-05"], "needsUser": null
     },
     {
       "id": "INT-01", "title": "Хост, настройки, App, горячая клавиша", "stream": "INT", "stage": "MVP", "wave": "M4", "size": "L", "mode": "agent", "deps": ["TEL-03", "TEL-04", "HIST-02", "HIST-03", "MATH-02", "INT-02", "UI-01"],
       "goal": "Race Control работает внутри ApexHUD: хост потоков, настройки v4, открытие окна, завершение.",
-      "inputs": ["05 §2", "05 §10", "05 §13", "04 §10", "01 §3.5"],
+      "inputs": ["05 §2", "05 §10", "05 §13", "04 §10", "01 §3.5", "05 §7.5", "10 §12"],
       "files": {
         "create": ["Core/RaceControl/RaceControlHost.cs", "Core/Settings/RaceControlSettings.cs", "tests/ApexHUD.Tests/RaceControl/Integration/HostLifecycleTests.cs", "tests/ApexHUD.Tests/RaceControl/Integration/SettingsMigrationV4Tests.cs", "tests/ApexHUD.Tests/RaceControl/Integration/OpenRaceControlHotkeyTests.cs"],
         "modify": ["App.xaml.cs", "Core/Settings/AppSettings.cs", "Core/Settings/SettingsPersistence.cs", "Core/Input/Hotkeys.cs"]
@@ -435,8 +495,8 @@
       "sharedEdits": [],
       "outputs": ["RaceControlHost", "настройки RaceControl (схема 4)", "HotkeyAction.OpenRaceControl"],
       "tests": ["T-UI-02 (хост)", "HostLifecycleTests: внедрение сбоя в потоки", "SettingsMigrationV4Tests на синтетических копиях схем v1–v3"],
-      "ac": ["AC-M-12", "AC-M-13", "AC-M-14", "AC-M-17"],
-      "done": ["хост создаётся после TelemetryService без IO; при старте сбора включает EmitRaceEvents через with (Generation не растёт)", "окно открывается из трея и горячей клавиши (по умолчанию не назначена); кнопка Hub — UI-05", "сбор истории начинается при первом открытии окна и после закрытия идёт до конца текущей гонки; если гонка закончилась при закрытом окне и выключенной записи, сбор останавливается и память освобождается (04 §10)", "закрытие окна не завершает ApexHUD", "CleanShutdown → Dispose ≤ 5 с после остановки телеметрии", "исключения потоков изолированы, оверлеи работают", "схема 3 → 4 только добавляет значения по умолчанию; Sanitize ограничивает диапазоны; ResetToDefault не трогает RaceControl.Window", "HistoryRecording = Off; запись на диск — INT-04"],
+      "ac": ["AC-M-12", "AC-M-13", "AC-M-14", "AC-M-17", "AC-M-21", "AC-UX-11"],
+      "done": ["хост создаётся после TelemetryService без IO; при старте сбора включает EmitRaceEvents через with (Generation не растёт)", "окно открывается из трея и горячей клавиши (по умолчанию не назначена); кнопка Hub — UI-05", "сбор истории начинается при первом открытии окна и после закрытия идёт до конца текущей гонки; если гонка закончилась при закрытом окне и выключенной записи, сбор останавливается и память освобождается (04 §10)", "закрытие окна не завершает ApexHUD", "CleanShutdown → Dispose ≤ 5 с после остановки телеметрии", "исключения потоков изолированы, оверлеи работают", "схема 3 → 4 только добавляет значения по умолчанию; Sanitize ограничивает диапазоны; ResetToDefault не трогает RaceControl.Window", "HistoryRecording = Off; запись на диск — INT-04", "порядок завершения: телеметрия остановлена → канал Complete с накопленным разрывом → поток истории дочитал (05 §7.5)", "настройки v4 содержат Density, UiScale, CollapsedPanels, UserColumns (10 §12) со значениями по умолчанию; Sanitize ограничивает UiScale 80…200"],
       "risks": ["R-01", "R-02", "R-06"], "needsUser": null
     },
     {
@@ -449,8 +509,8 @@
       },
       "sharedEdits": [],
       "outputs": ["RaceControlRig — стенд без App для сценарных и нагрузочных тестов"],
-      "tests": ["SC-01", "SC-03", "SC-04", "SC-05", "SC-06", "SC-07", "SC-08", "SC-09", "SC-10", "SC-11", "SC-16", "SC-18", "SC-19", "SC-20", "SC-21", "SC-22"],
-      "ac": ["AC-M-01", "AC-M-02", "AC-M-03", "AC-M-07", "AC-M-08", "AC-M-09", "AC-M-10"],
+      "tests": ["SC-01", "SC-03", "SC-04", "SC-05", "SC-06", "SC-07", "SC-08", "SC-09", "SC-10", "SC-11", "SC-16", "SC-18", "SC-19", "SC-20", "SC-21", "SC-22", "SC-23"],
+      "ac": ["AC-M-01", "AC-M-02", "AC-M-03", "AC-M-07", "AC-M-08", "AC-M-09", "AC-M-10", "AC-M-21"],
       "done": ["ожидания — литералы из 12 §4 и 07 §12 (оракулы а, б, в, д)", "ни одно ожидаемое значение не вычислено проверяемым кодом"],
       "risks": ["R-07"], "needsUser": null
     },
@@ -487,7 +547,7 @@
     {
       "id": "QA-05", "title": "Харнесс снимков Race Control", "stream": "QA", "stage": "MVP", "wave": "M5", "size": "M", "mode": "agent", "deps": ["INT-01", "UI-04"],
       "goal": "--capture-scenarios <dir> --racecontrol рисует настоящее окно на данных симулятора и проверяет вёрстку автоматически.",
-      "inputs": ["12 §8", "10 §8", "01 §3.4"],
+      "inputs": ["12 §8", "10 §8", "01 §3.4", "10 §12"],
       "files": {
         "create": ["Core/Diagnostics/RaceControlCapture.cs", "tests/ApexHUD.Tests/RaceControl/Visual/CaptureChecksTests.cs"],
         "modify": ["Core/Diagnostics/ScenarioScreenshots.cs"]
@@ -495,8 +555,8 @@
       "sharedEdits": [],
       "outputs": ["сцены 12 §8", "режим замера стоимости снимка оверлеев с окном и без (для PERF-03)"],
       "tests": ["CaptureChecksTests: обрезанный текст, моноширинные цифры, элементы в пределах окна (контраст токенов — ThemeTokenTests в UI-01)"],
-      "ac": ["AC-UX-01", "AC-UX-04", "AC-UX-05", "AC-UX-07", "AC-H-06"],
-      "done": ["ключ читается через Environment.GetCommandLineArgs(); App.xaml.cs не меняется", "фиксированное время; подмена DefaultDirectory — данные пользователя не трогаются", "PNG прикладываются к отчёту; «визуально верно» агент не объявляет", "запуск — только с разрешения пользователя, иначе BLOCKED"],
+      "ac": ["AC-UX-01", "AC-UX-04", "AC-UX-05", "AC-UX-07", "AC-H-06", "AC-UX-12"],
+      "done": ["ключ читается через Environment.GetCommandLineArgs(); App.xaml.cs не меняется", "фиксированное время; подмена DefaultDirectory — данные пользователя не трогаются", "PNG прикладываются к отчёту; «визуально верно» агент не объявляет", "запуск — только с разрешения пользователя, иначе BLOCKED", "сцены при 1920×1080, 2560×1440, 3840×2160 в режимах Compact, Comfortable, Large и с масштабом 150 % (12 §8, UX-17)"],
       "risks": ["R-02"], "needsUser": { "question": "Q-04", "what": "запуск харнесса: открывает окна WPF", "default": "харнесс написан и собран; запуск и снимки — BLOCKED" }
     },
     {
@@ -530,7 +590,37 @@
       "risks": ["R-14"], "needsUser": null
     },
     {
-      "id": "COMP-02M", "title": "Гейт MVP и C-06", "stream": "COMP", "stage": "MVP", "wave": "M6", "size": "S", "mode": "agent", "deps": ["UI-05", "INT-03", "QA-05", "QA-07M", "PERF-01"],
+      "id": "INT-08", "title": "Хост: явная запись и восстановление (MVP)", "stream": "INT", "stage": "MVP", "wave": "M5", "size": "M", "mode": "agent", "deps": ["INT-01", "HIST-06"],
+      "goal": "Пользователь явно включает запись; история живой гонки переживает перезапуск ApexHUD (поправка A).",
+      "inputs": ["04 §10", "05 §10", "06 §14"],
+      "files": {
+        "create": ["tests/ApexHUD.Tests/RaceControl/Integration/HostRecordingMvpTests.cs"],
+        "modify": ["Core/RaceControl/RaceControlHost.cs", "Core/Settings/RaceControlSettings.cs"]
+      },
+      "sharedEdits": [],
+      "outputs": [],
+      "tests": ["HostRecordingMvpTests"],
+      "ac": ["AC-M-20", "AC-M-13"],
+      "done": ["HistoryRecording = Off по умолчанию; включение — только действием пользователя (UI-09)", "при LiveRaces пишется история, которую ведёт окно; запись при закрытом окне без открытия — INT-04 (H)", "при старте ApexHUD найденная Active-линия восстанавливается в фоне после старта телеметрии, без IO на UI-потоке", "закрытие ApexHUD: Dispose хоста ≤ 5 с, журнал сброшен или линия Incomplete", "исключения записи и восстановления изолированы; оверлеи работают"],
+      "risks": ["R-05", "R-06"], "needsUser": null
+    },
+    {
+      "id": "UI-09", "title": "Запись истории и сохранность отметок в окне", "stream": "UI", "stage": "MVP", "wave": "M5", "size": "S", "mode": "agent", "deps": ["UI-04", "INT-01", "HIST-06"],
+      "goal": "Пользователь видит, пишется ли история на диск, и не путает несохранённую отметку с сохранённой (поправка A).",
+      "inputs": ["04 §10", "06 §14", "09", "10 §10"],
+      "files": {
+        "create": ["Windows/RaceControl/Views/Recording/RecordingStatusView.xaml", "Windows/RaceControl/Views/Recording/RecordingStatusView.xaml.cs", "Windows/RaceControl/Views/Recording/RecordingStatusViewModel.cs", "tests/ApexHUD.Tests/RaceControl/UI/RecordingStatusTests.cs"],
+        "modify": ["Windows/RaceControl/Shell/ShellViewModel.cs"]
+      },
+      "sharedEdits": [],
+      "outputs": ["RecordingStatusView в строке состояния окна"],
+      "tests": ["RecordingStatusTests"],
+      "ac": ["AC-M-20"],
+      "done": ["переключатель записи с текстом, что и куда пишется; по умолчанию выключено", "статус: выкл / пишется / только память (причина) / восстановлено с разрывом", "отметки Pending и Failed видны знаком и подписью, не только цветом (AC-UX-06)", "без нового диалога при первом открытии — это UI-08 (H)"],
+      "risks": [], "needsUser": null
+    },
+    {
+      "id": "COMP-02M", "title": "Гейт MVP и C-06", "stream": "COMP", "stage": "MVP", "wave": "M6", "size": "S", "mode": "agent", "deps": ["UI-05", "INT-03", "QA-05", "QA-07M", "PERF-01", "INT-08", "UI-09"],
       "goal": "Гейт на объединённом MVP и ревью кода по 02 §6 и §7.2.",
       "inputs": ["02 §6", "02 §7"],
       "files": {
@@ -541,7 +631,7 @@
       "outputs": ["C-06: статическая проверка и STA-проверка стилей окна"],
       "tests": ["T-COMP-06", "T-COMP-01…10"],
       "ac": ["AC-M-18", "AC-M-19"],
-      "done": ["C-01…C-10 зелёные", "нет команд в iRacing, сети, новых P/Invoke, новых мест записи файлов", "02 меняется, только если найдено расхождение"],
+      "done": ["C-01…C-10 зелёные", "нет команд в iRacing, сети, новых P/Invoke, новых мест записи файлов", "02 меняется, только если найдено расхождение", "журнал MVP пишет только в каталог 06 §2 (поправка A, согласовано пользователем 2026-12-06); место записи внесено в 02 §4"],
       "risks": ["R-12"], "needsUser": null
     },
     {
@@ -560,7 +650,22 @@
       "risks": ["R-02", "R-14"], "needsUser": { "question": "Q-04", "what": "запуск харнесса", "default": "BLOCKED; PERF-04 не выполняется" }
     },
     {
-      "id": "QA-08M", "title": "Отчёт MVP", "stream": "QA", "stage": "MVP", "wave": "M7", "size": "S", "mode": "agent", "deps": ["COMP-02M", "PERF-03", "QA-07M", "PERF-01", "QA-04", "QA-02"],
+      "id": "QA-11", "title": "Сценарии хранения и потерь MVP", "stream": "QA", "stage": "MVP", "wave": "M6", "size": "M", "mode": "agent", "deps": ["INT-08", "UI-09", "QA-04"],
+      "goal": "Сквозные проверки поправок A, C, D через симулятор и стенд QA-04.",
+      "inputs": ["12 §4", "06 §14", "05 §7.5"],
+      "files": {
+        "create": ["tests/ApexHUD.Tests/RaceControl/Scenarios/PersistenceScenarioTests.cs", "tests/ApexHUD.Tests/RaceControl/Scenarios/LossBoundaryScenarioTests.cs"],
+        "modify": []
+      },
+      "sharedEdits": [],
+      "outputs": [],
+      "tests": ["SC-24", "SC-23 (сквозь конвейер)"],
+      "ac": ["AC-M-20", "AC-M-21"],
+      "done": ["ожидания — литералы и инварианты 12 §4, не результат проверяемого кода", "время восстановления 24 ч синтетики измерено (класс A) и сравнено с B-14", "все файлы — во временном каталоге теста"],
+      "risks": ["R-05"], "needsUser": null
+    },
+    {
+      "id": "QA-08M", "title": "Отчёт MVP", "stream": "QA", "stage": "MVP", "wave": "M7", "size": "S", "mode": "agent", "deps": ["COMP-02M", "PERF-03", "QA-07M", "PERF-01", "QA-04", "QA-02", "QA-11"],
       "goal": "REPORT_PHASE3.md: статус каждого AC-M и AC-UX с доказательствами.",
       "inputs": ["12 §10", "15 §2", "15 §5"],
       "files": { "create": ["REPORT_PHASE3.md"], "modify": [] },
@@ -601,7 +706,7 @@
     {
       "id": "MATH-03", "title": "Прогноз финиша", "stream": "MATH", "stage": "Advanced", "wave": "A1", "size": "L", "mode": "agent", "deps": ["CORE-02"],
       "goal": "Дискретно-событийная модель пересечений линии с правилами окончания и огибающей сценариев.",
-      "inputs": ["07 §8", "07 §9", "11 §2 (B-08)"],
+      "inputs": ["07 §8", "07 §9", "11 §2 (B-08)", "07 §13"],
       "files": {
         "create": ["Core/RaceControl/Strategy/FinishModel.cs", "tests/ApexHUD.Tests/RaceControl/Strategy/FinishModelTests.cs"],
         "modify": ["Core/RaceControl/Strategy/StrategyEngine.cs"]
@@ -610,7 +715,7 @@
       "outputs": ["FinishPrediction в StrategySnapshot"],
       "tests": ["T-MATH-15…18", "E5 литералами", "сверка с RaceEndModel без остановок (оракул г)"],
       "ac": ["AC-A-01", "AC-A-02"],
-      "done": ["E5: A, C, B; G — 34 круга; с «+1 круг» — 37 кругов у A", "клетчатый флаг — по абсолютному лидеру", "модель сужена до класса и абсолютного лидера", "огибающая — не чаще раза в 10 с на значимых событиях", "нигде нет процентов вероятности"],
+      "done": ["E5: A, C, B; G — 34 круга; с «+1 круг» — 37 кругов у A", "клетчатый флаг — по абсолютному лидеру", "модель сужена до класса и абсолютного лидера", "огибающая — не чаще раза в 10 с на значимых событиях", "нигде нет процентов вероятности", "поправка B (07 §13, случаи 3, 4, 5, 12): абсолютный лидер по прогрессу; смена лидера в последнем круге; правило ничьей; оракулы E10 и далее литералами"],
       "risks": [], "needsUser": null
     },
     {
@@ -626,7 +731,7 @@
       "tests": ["T-STOR-09", "T-STOR-10"],
       "ac": ["AC-A-10"],
       "done": ["файлы 06 §9.1; единицы в заголовках; запятая — разделитель, точка — десятичная; UTC ISO 8601", "обезличивание через RecordingAnonymizer.Pseudonyms, без копии логики", "номера, классы, трассы и времена сохраняются", "запись только в выбранную пользователем папку или exports\\ (06 §2)"],
-      "risks": ["R-11"], "needsUser": { "question": "Q-07", "what": "экспорт данных других участников (02 §7.2)", "default": "только обезличенный экспорт" }
+      "risks": ["R-11"], "needsUser": { "question": "Q-07", "what": "экспорт данных других участников (02 §7.2)", "default": "только обезличенный экспорт", "decision": "2026-12-06: только обезличенный локальный экспорт; передача в сеть запрещена" }
     },
     {
       "id": "VIZ-02", "title": "Pace Analysis, графики отрывов, маркер выезда", "stream": "VIZ", "stage": "Advanced", "wave": "A1", "size": "L", "mode": "agent", "deps": ["CORE-02"],
@@ -804,8 +909,8 @@
       "goal": "Типы журнала, чекпоинтов, манифеста, групп записей и линий времени плейбека.",
       "inputs": ["06 §2…§8", "05 §9.2"],
       "files": {
-        "create": ["Core/RaceControl/Contracts/Persistence.cs", "Core/RaceControl/Contracts/Playback.cs", "tests/ApexHUD.Tests/RaceControl/Contracts/HardeningContractTests.cs"],
-        "modify": ["Core/RaceControl/Contracts/Commands.cs", "Core/RaceControl/Contracts/Views.cs", "Core/RaceControl/Contracts/Identity.cs"]
+        "create": ["Core/RaceControl/Contracts/Playback.cs", "tests/ApexHUD.Tests/RaceControl/Contracts/HardeningContractTests.cs"],
+        "modify": ["Core/RaceControl/Contracts/Persistence.cs", "Core/RaceControl/Contracts/Commands.cs", "Core/RaceControl/Contracts/Views.cs", "Core/RaceControl/Contracts/Identity.cs"]
       },
       "sharedEdits": [],
       "outputs": ["Contracts v3"],
@@ -813,21 +918,6 @@
       "ac": [],
       "done": ["JournalPosition, CheckpointInfo, RaceManifest", "RecordingGroupId, PlaybackPosition (часть, локальная позиция), TimelineDescriptor", "команды открытия линии, перемотки, архива", "код MVP и Advanced компилируется без правок"],
       "risks": ["R-09"], "needsUser": null
-    },
-    {
-      "id": "STOR-01", "title": "Журнал .rcj", "stream": "STOR", "stage": "Hardening", "wave": "H1", "size": "L", "mode": "agent", "deps": ["CORE-03"],
-      "goal": "Журнал событий с CRC и восстановлением целого префикса.",
-      "inputs": ["06 §1…§4", "06 §7"],
-      "files": {
-        "create": ["Core/RaceControl/Storage/Crc32.cs", "Core/RaceControl/Storage/JournalFormat.cs", "Core/RaceControl/Storage/EventCodec.cs", "Core/RaceControl/Storage/JournalWriter.cs", "Core/RaceControl/Storage/JournalReader.cs", "tests/ApexHUD.Tests/RaceControl/Storage/Crc32Tests.cs", "tests/ApexHUD.Tests/RaceControl/Storage/JournalTests.cs", "tests/ApexHUD.Tests/RaceControl/Storage/TornTailTests.cs"],
-        "modify": []
-      },
-      "sharedEdits": [],
-      "outputs": ["JournalWriter, JournalReader"],
-      "tests": ["T-STOR-01", "T-STOR-02"],
-      "ac": ["AC-H-01"],
-      "done": ["CRC32 написан вручную (System.IO.Hashing — пакет NuGet); «123456789» → CBF43926", "300 порванных и испорченных хвостов → ожидаемый префикс по смещению", "ручные отметки сбрасываются сразу, автоматические — пакетами ≤ 1 с", "нет IO в потоке телеметрии"],
-      "risks": ["R-05"], "needsUser": null
     },
     {
       "id": "RPL-01", "title": "RecordingId и группы записей", "stream": "RPL", "stage": "Hardening", "wave": "H1", "size": "M", "mode": "agent", "deps": ["CORE-03"],
@@ -878,21 +968,21 @@
       "risks": ["R-13"], "needsUser": { "question": "Q-06", "what": "новые P/Invoke и матрица мониторов", "default": "только проверка режима и отчёт; P/Invoke не добавляются, PMv2 не включается" }
     },
     {
-      "id": "STOR-02", "title": "Чекпоинты, манифест, восстановление", "stream": "STOR", "stage": "Hardening", "wave": "H2", "size": "L", "mode": "agent", "deps": ["STOR-01"],
+      "id": "STOR-02", "title": "Чекпоинты, манифест, восстановление", "stream": "STOR", "stage": "Hardening", "wave": "H2", "size": "L", "mode": "agent", "deps": ["CORE-03", "STOR-05"],
       "goal": "Быстрое восстановление после сбоя и проверка убийством процесса.",
-      "inputs": ["06 §7", "06 §8", "11 §2 (B-06, B-14)"],
+      "inputs": ["06 §7", "06 §8", "11 §2 (B-06, B-14)", "06 §14"],
       "files": {
-        "create": ["Core/RaceControl/Storage/Checkpoints.cs", "Core/RaceControl/Storage/RaceManifest.cs", "Core/RaceControl/Storage/Recovery.cs", "tests/ApexHUD.CrashHelper/ApexHUD.CrashHelper.csproj", "tests/ApexHUD.CrashHelper/Program.cs", "tests/ApexHUD.Tests/RaceControl/Storage/CheckpointTests.cs", "tests/ApexHUD.Tests/RaceControl/Storage/CrashRecoveryTests.cs"],
-        "modify": ["tests/ApexHUD.Tests/ApexHUD.Tests.csproj", "ApexHUD.sln"]
+        "create": ["Core/RaceControl/Storage/Checkpoints.cs", "tests/ApexHUD.CrashHelper/ApexHUD.CrashHelper.csproj", "tests/ApexHUD.CrashHelper/Program.cs", "tests/ApexHUD.Tests/RaceControl/Storage/CheckpointTests.cs", "tests/ApexHUD.Tests/RaceControl/Storage/CrashRecoveryTests.cs"],
+        "modify": ["Core/RaceControl/Storage/RaceManifest.cs", "Core/RaceControl/Storage/Recovery.cs", "tests/ApexHUD.Tests/ApexHUD.Tests.csproj", "ApexHUD.sln"]
       },
       "sharedEdits": [
         { "path": "tests/ApexHUD.Tests/ApexHUD.Tests.csproj", "owner": "QA", "why": "ссылка на помощник сбоя; у QA нет правок csproj в Hardening" },
         { "path": "ApexHUD.sln", "owner": "INT", "why": "CI собирает решение и запускает тесты с --no-build" }
       ],
       "outputs": ["Checkpoints, RaceManifest, Recovery"],
-      "tests": ["T-STOR-03…06", "SC-17"],
+      "tests": ["T-STOR-03…06", "SC-17", "T-STOR-16"],
       "ac": ["AC-H-01"],
-      "done": ["gzip JSON с SHA-256; неверный хеш → предыдущий чекпоинт", "ProjectionVersion → пересборка из журнала", "манифест пишется атомарно", "SC-17: 15 убийств → префикс целых пакетов, Seq без дыр, разрыв ProcessRestart", "помощник без пакетов NuGet, net10.0-windows, входит в ApexHUD.sln"],
+      "done": ["gzip JSON с SHA-256; неверный хеш → предыдущий чекпоинт", "ProjectionVersion → пересборка из журнала", "манифест пишется атомарно", "SC-17: 15 убийств → префикс целых пакетов, Seq без дыр, разрыв ProcessRestart", "помощник без пакетов NuGet, net10.0-windows, входит в ApexHUD.sln", "восстановление MVP (STOR-05) расширяется чекпоинтами, а не заменяется", "поправка D: чекпоинт ≤ 64 МиБ, распаковка gzip ≤ 256 МиБ с подсчётом байт (06 §14.3)"],
       "risks": ["R-05"], "needsUser": null
     },
     {
@@ -942,7 +1032,7 @@
       "risks": ["R-02"], "needsUser": null
     },
     {
-      "id": "HIST-04", "title": "Журнал и восстановление в потоке истории", "stream": "HIST", "stage": "Hardening", "wave": "H3", "size": "L", "mode": "agent", "deps": ["STOR-02"],
+      "id": "HIST-04", "title": "Журнал и восстановление в потоке истории", "stream": "HIST", "stage": "Hardening", "wave": "H3", "size": "L", "mode": "agent", "deps": ["STOR-02", "HIST-06"],
       "goal": "Поток истории пишет журнал и чекпоинты и восстанавливает линию после сбоя.",
       "inputs": ["05 §6.3", "05 §13", "06 §7", "06 §8"],
       "files": {
@@ -953,7 +1043,7 @@
       "outputs": [],
       "tests": ["HistoryPersistenceTests", "T-PERF-03 (B-05) — PERF-02"],
       "ac": ["AC-H-01"],
-      "done": ["автоматические события — пакетами ≤ 1 с, ручные — сразу", "чекпоинты вне потока телеметрии", "восстановление → разрыв ProcessRestart", "ошибка диска → режим «только память», алерт, новый сегмент после освобождения места"],
+      "done": ["чекпоинты вне потока телеметрии", "ошибка диска → режим «только память», алерт, новый сегмент после освобождения места", "журнал и базовое восстановление — уже в MVP (HIST-06); здесь — чекпоинты и восстановление с чекпоинта"],
       "risks": ["R-05"], "needsUser": null
     },
     {
@@ -1002,7 +1092,7 @@
       "risks": ["R-04"], "needsUser": null
     },
     {
-      "id": "INT-04", "title": "Хост: запись, восстановление, плейбек", "stream": "INT", "stage": "Hardening", "wave": "H4", "size": "L", "mode": "agent", "deps": ["HIST-04", "STOR-03", "RPL-03", "TEL-05", "HIST-05"],
+      "id": "INT-04", "title": "Хост: запись, восстановление, плейбек", "stream": "INT", "stage": "Hardening", "wave": "H4", "size": "L", "mode": "agent", "deps": ["HIST-04", "STOR-03", "RPL-03", "TEL-05", "HIST-05", "INT-08"],
       "goal": "Явная запись истории на диск, в том числе при закрытом окне, и плейбек записей.",
       "inputs": ["04 §10", "05 §9", "05 §10", "06 §2"],
       "files": {
@@ -1013,7 +1103,7 @@
       "outputs": [],
       "tests": ["HostPersistenceTests"],
       "ac": [],
-      "done": ["HistoryRecording = LiveRaces: журнал живой гонки пишется, даже если окно не открывали; по умолчанию Off", "при первом открытии окна — вопрос о записи (UI-08)", "восстановление при старте", "плейбек записи → PlaybackTimeline", "по закрытию гонки — архив и удержание", "Dispose: дочитать канал, сбросить журнал, финальный чекпоинт ≤ 5 с"],
+      "done": ["HistoryRecording = LiveRaces: журнал живой гонки пишется, даже если окно не открывали; по умолчанию Off", "при первом открытии окна — вопрос о записи (UI-08)", "восстановление с чекпоинтов (базовое — INT-08)", "плейбек записи → PlaybackTimeline", "по закрытию гонки — архив и удержание", "Dispose: дочитать канал, сбросить журнал, финальный чекпоинт ≤ 5 с"],
       "risks": ["R-05"], "needsUser": null
     },
     {
