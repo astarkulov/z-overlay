@@ -7,6 +7,7 @@ namespace ApexHUD.Tests.RaceControl.Pit;
 /// <see cref="FuelTracker.TakeNewRefuelMeasurement"/>. Expected values are scenario parameters and hand calculations
 /// written as literals (12 §3 (а), (д)); none is taken from the tracker.
 /// </summary>
+[Collection("AllocationSensitive")] // DL-020, QA-12: zero-allocation assertions run without parallel tests
 public class RefuelObservationTests
 {
     private const double T0 = 1000.0;

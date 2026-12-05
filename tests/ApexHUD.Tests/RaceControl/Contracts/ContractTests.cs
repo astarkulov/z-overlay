@@ -14,6 +14,7 @@ namespace ApexHUD.Tests.RaceControl.Contracts;
 /// (docs/race-control/03 §2, 04 §5, 04 §6.1, 05 §4, 05 §7.5, 06 §14, 10 §12) or sizes computed by hand
 /// from the declared field layout (comments show the arithmetic) — never from the code under test.
 /// </summary>
+[Collection("AllocationSensitive")] // DL-020, QA-12: zero-allocation assertions run without parallel tests
 public class ContractTests
 {
     // ---------------------------------------------------------------- fixed size (05 §7.1)
