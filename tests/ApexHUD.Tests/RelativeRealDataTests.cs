@@ -35,14 +35,13 @@ public class RelativeRealDataTests
 
     private static double P(List<double> v, double q) => v.Count == 0 ? double.NaN : v[(int)Math.Min(v.Count - 1, Math.Floor(q * v.Count))];
 
-    [Fact]
+    [SkippableFact]
     public void Own_lap_prediction_against_real_arrivals()
     {
         string dir = TrackMapRealDataTests.TelemetryDirectory();
         if (!Directory.Exists(dir))
         {
-            _out.WriteLine("SKIPPED (not a failure): no iRacing telemetry folder on this machine");
-            return;
+            TestStatus.Skip("no iRacing telemetry folder on this machine");
         }
         var files = Directory.EnumerateFiles(dir, "*.ibt").Select(p => new FileInfo(p))
             .Where(f => f.Length is >= MinBytes and <= MaxBytes).OrderByDescending(f => f.Length).ToList();
@@ -147,8 +146,7 @@ public class RelativeRealDataTests
 
         if (own[1].Count < 500)
         {
-            _out.WriteLine("INCONCLUSIVE (not a failure): fewer than 500 own-lap predictions on this machine's recordings");
-            return;
+            TestStatus.Skip("INCONCLUSIVE: fewer than 500 own-lap predictions on this machine's recordings");
         }
         // The claim the Relative relies on: the car's own previous lap predicts a stretch far better than a constant
         // speed around the lap would.

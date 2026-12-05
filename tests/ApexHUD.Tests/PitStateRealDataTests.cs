@@ -44,14 +44,13 @@ public class PitStateRealDataTests
         public readonly Dictionary<string, long> Kinds = new();
     }
 
-    [Fact]
+    [SkippableFact]
     public void Player_pit_phases_and_stops_agree_with_channels_the_tracker_does_not_use()
     {
         string dir = TrackMapRealDataTests.TelemetryDirectory();
         if (!Directory.Exists(dir))
         {
-            _out.WriteLine("SKIPPED (not a failure): no iRacing telemetry folder on this machine");
-            return;
+            TestStatus.Skip("no iRacing telemetry folder on this machine");
         }
         var files = Directory.EnumerateFiles(dir, "*.ibt")
             .Select(p => new FileInfo(p))
@@ -91,8 +90,7 @@ public class PitStateRealDataTests
 
         if (used == 0)
         {
-            _out.WriteLine("SKIPPED (not a failure): no file had the pit channels");
-            return;
+            TestStatus.Skip("no file had the pit channels");
         }
         // In the stall per the SDK => the surface-only tracker puts the car in its box (Tow / garage transitions aside)
         Assert.True(surfaceOnly.SdkStallNotInBox <= surfaceOnly.Frames / 10_000,

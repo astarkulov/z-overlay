@@ -85,15 +85,14 @@ public class TrackMapRealDataTests
         string Rejections = "",
         bool HasPitch = false);
 
-    [Theory]
+    [SkippableTheory]
     [MemberData(nameof(Tracks))]
     public void Learned_map_matches_gps_on_real_laps(string key, string label)
     {
         string dir = TelemetryDirectory();
         if (!Directory.Exists(dir))
         {
-            _out.WriteLine($"SKIPPED (not a failure): no iRacing telemetry folder at {dir}. Set APEXHUD_IBT_DIR to run the real-data validation.");
-            return;
+            TestStatus.Skip("no iRacing telemetry folder on this machine. Set APEXHUD_IBT_DIR to run the real-data validation.");
         }
         var files = new DirectoryInfo(dir).EnumerateFiles("*.ibt")
             .Where(f => f.Name.Contains(key, StringComparison.OrdinalIgnoreCase) && f.Length is >= MinBytes and <= MaxBytes)
@@ -102,8 +101,7 @@ public class TrackMapRealDataTests
             .ToList();
         if (files.Count == 0)
         {
-            _out.WriteLine($"SKIPPED (not a failure): no {label} recording of 3–150 MB in the telemetry folder.");
-            return;
+            TestStatus.Skip($"no {label} recording of 3–150 MB in the telemetry folder.");
         }
 
         var failures = new List<string>();
