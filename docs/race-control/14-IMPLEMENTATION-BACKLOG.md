@@ -34,6 +34,7 @@
 | [VIZ-01](#viz-01) | Stint Timeline, карта, темп (MVP) | VIZ | M2 | L | UI-01 | — |
 | [MATH-08](#math-08) | Модели MATH-01 по правилам MATH-07 | MATH | M2 | M | MATH-01, MATH-07 | — |
 | [STOR-05](#stor-05) | Манифест и базовое восстановление (MVP) | STOR | M2 | M | STOR-01 | — |
+| [QA-12](#qa-12) | Изоляция тестов с замером аллокаций | QA | M2 | S | CORE-01, PIT-01, PIT-02 | — |
 | [TEL-04](#tel-04) | Интеграция TelemetryService | TEL | M3 | M | TEL-01 | — |
 | [MATH-02](#math-02) | Чистая позиция, алерты, поток стратегии | MATH | M3 | L | MATH-01, PIT-03, HIST-01, MATH-06, MATH-07, MATH-08 | — |
 | [UI-04](#ui-04) | Overview, Strategy, Teams, Events и Strategist | UI | M3 | L | UI-02, UI-03, VIZ-01 | — |
@@ -130,6 +131,7 @@ flowchart LR
     VIZ_01["VIZ-01 · L"]
     MATH_08["MATH-08 · M"]
     STOR_05["STOR-05 · M"]
+    QA_12["QA-12 · S"]
   end
   subgraph M3["M3"]
     TEL_04["TEL-04 · M"]
@@ -241,6 +243,9 @@ flowchart LR
   INT_08 --> COMP_02M
   UI_09 --> COMP_02M
   QA_05 --> PERF_03
+  CORE_01 --> QA_12
+  PIT_01 --> QA_12
+  PIT_02 --> QA_12
   INT_08 --> QA_11
   UI_09 --> QA_11
   QA_04 --> QA_11
@@ -451,6 +456,7 @@ SPSC-канал с честными разрывами и флаг EmitRaceEvent
 - при переполнении — счётчик; первым после освобождения пишется TelemetryGapDetected{ChannelOverflow, from, to, dropped}
 - ExtractorSeq монотонен
 - при EmitRaceEvents = false поведение и аллокации SnapshotBuilder как в v1.4.0, 532 теста проходят
+- доработка (DL-020, ветка rc/TEL-01-f1): классы с замерами аллокаций — в коллекции AllocationSensitive (QA-12)
 
 <a id="tel-02"></a>
 
@@ -676,7 +682,7 @@ PitStateTracker пишет переходы визита в буфер кадр�
 
 #### TEL-03. Извлечение событий в SnapshotBuilder
 
-`TEL` · размер L · зависит от: TEL-01, TEL-02, PIT-01, PIT-02, QA-03 · параллельно с: HIST-02, HIST-03, PIT-03, UI-02, UI-03, VIZ-01, MATH-08, STOR-05
+`TEL` · размер L · зависит от: TEL-01, TEL-02, PIT-01, PIT-02, QA-03 · параллельно с: HIST-02, HIST-03, PIT-03, UI-02, UI-03, VIZ-01, MATH-08, STOR-05, QA-12
 
 При EmitRaceEvents кадр телеметрии порождает события истории и LiveRaceSample.
 
@@ -702,7 +708,7 @@ PitStateTracker пишет переходы визита в буфер кадр�
 
 #### HIST-02. Ручные отметки и шины
 
-`HIST` · размер M · зависит от: HIST-01 · параллельно с: TEL-03, HIST-03, PIT-03, UI-02, UI-03, VIZ-01, MATH-08, STOR-05
+`HIST` · размер M · зависит от: HIST-01 · параллельно с: TEL-03, HIST-03, PIT-03, UI-02, UI-03, VIZ-01, MATH-08, STOR-05, QA-12
 
 Отметки Pit Wall с правкой и отменой; возраст шин диапазоном.
 
@@ -725,7 +731,7 @@ PitStateTracker пишет переходы визита в буфер кадр�
 
 #### HIST-03. Поток истории и линии времени (в памяти)
 
-`HIST` · размер L · зависит от: HIST-01, TEL-01 · параллельно с: TEL-03, HIST-02, PIT-03, UI-02, UI-03, VIZ-01, MATH-08, STOR-05
+`HIST` · размер L · зависит от: HIST-01, TEL-01 · параллельно с: TEL-03, HIST-02, PIT-03, UI-02, UI-03, VIZ-01, MATH-08, STOR-05, QA-12
 
 Поток ApexHUD-History: вычитка канала, Seq, редьюсеры, команды, пространства истории.
 
@@ -750,7 +756,7 @@ PitStateTracker пишет переходы визита в буфер кадр�
 
 #### PIT-03. Потеря на пите и аномалии стоянки
 
-`PIT` · размер M · зависит от: CORE-01, MATH-06 · параллельно с: TEL-03, HIST-02, HIST-03, UI-02, UI-03, VIZ-01, MATH-08, STOR-05
+`PIT` · размер M · зависит от: CORE-01, MATH-06 · параллельно с: TEL-03, HIST-02, HIST-03, UI-02, UI-03, VIZ-01, MATH-08, STOR-05, QA-12
 
 Потеря времени на визите против обычного проезда участка и время сервиса.
 
@@ -774,7 +780,7 @@ PitStateTracker пишет переходы визита в буфер кадр�
 
 #### UI-02. Advanced Live Timing
 
-`UI` · размер L · зависит от: UI-01 · параллельно с: TEL-03, HIST-02, HIST-03, PIT-03, UI-03, VIZ-01, MATH-08, STOR-05
+`UI` · размер L · зависит от: UI-01 · параллельно с: TEL-03, HIST-02, HIST-03, PIT-03, UI-03, VIZ-01, MATH-08, STOR-05, QA-12
 
 Большая таблица с M-колонками, фильтрами, пресетами и устойчивым обновлением.
 
@@ -801,7 +807,7 @@ PitStateTracker пишет переходы визита в буфер кадр�
 
 #### UI-03. Pit Wall
 
-`UI` · размер L · зависит от: UI-01 · параллельно с: TEL-03, HIST-02, HIST-03, PIT-03, UI-02, VIZ-01, MATH-08, STOR-05
+`UI` · размер L · зависит от: UI-01 · параллельно с: TEL-03, HIST-02, HIST-03, PIT-03, UI-02, VIZ-01, MATH-08, STOR-05, QA-12
 
 Очередь наблюдений, монитор пит-лейна и ручные отметки за минимум кликов.
 
@@ -825,7 +831,7 @@ PitStateTracker пишет переходы визита в буфер кадр�
 
 #### VIZ-01. Stint Timeline, карта, темп (MVP)
 
-`VIZ` · размер L · зависит от: UI-01 · параллельно с: TEL-03, HIST-02, HIST-03, PIT-03, UI-02, UI-03, MATH-08, STOR-05
+`VIZ` · размер L · зависит от: UI-01 · параллельно с: TEL-03, HIST-02, HIST-03, PIT-03, UI-02, UI-03, MATH-08, STOR-05, QA-12
 
 Разделы S-06, S-09 и график темпа своей и выбранной машины.
 
@@ -847,7 +853,7 @@ PitStateTracker пишет переходы визита в буфер кадр�
 
 #### MATH-08. Модели MATH-01 по правилам MATH-07
 
-`MATH` · размер M · зависит от: MATH-01, MATH-07 · параллельно с: TEL-03, HIST-02, HIST-03, PIT-03, UI-02, UI-03, VIZ-01, STOR-05
+`MATH` · размер M · зависит от: MATH-01, MATH-07 · параллельно с: TEL-03, HIST-02, HIST-03, PIT-03, UI-02, UI-03, VIZ-01, STOR-05, QA-12
 
 Привести StopsModel, PaceModel и PositionModel к правилам 07 §13 в редакции пользователя.
 
@@ -869,7 +875,7 @@ PitStateTracker пишет переходы визита в буфер кадр�
 
 #### STOR-05. Манифест и базовое восстановление (MVP)
 
-`STOR` · размер M · зависит от: STOR-01 · параллельно с: TEL-03, HIST-02, HIST-03, PIT-03, UI-02, UI-03, VIZ-01, MATH-08
+`STOR` · размер M · зависит от: STOR-01 · параллельно с: TEL-03, HIST-02, HIST-03, PIT-03, UI-02, UI-03, VIZ-01, MATH-08, QA-12
 
 Устойчивые ID гонки, атомарный манифест и восстановление свёрткой журнала без чекпоинтов (поправка A).
 
@@ -889,6 +895,28 @@ PitStateTracker пишет переходы визита в буфер кадр�
 - нет места или доступа → результат «только память» с причиной, исключение не выходит наружу
 - лимит размера линии 2 ГиБ (06 §14.3)
 - тесты пишут только во временный каталог теста, не в %AppData%
+
+<a id="qa-12"></a>
+
+#### QA-12. Изоляция тестов с замером аллокаций
+
+`QA` · размер S · зависит от: CORE-01, PIT-01, PIT-02 · параллельно с: TEL-03, HIST-02, HIST-03, PIT-03, UI-02, UI-03, VIZ-01, MATH-08, STOR-05
+
+Тесты фазы 3, утверждающие ноль аллокаций через GC.GetAllocatedBytesForCurrentThread, выполняются без параллельных тестов (DL-020); утверждения не меняются.
+
+- **Входы:** [12 §1](12-TEST-PLAN.md), [11 §5](11-PERFORMANCE-ARCHITECTURE.md)
+- **Создаёт:** `tests/ApexHUD.Tests/Support/AllocationSensitiveCollection.cs`
+- **Меняет:** `tests/ApexHUD.Tests/RaceControl/Contracts/ContractTests.cs`, `tests/ApexHUD.Tests/RaceControl/Pit/PitVisitEventsTests.cs`, `tests/ApexHUD.Tests/RaceControl/Pit/RefuelObservationTests.cs`
+- **Чужие файлы:** `tests/ApexHUD.Tests/RaceControl/Contracts/ContractTests.cs` (владелец CORE: только атрибут [Collection]; CORE-01 завершена); `tests/ApexHUD.Tests/RaceControl/Pit/PitVisitEventsTests.cs` (владелец PIT: только атрибут [Collection]; PIT-01 завершена); `tests/ApexHUD.Tests/RaceControl/Pit/RefuelObservationTests.cs` (владелец PIT: только атрибут [Collection]; PIT-02 завершена)
+- **Выходы:** коллекция xUnit AllocationSensitive с DisableParallelization = true
+- **Тесты:** полный прогон 6 раз подряд без падений тестов аллокаций
+- **Критерии приёмки:** —
+- **Риски:** R-14
+
+Готово, когда:
+- меняются только атрибуты [Collection] и определение коллекции; ни одно утверждение не ослаблено
+- тесты фазы 2 не меняются
+- новые тесты с замером аллокаций ставятся в эту коллекцию (правило — в docs/TESTING.md, доработка QA-02)
 
 ### Волна M3 — Стратегия, Strategist, TelemetryService
 

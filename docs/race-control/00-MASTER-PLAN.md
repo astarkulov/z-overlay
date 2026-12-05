@@ -119,7 +119,7 @@ Race Control — отдельное полноэкранное окно ApexHUD 
 
 | Стадия | Объём | Задач | Приёмка |
 |---|---|---|---|
-| MVP | [04 §9](04-PRODUCT-REQUIREMENTS.md) | 44 | [15 §2](15-ACCEPTANCE-CRITERIA.md), ACC-M |
+| MVP | [04 §9](04-PRODUCT-REQUIREMENTS.md) | 45 | [15 §2](15-ACCEPTANCE-CRITERIA.md), ACC-M |
 | Advanced | [04 §9](04-PRODUCT-REQUIREMENTS.md) | 15 | [15 §3](15-ACCEPTANCE-CRITERIA.md), ACC-A |
 | Hardening | [04 §9](04-PRODUCT-REQUIREMENTS.md) | 23 | [15 §4](15-ACCEPTANCE-CRITERIA.md), ACC-H |
 

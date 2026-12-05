@@ -196,7 +196,7 @@
       "outputs": ["RaceEventChannel : IRaceEventChannel", "BuildOptions.EmitRaceEvents", "SnapshotBuilder.Events (очищается в начале Build, пока пустой)"],
       "tests": ["T-CHAN-01…08", "SC-16 (уровень канала)", "SC-23 (уровень канала)", "T-EXT-08 (0 аллокаций при EmitRaceEvents = false)"],
       "ac": ["AC-M-02", "AC-M-14", "AC-M-15", "AC-M-21"],
-      "done": ["кольцо 8192 без блокировок, TryWrite не блокирует", "поправка C (05 §7.5): переполнение RaceEventBuffer внутри кадра попадает в тот же накопленный разрыв; Complete отдаёт накопленный разрыв читателю в обход кольца; смена поколения закрывает разрыв в старом поколении; счётчик потерь u64 без переполнения; ExtractorSeq продолжается после переподключения", "при переполнении — счётчик; первым после освобождения пишется TelemetryGapDetected{ChannelOverflow, from, to, dropped}", "ExtractorSeq монотонен", "при EmitRaceEvents = false поведение и аллокации SnapshotBuilder как в v1.4.0, 532 теста проходят"],
+      "done": ["кольцо 8192 без блокировок, TryWrite не блокирует", "поправка C (05 §7.5): переполнение RaceEventBuffer внутри кадра попадает в тот же накопленный разрыв; Complete отдаёт накопленный разрыв читателю в обход кольца; смена поколения закрывает разрыв в старом поколении; счётчик потерь u64 без переполнения; ExtractorSeq продолжается после переподключения", "при переполнении — счётчик; первым после освобождения пишется TelemetryGapDetected{ChannelOverflow, from, to, dropped}", "ExtractorSeq монотонен", "при EmitRaceEvents = false поведение и аллокации SnapshotBuilder как в v1.4.0, 532 теста проходят", "доработка (DL-020, ветка rc/TEL-01-f1): классы с замерами аллокаций — в коллекции AllocationSensitive (QA-12)"],
       "risks": ["R-01"], "needsUser": null
     },
     {
@@ -695,7 +695,22 @@
       "risks": ["R-02", "R-14"], "needsUser": { "question": "Q-04", "what": "запуск харнесса", "default": "BLOCKED; PERF-04 не выполняется" }
     },
     {
-      "id": "QA-11", "title": "Сценарии хранения и потерь MVP", "stream": "QA", "stage": "MVP", "wave": "M6", "size": "M", "mode": "agent", "deps": ["INT-08", "UI-09", "QA-04"],
+      "id": "QA-12", "title": "Изоляция тестов с замером аллокаций", "stream": "QA", "stage": "MVP", "wave": "M2", "size": "S", "mode": "agent", "deps": ["CORE-01", "PIT-01", "PIT-02"],
+      "goal": "Тесты фазы 3, утверждающие ноль аллокаций через GC.GetAllocatedBytesForCurrentThread, выполняются без параллельных тестов (DL-020); утверждения не меняются.",
+      "inputs": ["12 §1", "11 §5"],
+      "files": {
+        "create": ["tests/ApexHUD.Tests/Support/AllocationSensitiveCollection.cs"],
+        "modify": ["tests/ApexHUD.Tests/RaceControl/Contracts/ContractTests.cs", "tests/ApexHUD.Tests/RaceControl/Pit/PitVisitEventsTests.cs", "tests/ApexHUD.Tests/RaceControl/Pit/RefuelObservationTests.cs"]
+      },
+      "sharedEdits": [{ "path": "tests/ApexHUD.Tests/RaceControl/Contracts/ContractTests.cs", "owner": "CORE", "why": "только атрибут [Collection]; CORE-01 завершена" }, { "path": "tests/ApexHUD.Tests/RaceControl/Pit/PitVisitEventsTests.cs", "owner": "PIT", "why": "только атрибут [Collection]; PIT-01 завершена" }, { "path": "tests/ApexHUD.Tests/RaceControl/Pit/RefuelObservationTests.cs", "owner": "PIT", "why": "только атрибут [Collection]; PIT-02 завершена" }],
+      "outputs": ["коллекция xUnit AllocationSensitive с DisableParallelization = true"],
+      "tests": ["полный прогон 6 раз подряд без падений тестов аллокаций"],
+      "ac": [],
+      "done": ["меняются только атрибуты [Collection] и определение коллекции; ни одно утверждение не ослаблено", "тесты фазы 2 не меняются", "новые тесты с замером аллокаций ставятся в эту коллекцию (правило — в docs/TESTING.md, доработка QA-02)"],
+      "risks": ["R-14"], "needsUser": null
+    },
+    {
+      "id": "QA-11", "title":"Сценарии хранения и потерь MVP", "stream": "QA", "stage": "MVP", "wave": "M6", "size": "M", "mode": "agent", "deps": ["INT-08", "UI-09", "QA-04"],
       "goal": "Сквозные проверки поправок A, C, D через симулятор и стенд QA-04.",
       "inputs": ["12 §4", "06 §14", "05 §7.5"],
       "files": {
