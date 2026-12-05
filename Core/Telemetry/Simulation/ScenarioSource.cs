@@ -76,18 +76,20 @@ public sealed class ScenarioSource : ITelemetrySource
         _simTimeAtWallStart = 0;
     }
 
-    public FrameReadResult ReadNext(int timeoutMs, out TelemetryFrame? frame)
+    public FrameReadResult ReadNext(int timeoutMs, out TelemetryFrame? frame) => ReadNext(timeoutMs, out frame, System.Threading.CancellationToken.None);
+
+    public FrameReadResult ReadNext(int timeoutMs, out TelemetryFrame? frame, System.Threading.CancellationToken cancel)
     {
         frame = null;
         if (!_connected) return FrameReadResult.Disconnected;
 
         if (Paused)
         {
-            System.Threading.Thread.Sleep(Math.Min(16, timeoutMs));
+            cancel.WaitHandle.WaitOne(Math.Clamp(timeoutMs, 1, 16));
             return FrameReadResult.NoNewData;
         }
 
-        if (!Unpaced) System.Threading.Thread.Sleep(16);
+        if (!Unpaced && cancel.WaitHandle.WaitOne(Math.Clamp(timeoutMs, 1, 16))) return FrameReadResult.NoNewData;
         AdvanceToWallClock();
 
         if (Loop && Definition.LoopAfterSeconds > 0 && _sim.Time > Definition.LoopAfterSeconds) Restart();
@@ -164,6 +166,7 @@ public static class ScenarioLibrary
             Name = Names[idx % Names.Length],
             Number = (idx * 7 % 97 + 1).ToString(),
             CarScreenName = cls == Gtp ? "Porsche 963 GTP" : cls == Gt4 ? "BMW M4 GT4" : "Mercedes-AMG GT3 2020",
+            CarPath = cls == Gtp ? "porsche963gtp" : cls == Gt4 ? "bmwm4gt4" : "mercedesamgevogt3",
             Class = cls,
             Pace = pace,
             IRating = ir,

@@ -116,12 +116,15 @@ public sealed class DemoTelemetryProvider
         float avgBurn = 2.84f;
         float maxBurn = 2.96f;
         float activeBurn = fuelCalcMode switch { "Last" => lastBurn, "Max" => maxBurn, _ => avgBurn };
+        // Demo: a lap race with an exact lap count (no range), same formulas as FuelTracker
         float lapsLeftInRace = 16.4f;
+        float lapsRec = lapsLeftInRace + (float)Math.Max(0.0, fuelMarginLaps);
         float estLapsFuel = _fuel / activeBurn;
-        float neededMin = lapsLeftInRace * activeBurn;
-        float toAddMin = Math.Max(0f, neededMin - _fuel);
-        float toAdd = Math.Max(0f, (lapsLeftInRace + (float)fuelMarginLaps) * activeBurn - _fuel);
-        float toAddSafe = Math.Max(0f, (lapsLeftInRace + (float)fuelMarginLaps + 1.0f) * activeBurn - _fuel);
+        float neededExp = lapsLeftInRace * activeBurn;
+        float toAddMin = Math.Max(0f, lapsLeftInRace * avgBurn - _fuel);
+        float toAdd = Math.Max(0f, lapsRec * activeBurn - _fuel);
+        float toAddSafe = Math.Max(0f, lapsRec * Math.Max(activeBurn, maxBurn) - _fuel);
+        const float demoRefuelRate = 2.6f; // DEMO only: stands for a rate measured at an earlier stop
 
         // Live oscillating gaps for Relative
         var relative = new List<RelativeEntry>();
@@ -195,19 +198,20 @@ public sealed class DemoTelemetryProvider
         {
             float y = (float)(-3.0 + ((radarCycle - 3.2) / 2.4) * 6.0);
             radar.Proximity = CarProximityState.CarRight;
-            radar.Blips.Add(new RadarBlip { OffsetX = 2.4f, OffsetY = y, ColorHex = "#F5A623" });
+            radar.Cars.Add(new RadarCar { DistanceMeters = y, Side = RadarSide.Right, ColorHex = "#F5A623" });
         }
         else if (radarCycle is >= 5.6 and < 7.6)
         {
+            // Three wide: both sides are taken, but which car is where is not known (as in live data)
             radar.Proximity = CarProximityState.CarLeftRight;
-            radar.Blips.Add(new RadarBlip { OffsetX = -2.4f, OffsetY = -1.2f, ColorHex = "#38BDF8" });
-            radar.Blips.Add(new RadarBlip { OffsetX = 2.4f, OffsetY = 1.4f, ColorHex = "#F5A623" });
+            radar.Cars.Add(new RadarCar { DistanceMeters = -1.2f, Side = RadarSide.Unknown, ColorHex = "#38BDF8" });
+            radar.Cars.Add(new RadarCar { DistanceMeters = 1.4f, Side = RadarSide.Unknown, ColorHex = "#F5A623" });
         }
         else if (radarCycle is >= 7.6 and < 9.4)
         {
             float y = (float)(2.8 - ((radarCycle - 7.6) / 1.8) * 5.6);
             radar.Proximity = CarProximityState.CarLeft;
-            radar.Blips.Add(new RadarBlip { OffsetX = -2.4f, OffsetY = y, ColorHex = "#38BDF8" });
+            radar.Cars.Add(new RadarCar { DistanceMeters = y, Side = RadarSide.Left, ColorHex = "#38BDF8" });
         }
         else
         {
@@ -228,6 +232,8 @@ public sealed class DemoTelemetryProvider
             IsOnTrack = true,
             IsDriving = true,
             TimestampUtc = DateTime.UtcNow,
+            // The showcase has no track geometry and none is invented: the map is learned from real laps only
+            TrackMapStatus = "Demo has no track geometry. The map is learned from your own clean laps in live iRacing.",
             Session = new SessionHeaderTelemetry
             {
                 TrackName = "Circuit de Spa-Francorchamps",
@@ -262,40 +268,55 @@ public sealed class DemoTelemetryProvider
                 AbsSetting = 3,
                 LapDeltaToBestSec = (float)(Math.Sin(_simTime * 0.45) * 0.34 - 0.08),
                 HasLapDelta = true,
+                // DEMO only: invented passes (own laps vs the reference lap), one of them not comparable (off track)
                 RecentCorners = new List<CornerSpeedRecord>
                 {
                     new()
                     {
-                        Label = "T14",
+                        Label = "C9",
                         PlayerMinMs = (phase is >= 0.30 and < 0.65 ? Math.Min(speedKmh, 140f) : 94f) / 3.6f,
-                        PlayerBestMinMs = 96f / 3.6f,
-                        SessionFastestMinMs = 99f / 3.6f,
-                        HasBestRef = true,
-                        HasFastestRef = true,
+                        Comparable = true,
+                        RefMinMs = 96f / 3.6f,
+                        HasRef = true,
                         IsLiveCorner = phase is >= 0.30 and < 0.65
                     },
-                    new() { Label = "T13", PlayerMinMs = 86f / 3.6f, PlayerBestMinMs = 88f / 3.6f, SessionFastestMinMs = 91f / 3.6f, HasBestRef = true, HasFastestRef = true },
-                    new() { Label = "T12", PlayerMinMs = 96f / 3.6f, PlayerBestMinMs = 96f / 3.6f, SessionFastestMinMs = 98f / 3.6f, HasBestRef = true, HasFastestRef = true },
-                    new() { Label = "T11", PlayerMinMs = 68f / 3.6f, PlayerBestMinMs = 70f / 3.6f, SessionFastestMinMs = 72f / 3.6f, HasBestRef = true, HasFastestRef = true }
+                    new() { Label = "C8", PlayerMinMs = 91f / 3.6f, Comparable = true, RefMinMs = 88f / 3.6f, HasRef = true },
+                    new() { Label = "C7", PlayerMinMs = 96f / 3.6f, Comparable = true, RefMinMs = 96f / 3.6f, HasRef = true },
+                    new() { Label = "C6", PlayerMinMs = 61f / 3.6f, Comparable = false, RefMinMs = 70f / 3.6f, HasRef = true }
                 }
             },
             Fuel = new FuelTelemetry
             {
+                Mode = FuelMode.Race,
                 FuelLevelLiters = _fuel,
                 FuelMaxLiters = 100f,
+                PhysicalTankLiters = 100f,
                 FuelPct = _fuel / 100f,
                 LastLapBurn = lastBurn,
                 AvgLapBurn = avgBurn,
                 MaxLapBurn = maxBurn,
+                CurrentLapBurn = 2.88f + (float)Math.Sin(_simTime * 0.2) * 0.05f,
                 EstLapsOnFuel = estLapsFuel,
+                MinutesOnFuel = estLapsFuel * 102.4f / 60f,
+                RaceEndBasis = RaceEndBasis.LapCount,
                 RaceLapsRemaining = lapsLeftInRace,
+                RaceLapsRemainingMin = lapsLeftInRace,
+                RaceLapsRemainingMax = lapsLeftInRace,
+                FinishFuelLaps = lapsLeftInRace,
+                FinishFuelLapsRec = lapsRec,
+                FuelToFinishLiters = neededExp,
                 FuelToAddLiters = toAdd,
                 FuelToAddMinLiters = toAddMin,
                 FuelToAddSafeLiters = toAddSafe,
-                FuelSurplusLiters = _fuel - neededMin,
-                EstRefuelSeconds = toAdd / 2.4f,
+                FuelAtFinishLiters = _fuel - neededExp,
+                FuelSurplusLiters = _fuel - lapsRec * activeBurn,
+                RefuelRateLps = demoRefuelRate,
+                RefuelRateSource = RefuelRateSource.MeasuredEarlier,
+                EstRefuelSeconds = toAdd > 0.1f ? Math.Min(toAdd, 100f - _fuel) / demoRefuelRate : 0f,
                 PitStopsRemaining = toAdd > 0.1f ? 1 : 0,
                 TargetBurnPerLap = _fuel / lapsLeftInRace,
+                SaveNeededPerLap = Math.Max(0f, activeBurn - _fuel / lapsLeftInRace),
+                StatsLaps = 5,
                 HasReliableBurn = true,
                 HasBurnEstimate = true,
                 HasTankCapacity = true,
@@ -328,6 +349,10 @@ public sealed class DemoTelemetryProvider
             LicenseColorHex = c.LicColor,
             IRating = c.IRating,
             GapSeconds = gap,
+            // DEMO values: the interval source is shown as a car's own lap; a car on pit road is a rough estimate
+            GapSource = c.IsPlayer ? Engines.RelativeGapSource.None : Engines.RelativeGapSource.OwnLap,
+            GapRough = inPit,
+            TrackOffsetPct = c.IsPlayer ? 0f : gap / playerLap,
             LastLapSeconds = c.BaseLap,
             PaceDeltaVsPlayerSec = c.IsPlayer ? 0f : c.BaseLap - playerLap,
             HasPaceDelta = !c.IsPlayer,
@@ -373,6 +398,9 @@ public sealed class DemoTelemetryProvider
                 ProjectedIRDelta = deltas[i],
                 GapToLeaderSeconds = gap,
                 IntervalSeconds = interval,
+                HasGap = true,
+                GapQuality = Engines.TimingQuality.Measured,
+                IntervalQuality = Engines.TimingQuality.Measured,
                 LapsDown = c.Rel == LapRelation.LapDown ? 1 : 0,
                 LastLapSeconds = c.BaseLap + 0.14f,
                 BestLapSeconds = c.BaseLap,

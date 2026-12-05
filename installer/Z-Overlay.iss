@@ -3,7 +3,7 @@
 
 #define MyAppName "Z-Overlay (ApexHUD)"
 #define MyAppShortName "Z-Overlay"
-#define MyAppVersion "1.3.0"
+#define MyAppVersion "1.4.0"
 #define MyAppPublisher "astarkulov"
 #define MyAppURL "https://github.com/astarkulov/z-overlay"
 #define MyAppExeName "ApexHUD.exe"

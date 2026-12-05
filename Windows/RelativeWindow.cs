@@ -6,6 +6,7 @@ using System.Windows.Media;
 using ApexHUD.Controls;
 using ApexHUD.Core.Settings;
 using ApexHUD.Core.Telemetry;
+using ApexHUD.Core.Telemetry.Engines;
 using ApexHUD.Core.Theme;
 
 namespace ApexHUD.Windows;
@@ -241,7 +242,7 @@ public sealed class RelativeWindow : OverlayWindowBase
     public void UpdateData(TelemetrySnapshot snap)
     {
         var s = snap.Session;
-        _sofVal.Text = snap.IsConnected && s.OverallSof > 0 ? FormatHelpers.FormatIRating(s.OverallSof) : "--";
+        _sofVal.Text = snap.IsConnected && s.OverallSof > 0 ? (s.OverallSofIsPartial ? "~" : "") + FormatHelpers.FormatIRating(s.OverallSof) : "--";
         _incVal.Text = !snap.IsConnected || snap.State == ConnectionState.Spectating ? "--" : s.IncidentLimit > 0 ? $"{s.Incidents} / {s.IncidentLimit}" : $"{s.Incidents}x";
         _incVal.Foreground = s.IncidentLimit > 0 && s.Incidents >= s.IncidentLimit - 4 ? LabTheme.Red
             : s.Incidents > 0 ? LabTheme.Gold : LabTheme.Text;
@@ -321,9 +322,11 @@ public sealed class RelativeWindow : OverlayWindowBase
                 rv.Pace.Foreground = d < -0.15f ? LabTheme.Red : d > 0.15f ? LabTheme.Green : LabTheme.Muted;
             }
 
-            rv.Gap.Text = e.IsPlayer ? "0.0" : FormatHelpers.FormatGap(e.GapSeconds, signed: true);
+            bool noGap = !e.IsPlayer && e.GapSource == RelativeGapSource.None;
+            rv.Gap.Text = e.IsPlayer ? "0.0" : noGap ? "--" : (e.GapRough ? "~" : "") + FormatHelpers.FormatGap(e.GapSeconds, signed: true);
             // Position-only fallback (no EstTime from the sim) is shown dimmed: it is a rougher estimate
-            rv.Gap.Foreground = e.IsPlayer ? LabTheme.Text : e.GapFromEstTime ? nameBrush : LabTheme.Muted;
+            // Rough predictions (car stopped / slow / on pit road, or distance only) are muted and marked "~"
+            rv.Gap.Foreground = e.IsPlayer ? LabTheme.Text : noGap || e.GapRough ? LabTheme.Muted : nameBrush;
         }
     }
 

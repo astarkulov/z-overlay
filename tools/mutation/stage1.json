@@ -1,0 +1,114 @@
+[
+  {
+    "id": "sdk-signed-tick-compare",
+    "description": "Latest buffer chosen with a plain signed compare (overflow bug)",
+    "file": "Core/Telemetry/IRacingSdkReader.cs",
+    "find": "if (unchecked(Tick(i) - Tick(best)) > 0) best = i;",
+    "replace": "if (Tick(i) > Tick(best)) best = i;",
+    "tests": "FullyQualifiedName~SdkReaderTests"
+  },
+  {
+    "id": "sdk-no-layout-memcmp",
+    "description": "Layout only compared by numVars/offset/bufLen (schema change missed)",
+    "file": "Core/Telemetry/IRacingSdkReader.cs",
+    "find": "        return mem.ContentEquals(h.VarHeaderOffset, _varHeaderBytes);",
+    "replace": "        return true;",
+    "tests": "FullyQualifiedName~SdkReaderTests"
+  },
+  {
+    "id": "sdk-no-torn-check",
+    "description": "Copied frame accepted without the post-copy tick check",
+    "file": "Core/Telemetry/IRacingSdkReader.cs",
+    "find": "                    && after.Tick(slot) == tick && after.BufOffset(slot) == bufOffset",
+    "replace": "                    && after.BufOffset(slot) == bufOffset",
+    "tests": "FullyQualifiedName~SdkReaderTests"
+  },
+  {
+    "id": "sdk-wait-failure-spins",
+    "description": "WAIT_FAILED returns immediately (busy loop)",
+    "file": "Core/Telemetry/IRacingSdkReader.cs",
+    "find": "        // A failed wait returns immediately: sleep the poll interval so a broken handle cannot spin a core\r\n        cancel.WaitHandle.WaitOne(Math.Min(timeout, 16));",
+    "replace": "",
+    "tests": "FullyQualifiedName~SdkReaderTests"
+  },
+  {
+    "id": "sdk-numbuf-clamped",
+    "description": "numBuf clamped into range instead of rejected",
+    "file": "Core/Telemetry/IRacingSdkReader.cs",
+    "find": "        if (NumBuf is < 1 or > MaxBufs) return $\"numBuf {NumBuf} out of range 1..{MaxBufs}\";",
+    "replace": "",
+    "tests": "FullyQualifiedName~SdkReaderTests"
+  },
+  {
+    "id": "sdk-var-bounds-unchecked",
+    "description": "Variable header accepted when offset+size exceeds bufLen",
+    "file": "Core/Telemetry/IRacingSdkReader.cs",
+    "find": "        if (offset + size > bufLen) return false;",
+    "replace": "",
+    "tests": "FullyQualifiedName~SdkReaderTests"
+  },
+  {
+    "id": "sdk-yaml-version-not-rechecked",
+    "description": "YAML returned even if the version changed while copying",
+    "file": "Core/Telemetry/IRacingSdkReader.cs",
+    "find": "            if (_mem.ReadInt32(SdkHeader.OffSessionInfoUpdate) != expected)",
+    "replace": "            if (false)",
+    "tests": "FullyQualifiedName~SdkReaderTests"
+  },
+  {
+    "id": "sdk-producer-never-checked",
+    "description": "Stalled telemetry never checks whether the sim process exists",
+    "file": "Core/Telemetry/IRacingSdkReader.cs",
+    "find": "        if (alive) return FrameReadResult.NoNewData; // paused / loading / hung: stale, not gone",
+    "replace": "        return FrameReadResult.NoNewData;",
+    "tests": "FullyQualifiedName~SdkReaderTests"
+  },
+  {
+    "id": "svc-publish-after-stop",
+    "description": "SnapshotReady raised after Dispose",
+    "file": "Core/Telemetry/TelemetryService.cs",
+    "find": "            if (_stopped) return;",
+    "replace": "",
+    "tests": "FullyQualifiedName~LifecycleTests"
+  },
+  {
+    "id": "svc-plain-sleep-backoff",
+    "description": "Backoff/idle waits ignore cancellation",
+    "file": "Core/Telemetry/TelemetryService.cs",
+    "find": "        try { WaitHandle.WaitAny(_waitHandles, ms); }",
+    "replace": "        try { Thread.Sleep(ms * 20); }",
+    "tests": "FullyQualifiedName~LifecycleTests"
+  },
+  {
+    "id": "svc-generation-not-bumped",
+    "description": "Source switch keeps the old generation",
+    "file": "Core/Telemetry/TelemetryService.cs",
+    "find": "            long gen = cur.Config.SourceKey == config.SourceKey ? cur.Generation : cur.Generation + 1;",
+    "replace": "            long gen = cur.Generation;",
+    "tests": "FullyQualifiedName~LifecycleTests"
+  },
+  {
+    "id": "svc-stall-reconnects",
+    "description": "Stale data treated as a disconnect (old stall-timer behaviour)",
+    "file": "Core/Telemetry/TelemetryService.cs",
+    "find": "                PublishStale(w, now, age);",
+    "replace": "                source.Disconnect(); PublishIdle(w, ConnectionState.Reconnecting, now, force: true);",
+    "tests": "FullyQualifiedName~LifecycleTests"
+  },
+  {
+    "id": "yaml-invalid-accepted",
+    "description": "Truncated SessionInfo replaces good metadata",
+    "file": "Core/Telemetry/SnapshotBuilder.cs",
+    "find": "                problem = IRacingYamlParser.Validate(yaml, parsed);",
+    "replace": "                problem = null;",
+    "tests": "FullyQualifiedName~SessionInfoRecoveryTests"
+  },
+  {
+    "id": "yaml-failure-marked-processed",
+    "description": "A failed parse marks the version as processed (no retry)",
+    "file": "Core/Telemetry/SnapshotBuilder.cs",
+    "find": "        _yamlAttempts++;",
+    "replace": "        _metaVersion = version; _yamlAttempts++;",
+    "tests": "FullyQualifiedName~SessionInfoRecoveryTests"
+  }
+]

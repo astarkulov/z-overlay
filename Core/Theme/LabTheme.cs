@@ -197,13 +197,31 @@ public static class LabTheme
     };
 
     /// <summary>Mode badge for non-live data. Empty for live iRacing.</summary>
+    /// <summary>
+    /// Source badge. Live driving shows no badge (no clutter); everything that is not the live present says so:
+    /// DEMO, SIMULATION, FILE PLAYBACK (an ApexHUD recording), IRACING REPLAY (the sim's own replay) and STALE.
+    /// </summary>
     public static string ModeLabel(TelemetrySnapshot s) => s.Source switch
     {
-        Telemetry.Sdk.DataSourceKind.Simulation => "SIM",
-        Telemetry.Sdk.DataSourceKind.Playback => "REPLAY",
+        Telemetry.Sdk.DataSourceKind.Simulation => "SIMULATION",
+        Telemetry.Sdk.DataSourceKind.Playback => "FILE PLAYBACK",
         Telemetry.Sdk.DataSourceKind.Demo => "DEMO",
-        _ => s.IsDemo ? "DEMO" : ""
+        _ when s.IsDemo => "DEMO",
+        _ when s.Freshness == DataFreshness.Stale => "STALE",
+        _ when s.State == ConnectionState.Replay => "IRACING REPLAY",
+        _ => ""
     };
+
+    /// <summary>The corner badge of every overlay: <see cref="ModeLabel"/>, plus whether a file playback is paused or
+    /// at its end (the widgets then show a held moment, not moving data).</summary>
+    public static string ModeBadge(TelemetrySnapshot s)
+    {
+        string label = ModeLabel(s);
+        if (s.Source != Telemetry.Sdk.DataSourceKind.Playback || s.Playback == null) return label;
+        if (s.Playback.Seeking) return label + " · SEEK";
+        if (s.Playback.Ended) return label + " · END";
+        return s.Playback.Paused ? label + " · PAUSED" : label;
+    }
 
     /// <summary>Human sentence for an overlay empty state.</summary>
     public static string EmptyStateText(TelemetrySnapshot s) => s.State switch

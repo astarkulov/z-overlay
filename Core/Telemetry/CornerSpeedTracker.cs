@@ -4,366 +4,364 @@ using System.Collections.Generic;
 namespace ApexHUD.Core.Telemetry;
 
 /// <summary>
-/// Tracks the player's last 4 actually driven corners (NEWEST FIRST: index 0 = live / most recent),
-/// auto-numbers discovered corners (T1, T2, ...) in track order around the lap,
-/// and benchmarks each corner against:
-///   - White:  player's current / last corner minimum speed
-///   - Green:  player's personal best (highest) minimum speed in this corner
-///   - Purple: minimum speed of the EXACT driver who holds the fastest lap in the player's class
+/// Minimum speed per corner, from the player's own laps only, measured with the car's Speed channel.
+/// <list type="bullet">
+/// <item>Why only own laps: for other cars the SDK gives lap distance, not speed. On the user's real recordings (own
+/// car, the best case) a corner minimum taken from lap distance was more than 2 km/h off at 35 % of 4 901 corners
+/// on 602 clean laps (p10 −3.3, p90 +2.7 km/h; REPORT_PHASE2.md §4): as large as the differences this comparison
+/// exists to show.</item>
+/// <item>Corners are found on the reference lap — the fastest clean lap of the event: the lowest point between two
+/// speed peaks, at least <see cref="CornerDropMps"/> below the peak before it and <see cref="CornerRiseMps"/> below
+/// the peak after it. A double apex, or a chicane without real acceleration between its parts, is one corner.
+/// Corners are numbered C1…Cn from the start/finish line: they are not the circuit's official turn numbers (the
+/// SDK has none). A faster clean lap becomes the new reference and the corners are found again on it.</item>
+/// <item>A corner's stretch runs from the speed peak before it (where braking starts) to just after the point where
+/// the reference lap has picked up <see cref="CornerRiseMps"/> again. A pass's minimum is the lowest Speed there.</item>
+/// <item>A pass is comparable only if its stretch was driven almost completely (≥ <see cref="MinCornerCoverage"/>),
+/// on the track, not on pit road, not under a yellow or caution, without a tow/reset and without a gap in the data.
+/// A lap is clean when all of that holds from line to line with ≥ <see cref="MinLapCoverage"/> of the lap seen;
+/// only a clean lap can become the reference.</item>
+/// </list>
+/// Thread model: telemetry thread only.
 /// </summary>
 public sealed class CornerSpeedTracker
 {
-    private const int TrackBuckets = 100; // 1% track-length resolution
-    private const int MaxCars = 64;
-    private const int MaxHistory = 4;
+    public const float BinMeters = 5f;
+    public const float CornerDropMps = 4f;   // ≈ 14 km/h
+    public const float CornerRiseMps = 3f;   // ≈ 11 km/h
+    public const float MinLapCoverage = 0.95f;
+    public const float MinCornerCoverage = 0.8f;
+    public const int MaxRecent = 4;
+    public const double MaxFrameGapSeconds = 0.5;
+    /// <summary>Stretch kept after the exit point, so a later apex on another lap is still inside.</summary>
+    public const float ExitMarginMeters = 20f;
 
-    private readonly float[] _prevCarPct = new float[MaxCars];
-    private readonly float[] _prevCarBestLap = new float[MaxCars];
-    private readonly float[,] _carCurLapSectorMs = new float[MaxCars, TrackBuckets];
-    private readonly float[,] _carBestLapSectorMs = new float[MaxCars, TrackBuckets];
-    private readonly float[] _playerSectorBestMs = new float[TrackBuckets];
+    private sealed class Corner
+    {
+        public int Number;
+        public int Start, End;      // bins, inclusive, may wrap past the line
+        public float RefMin;
+    }
 
-    private readonly List<float> _knownApexPcts = new();
-    private readonly List<(float ApexPct, CornerSpeedRecord Record)> _history = new(MaxHistory);
+    private sealed class Pass
+    {
+        public float Min = float.MaxValue;
+        public int MinBin = -1;
+        public int Visited;
+        public bool Clean = true;
+        public int CornerSpan;
+        public bool Comparable => Clean && MinBin >= 0 && Visited >= CornerSpan * MinCornerCoverage;
+    }
 
-    private double _lastUpdateSec = -1;
-    private int _fastestCarIdx = -1;
-    private float _fastestClassLapSec = float.MaxValue;
+    private float _trackLen;
+    private int _bins;
+    private float[] _cur = Array.Empty<float>();   // this lap: lowest speed per bin (NaN = not seen)
+    private float[] _ref = Array.Empty<float>();   // reference lap
+    private int[] _binCorner = Array.Empty<int>(); // bin → corner index, −1 between corners
+    private readonly List<Corner> _corners = new();
+    private double _refLapTime = double.PositiveInfinity;
 
-    private bool _inCorner;
-    private float _entrySpeedMs;
-    private float _curCornerMinMs = float.MaxValue;
-    private float _curCornerApexPct;
-    private float _recentMaxMs;
+    private float _prevPct = -1f;
+    private double _prevTime = double.NaN;
+    private int _prevBin = -1;
+    private bool _lapFromLine, _lapClean;
+    private int _lapSeen;
+    private double _lapStart;
+
+    private int _liveCorner = -1;
+    private Pass? _live;
+    private readonly List<Pass> _done = new(MaxRecent); // completed passes, newest first
+
+    public double ReferenceLapSeconds => _refLapTime;
+    public int CornerCount => _corners.Count;
+
+    /// <summary>For tests: each corner's stretch as bins [Start, End] (End &lt; Start: across the line).</summary>
+    internal IReadOnlyList<(string Label, int Start, int End)> CornerStretches
+    {
+        get
+        {
+            var res = new List<(string, int, int)>(_corners.Count);
+            foreach (var c in _corners) res.Add(($"C{c.Number}", c.Start, c.End));
+            return res;
+        }
+    }
+
+    /// <summary>For tests: the bin a lap fraction falls in (the tracker's own float arithmetic).</summary>
+    internal int BinOfPct(float pct) => BinOf(pct);
+    internal int BinCount => _bins;
 
     public CornerSpeedTracker()
     {
         Reset();
     }
 
+    /// <summary>Forgets everything (new event, new track).</summary>
     public void Reset()
     {
-        Array.Fill(_prevCarPct, -1f);
-        Array.Fill(_prevCarBestLap, float.MaxValue);
-        Array.Clear(_carCurLapSectorMs);
-        Array.Clear(_carBestLapSectorMs);
-        Array.Fill(_playerSectorBestMs, 0f);
-        _knownApexPcts.Clear();
-        _history.Clear();
-        _lastUpdateSec = -1;
-        _fastestCarIdx = -1;
-        _fastestClassLapSec = float.MaxValue;
-        _inCorner = false;
-        _entrySpeedMs = 0f;
-        _curCornerMinMs = float.MaxValue;
-        _recentMaxMs = 0f;
+        _trackLen = 0f;
+        _bins = 0;
+        _cur = Array.Empty<float>();
+        _ref = Array.Empty<float>();
+        _binCorner = Array.Empty<int>();
+        _corners.Clear();
+        _refLapTime = double.PositiveInfinity;
+        _done.Clear();
+        // A pass in progress belongs to the corners just forgotten: keeping it made Output() index the empty corner
+        // list (crash on every frame after a track change or a seek in the middle of a corner)
+        _live = null;
+        _liveCorner = -1;
+        _lapSeen = 0;
+        _lapStart = 0;
+        Break();
     }
 
-    public List<CornerSpeedRecord> Update(
-        double sessionTimeSec,
-        int playerIdx,
-        int playerClassId,
-        float playerSpeedMs,
-        float playerBrake,
-        float playerThrottle,
-        float playerSteerRad,
-        float playerLapDistPct,
-        bool playerOnTrack,
-        float trackLengthMeters,
-        float[] carLapDistPct,
-        float[] carBestLap,
-        int[] carTrackSurface,
-        bool[] carOnPitRoad,
-        Dictionary<int, YamlDriverMeta> drivers,
-        Dictionary<int, YamlSessionResult>? yamlResults = null)
+    /// <summary>Data stopped being continuous (left the car, gap, tow): the lap in progress cannot be clean.</summary>
+    private void Break()
     {
-        double dt = _lastUpdateSec > 0 ? sessionTimeSec - _lastUpdateSec : 0.016;
-        _lastUpdateSec = sessionTimeSec;
+        _prevPct = -1f;
+        _prevTime = double.NaN;
+        _prevBin = -1;
+        _lapFromLine = false;
+        _lapClean = false;
+        if (_live != null) _live.Clean = false;
+    }
 
-        // 1) Track EVERY car in the player's class so we always have the exact fastest-lap holder's corner speeds
-        if (dt is > 0.005 and < 0.25 && trackLengthMeters > 400f)
+    /// <param name="clean">On the racing surface (PlayerTrackSurface 3), not on pit road, no yellow or caution.</param>
+    public List<CornerSpeedRecord> Update(double sessionTime, float lapDistPct, float speedMps, bool driving, bool clean, float trackLengthMeters)
+    {
+        if (trackLengthMeters >= 400f && Math.Abs(trackLengthMeters - _trackLen) > 1f) Start(trackLengthMeters);
+        if (_bins == 0) return new List<CornerSpeedRecord>();
+        if (!driving || lapDistPct is < 0f or > 1f || !float.IsFinite(speedMps))
         {
-            foreach (var kv in drivers)
-            {
-                var meta = kv.Value;
-                int idx = meta.CarIdx;
-                if (idx < 0 || idx >= MaxCars || meta.CarIsPaceCar == 1 || meta.IsSpectator == 1 || meta.CarClassId != playerClassId)
-                    continue;
-
-                // Resolve best lap from live telemetry OR YAML session results (works even when car is in pits)
-                float bl = carBestLap[idx];
-                if (bl <= 10f && yamlResults != null && yamlResults.TryGetValue(idx, out var yr) && yr.FastestTime > 10f)
-                    bl = yr.FastestTime;
-
-                // If this car just beat its own best lap, snapshot its current-lap sector speeds as its best-lap trace!
-                if (bl > 10f && bl < _prevCarBestLap[idx] - 0.005f)
-                {
-                    _prevCarBestLap[idx] = bl;
-                    for (int b = 0; b < TrackBuckets; b++)
-                    {
-                        float cur = _carCurLapSectorMs[idx, b];
-                        if (cur > 5f) _carBestLapSectorMs[idx, b] = cur;
-                    }
-                }
-
-                // Track the exact holder of the class fastest lap
-                if (bl > 10f && bl < _fastestClassLapSec - 0.001f)
-                {
-                    _fastestClassLapSec = bl;
-                    _fastestCarIdx = idx;
-                }
-
-                // Sample live speed per 1% track bucket while on track
-                if (carTrackSurface[idx] == 3 && !carOnPitRoad[idx])
-                {
-                    float curPct = carLapDistPct[idx];
-                    float prevPct = _prevCarPct[idx];
-                    if (curPct >= 0f && prevPct >= 0f)
-                    {
-                        float dPct = curPct - prevPct;
-                        if (dPct < -0.5f)
-                        {
-                            // Crossed Start/Finish -> start fresh current-lap trace (keep best-lap trace intact!)
-                            dPct += 1f;
-                            for (int b = 0; b < TrackBuckets; b++)
-                                _carCurLapSectorMs[idx, b] = 0f;
-                        }
-
-                        if (dPct is > 0f and < 0.05f)
-                        {
-                            float estSpeedMs = idx == playerIdx && playerOnTrack
-                                ? playerSpeedMs
-                                : (float)(dPct * trackLengthMeters / dt);
-                            if (estSpeedMs is > 6f and < 115f)
-                            {
-                                int bucket = Math.Clamp((int)(curPct * TrackBuckets) % TrackBuckets, 0, TrackBuckets - 1);
-                                float existing = _carCurLapSectorMs[idx, bucket];
-                                _carCurLapSectorMs[idx, bucket] = existing <= 0.1f
-                                    ? estSpeedMs
-                                    : Math.Min(existing, estSpeedMs);
-                            }
-                        }
-                    }
-                    _prevCarPct[idx] = curPct;
-                }
-                else
-                {
-                    _prevCarPct[idx] = -1f;
-                }
-            }
+            Break();
+            return Output();
         }
 
-        // 2) Track real corners driven by the player (requires genuine >= 12 km/h drop from entry)
-        if (playerOnTrack && playerSpeedMs > 5.5f)
+        double dt = double.IsNaN(_prevTime) ? double.NaN : sessionTime - _prevTime;
+        if (dt == 0 && _prevPct == lapDistPct) return Output(); // repeated tick
+        bool continuous = _prevPct >= 0f && dt > 0 && dt <= MaxFrameGapSeconds;
+        float raw = continuous ? lapDistPct - _prevPct : 0f;
+        bool crossed = continuous && raw < -0.5f;
+        float step = crossed ? raw + 1f : raw;
+        if (continuous && (step < -0.002f || step > 0.02f)) continuous = false; // backwards, tow, reset
+        if (!continuous)
         {
-            if (playerSpeedMs > _recentMaxMs) _recentMaxMs = playerSpeedMs;
-            else _recentMaxMs = Math.Max(playerSpeedMs, _recentMaxMs - 0.04f);
+            Break();
+            _prevPct = lapDistPct;
+            _prevTime = sessionTime;
+            _prevBin = BinOf(lapDistPct);
+            return Output();
+        }
 
-            float steerDegAbs = Math.Abs(playerSteerRad * (180f / (float)Math.PI));
-            bool entering = playerBrake > 0.10f || (steerDegAbs > 26f && playerSpeedMs < _recentMaxMs - 3.5f);
+        int bin = BinOf(lapDistPct);
+        if (!clean) _lapClean = false;
+        if (crossed)
+        {
+            // The bins up to the line belong to the lap that ends here; then the new lap starts at bin 0
+            for (int b = _prevBin + 1; b < _bins; b++) Sample(b, speedMps, clean, newBin: true, own: false);
+            CloseLap(sessionTime);
+            if (!clean) _lapClean = false;
+            for (int b = 0; b <= bin; b++) Sample(b, speedMps, clean, newBin: true, own: b == bin);
+        }
+        else if (bin == _prevBin) Sample(bin, speedMps, clean, newBin: false, own: true);
+        else for (int b = _prevBin + 1; b <= bin; b++) Sample(b, speedMps, clean, newBin: true, own: b == bin);
 
-            if (!_inCorner)
+        _prevPct = lapDistPct;
+        _prevTime = sessionTime;
+        _prevBin = bin;
+        return Output();
+    }
+
+    private void Start(float trackLen)
+    {
+        Reset();
+        _trackLen = trackLen;
+        _bins = Math.Clamp((int)Math.Ceiling(trackLen / BinMeters), 64, 8192);
+        _cur = new float[_bins];
+        Array.Fill(_cur, float.NaN);
+        _binCorner = new int[_bins];
+        Array.Fill(_binCorner, -1);
+    }
+
+    private int BinOf(float pct) => Math.Min(_bins - 1, (int)(pct * _bins));
+
+    /// <param name="own">The bin the car is in on this frame. Bins jumped over in one frame count as seen, but the
+    /// frame's speed is not a sample taken there: a pass's minimum only uses speeds measured inside its stretch.</param>
+    private void Sample(int b, float speed, bool clean, bool newBin, bool own)
+    {
+        if (float.IsNaN(_cur[b])) { _cur[b] = speed; _lapSeen++; }
+        else if (speed < _cur[b]) _cur[b] = speed;
+
+        int c = _binCorner[b];
+        if (c != _liveCorner)
+        {
+            FinishLivePass();
+            if (c >= 0)
             {
-                if (entering)
-                {
-                    _inCorner = true;
-                    _entrySpeedMs = Math.Max(_recentMaxMs, playerSpeedMs);
-                    _curCornerMinMs = playerSpeedMs;
-                    _curCornerApexPct = playerLapDistPct;
-                }
+                _liveCorner = c;
+                _live = new Pass { CornerSpan = Span(_corners[c]) };
+            }
+        }
+        if (_live == null) return;
+        if (newBin) _live.Visited++;
+        if (!clean) _live.Clean = false;
+        if (own && speed < _live.Min)
+        {
+            _live.Min = speed;
+            _live.MinBin = b;
+        }
+    }
+
+    private void FinishLivePass()
+    {
+        if (_live != null && _live.MinBin >= 0)
+        {
+            _done.Insert(0, _live);
+            if (_done.Count > MaxRecent) _done.RemoveAt(_done.Count - 1);
+        }
+        _live = null;
+        _liveCorner = -1;
+    }
+
+    private void CloseLap(double crossingTime)
+    {
+        bool cleanLap = _lapFromLine && _lapClean && _lapSeen >= _bins * MinLapCoverage;
+        double lapTime = crossingTime - _lapStart;
+        if (cleanLap && lapTime > 0 && lapTime < _refLapTime)
+        {
+            _refLapTime = lapTime;
+            _ref = (float[])_cur.Clone();
+            FindCorners();
+        }
+        Array.Fill(_cur, float.NaN);
+        _lapSeen = 0;
+        _lapStart = crossingTime;
+        _lapFromLine = true;
+        _lapClean = true;
+    }
+
+    /// <summary>Corners of the reference lap (see the class remarks); rebuilds the bin → corner map.</summary>
+    private void FindCorners()
+    {
+        int n = _bins;
+        // Bins the reference lap did not see take the speed of the bin before them
+        var v = new float[n];
+        float last = float.NaN;
+        for (int i = 0; i < n; i++) if (!float.IsNaN(_ref[i])) last = _ref[i];
+        for (int i = 0; i < n; i++)
+        {
+            if (!float.IsNaN(_ref[i])) last = _ref[i];
+            v[i] = last;
+        }
+
+        // Scan one lap starting at the fastest point, so no corner is cut in two by the start of the scan
+        int top = 0;
+        for (int i = 1; i < n; i++) if (v[i] > v[top]) top = i;
+        var found = new List<(int PeakBefore, int Apex, int Exit, int PeakAfter)>();
+        int peakAt = top, minAt = -1;
+        float peak = v[top], min = float.MaxValue;
+        int exitAt = -1;
+        for (int k = 1; k <= n; k++)
+        {
+            int i = (top + k) % n;
+            float s = v[i];
+            if (minAt < 0)
+            {
+                if (s >= peak) { peak = s; peakAt = i; }
+                else if (peak - s >= CornerDropMps) { minAt = i; min = s; exitAt = -1; }
             }
             else
             {
-                if (playerSpeedMs < _curCornerMinMs)
+                if (s < min) { min = s; minAt = i; exitAt = -1; }
+                else if (s - min >= CornerRiseMps)
                 {
-                    _curCornerMinMs = playerSpeedMs;
-                    _curCornerApexPct = playerLapDistPct;
-                }
-
-                bool exiting = playerBrake < 0.03f && playerThrottle > 0.30f && playerSpeedMs > _curCornerMinMs + 1.8f;
-                if (exiting)
-                {
-                    if (_entrySpeedMs - _curCornerMinMs >= 3.5f)
+                    if (exitAt < 0) exitAt = i;
+                    // The corner ends at the next peak: keep rising until the speed starts to fall again
+                    int j = i;
+                    float best = s;
+                    int bestAt = i;
+                    int guard = 0;
+                    while (guard++ < n)
                     {
-                        string turnLabel = RegisterAndGetTurnLabel(_curCornerApexPct);
-
-                        float prevPb = LookupPlayerBestMs(_curCornerApexPct);
-                        float newPb = Math.Max(prevPb, _curCornerMinMs);
-                        RecordPlayerBestMs(_curCornerApexPct, newPb);
-
-                        float refFast = LookupFastestDriverCornerMs(_curCornerApexPct, playerIdx);
-
-                        _history.Insert(0, (_curCornerApexPct, new CornerSpeedRecord
-                        {
-                            Label = turnLabel,
-                            PlayerMinMs = _curCornerMinMs,
-                            PlayerBestMinMs = newPb,
-                            SessionFastestMinMs = refFast,
-                            HasBestRef = true,
-                            HasFastestRef = refFast > 5f,
-                            IsLiveCorner = false
-                        }));
-                        while (_history.Count > MaxHistory)
-                            _history.RemoveAt(_history.Count - 1);
-
-                        RefreshHistoryLabelsAndRefs(playerIdx);
+                        int nx = (j + 1) % n;
+                        if (v[nx] < best - CornerDropMps * 0.25f || nx == top) break;
+                        j = nx;
+                        if (v[j] > best) { best = v[j]; bestAt = j; }
                     }
-
-                    _inCorner = false;
-                    _recentMaxMs = playerSpeedMs;
+                    found.Add((peakAt, minAt, exitAt, bestAt));
+                    peakAt = bestAt;
+                    peak = best;
+                    minAt = -1;
+                    min = float.MaxValue;
+                    int adv = (bestAt - top + n) % n;
+                    if (adv > k) k = adv;
                 }
             }
         }
-        else
-        {
-            _inCorner = false;
-        }
 
-        // Return NEWEST FIRST (slot 0 = live corner or corner you just exited, slots 1..3 = older)
-        var result = new List<CornerSpeedRecord>(MaxHistory);
-        if (_inCorner && _curCornerMinMs < 150f && (_entrySpeedMs - _curCornerMinMs >= 2.5f))
+        _corners.Clear();
+        Array.Fill(_binCorner, -1);
+        int marginBins = (int)Math.Ceiling(ExitMarginMeters / BinMeters);
+        found.Sort((a, b) => a.Apex.CompareTo(b.Apex));
+        foreach (var f in found)
         {
-            string liveLabel = LookupNearestTurnLabel(_curCornerApexPct);
-            float pb = LookupPlayerBestMs(_curCornerApexPct);
-            float refFast = LookupFastestDriverCornerMs(_curCornerApexPct, playerIdx);
-            result.Add(new CornerSpeedRecord
+            int start = (f.PeakBefore + 1) % n;
+            int toPeakAfter = (f.PeakAfter - f.Exit + n) % n;
+            int end = (f.Exit + Math.Min(marginBins, toPeakAfter)) % n;
+            var corner = new Corner { Number = _corners.Count + 1, Start = start, End = end, RefMin = float.MaxValue };
+            int idx = _corners.Count;
+            _corners.Add(corner);
+            for (int b = start, guard = 0; guard < n; b = (b + 1) % n, guard++)
             {
-                Label = liveLabel,
-                PlayerMinMs = _curCornerMinMs,
-                PlayerBestMinMs = pb > 5f ? pb : _curCornerMinMs,
-                SessionFastestMinMs = refFast,
-                HasBestRef = pb > 5f,
-                HasFastestRef = refFast > 5f,
-                IsLiveCorner = true
-            });
-            for (int i = 0; i < _history.Count && result.Count < MaxHistory; i++)
-                result.Add(_history[i].Record);
-        }
-        else
-        {
-            for (int i = 0; i < _history.Count; i++)
-                result.Add(_history[i].Record);
-        }
-
-        return result;
-    }
-
-    private string RegisterAndGetTurnLabel(float apexPct)
-    {
-        if (apexPct < 0f) return "T?";
-        apexPct = ((apexPct % 1f) + 1f) % 1f;
-
-        // Match existing discovered corner within +-2.6% lap distance
-        for (int i = 0; i < _knownApexPcts.Count; i++)
-        {
-            float dist = CircularDist(apexPct, _knownApexPcts[i]);
-            if (dist <= 0.026f)
-            {
-                // Smoothly refine stored apex center
-                _knownApexPcts[i] = _knownApexPcts[i] * 0.7f + apexPct * 0.3f;
-                return $"T{i + 1}";
+                if (_binCorner[b] < 0) _binCorner[b] = idx;
+                if (!float.IsNaN(_ref[b]) && _ref[b] < corner.RefMin) corner.RefMin = _ref[b];
+                if (b == end) break;
             }
         }
-
-        // Insert in ascending track order so T1..Tn always match real turn sequence from Start/Finish
-        int insertIdx = 0;
-        while (insertIdx < _knownApexPcts.Count && _knownApexPcts[insertIdx] < apexPct)
-            insertIdx++;
-        _knownApexPcts.Insert(insertIdx, apexPct);
-        return $"T{insertIdx + 1}";
-    }
-
-    private string LookupNearestTurnLabel(float apexPct)
-    {
-        if (apexPct < 0f) return "T?";
-        apexPct = ((apexPct % 1f) + 1f) % 1f;
-
-        for (int i = 0; i < _knownApexPcts.Count; i++)
+        // Corners are found again only at the line (the end of a clean lap). A pass in progress there — through a
+        // corner across the line — continues in the new corner at the line; the recent passes are matched to the
+        // new corners by where their minimum was.
+        var carried = _live;
+        _live = null;
+        _liveCorner = -1;
+        int here = _binCorner[n - 1];
+        if (carried != null && here >= 0)
         {
-            if (CircularDist(apexPct, _knownApexPcts[i]) <= 0.032f)
-                return $"T{i + 1}";
-        }
-
-        // Estimate turn index in sorted order for a brand-new corner on Lap 1
-        int rank = 0;
-        while (rank < _knownApexPcts.Count && _knownApexPcts[rank] < apexPct)
-            rank++;
-        return $"T{rank + 1}";
-    }
-
-    private void RefreshHistoryLabelsAndRefs(int playerIdx)
-    {
-        for (int i = 0; i < _history.Count; i++)
-        {
-            var (pct, rec) = _history[i];
-            rec.Label = LookupNearestTurnLabel(pct);
-            float fast = LookupFastestDriverCornerMs(pct, playerIdx);
-            if (fast > 5f)
-            {
-                rec.SessionFastestMinMs = fast;
-                rec.HasFastestRef = true;
-            }
+            carried.CornerSpan = Span(_corners[here]);
+            _live = carried;
+            _liveCorner = here;
         }
     }
 
-    private static float CircularDist(float a, float b)
+    private int Span(Corner c) => (c.End - c.Start + _bins) % _bins + 1;
+
+    private CornerSpeedRecord? ToRecord(Pass p, bool live)
     {
-        float d = Math.Abs(a - b);
-        return d > 0.5f ? 1f - d : d;
+        if (p.MinBin < 0) return null;
+        int c = live ? _liveCorner : _binCorner[p.MinBin];
+        if (c < 0) return null;
+        var corner = _corners[c];
+        return new CornerSpeedRecord
+        {
+            Label = $"C{corner.Number}",
+            PlayerMinMs = p.Min,
+            Comparable = live ? p.Clean : p.Comparable,
+            RefMinMs = corner.RefMin < float.MaxValue ? corner.RefMin : 0f,
+            HasRef = corner.RefMin < float.MaxValue,
+            IsLiveCorner = live
+        };
     }
 
-    private void RecordPlayerBestMs(float apexPct, float bestMs)
+    /// <summary>Newest first: the corner being driven, then the last completed passes.</summary>
+    private List<CornerSpeedRecord> Output()
     {
-        if (apexPct < 0f) return;
-        int b = Math.Clamp((int)(apexPct * TrackBuckets) % TrackBuckets, 0, TrackBuckets - 1);
-        if (bestMs > _playerSectorBestMs[b])
-            _playerSectorBestMs[b] = bestMs;
-    }
-
-    private float LookupPlayerBestMs(float apexPct)
-    {
-        if (apexPct < 0f) return 0f;
-        int center = Math.Clamp((int)(apexPct * TrackBuckets) % TrackBuckets, 0, TrackBuckets - 1);
-        float maxVal = 0f;
-        for (int offset = -2; offset <= 2; offset++)
+        var list = new List<CornerSpeedRecord>(MaxRecent);
+        if (_live != null && ToRecord(_live, live: true) is { } liveRec) list.Add(liveRec);
+        foreach (var p in _done)
         {
-            int b = (center + offset + TrackBuckets) % TrackBuckets;
-            float v = _playerSectorBestMs[b];
-            if (v > maxVal) maxVal = v;
+            if (list.Count >= MaxRecent) break;
+            if (ToRecord(p, live: false) is { } r) list.Add(r);
         }
-        return maxVal;
-    }
-
-    /// <summary>
-    /// Looks up the minimum speed in this corner of the EXACT driver who holds the class fastest lap.
-    /// Prefers their recorded fastest-lap trace, falling back to their live on-track sector trace.
-    /// </summary>
-    private float LookupFastestDriverCornerMs(float apexPct, int playerIdx)
-    {
-        if (apexPct < 0f) return 0f;
-        int targetIdx = _fastestCarIdx >= 0 ? _fastestCarIdx : playerIdx;
-        if (targetIdx < 0 || targetIdx >= MaxCars) return 0f;
-
-        int center = Math.Clamp((int)(apexPct * TrackBuckets) % TrackBuckets, 0, TrackBuckets - 1);
-
-        // 1) Prefer the fastest-lap holder's snapshotted fastest-lap speed in this corner
-        float bestLapMin = float.MaxValue;
-        for (int offset = -2; offset <= 2; offset++)
-        {
-            int b = (center + offset + TrackBuckets) % TrackBuckets;
-            float v = _carBestLapSectorMs[targetIdx, b];
-            if (v > 5f && v < bestLapMin) bestLapMin = v;
-        }
-        if (bestLapMin < float.MaxValue) return bestLapMin;
-
-        // 2) Fallback: fastest-lap holder's current-lap observed speed in this corner
-        float curLapMin = float.MaxValue;
-        for (int offset = -2; offset <= 2; offset++)
-        {
-            int b = (center + offset + TrackBuckets) % TrackBuckets;
-            float v = _carCurLapSectorMs[targetIdx, b];
-            if (v > 5f && v < curLapMin) curLapMin = v;
-        }
-        return curLapMin < float.MaxValue ? curLapMin : 0f;
+        return list;
     }
 }

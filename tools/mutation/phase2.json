@@ -1,0 +1,178 @@
+[
+  {
+    "id": "fg-no-burst-folding",
+    "description": "Every window event of an Alt+Tab burst becomes its own visibility update",
+    "file": "Core/Native/ForegroundWatcher.cs",
+    "find": "        if (_pending) return;\n        _pending = true;",
+    "replace": "        _pending = true;",
+    "tests": "FullyQualifiedName~WindowEventTests"
+  },
+  {
+    "id": "fg-flush-after-dispose",
+    "description": "An update queued before Dispose still runs after it",
+    "file": "Core/Native/ForegroundWatcher.cs",
+    "find": "        _pending = false;\n        if (_disposed) return;\n        Callbacks++;",
+    "replace": "        _pending = false;\n        Callbacks++;",
+    "tests": "FullyQualifiedName~WindowEventTests"
+  },
+  {
+    "id": "fg-no-objid-filter",
+    "description": "Events about carets/cursors (not windows) trigger updates",
+    "file": "Core/Native/ForegroundWatcher.cs",
+    "find": "if (_disposed || idObject != OBJID_WINDOW || hwnd == IntPtr.Zero) return;",
+    "replace": "if (_disposed || hwnd == IntPtr.Zero) return;",
+    "tests": "FullyQualifiedName~WindowEventTests"
+  },
+  {
+    "id": "hotkeys-suspend-keeps-registrations",
+    "description": "A capture box waits while ApexHUD still holds its combinations (they never reach the box)",
+    "file": "Core/Input/Hotkeys.cs",
+    "find": "        _suspended = true;\n        UnregisterAll();",
+    "replace": "        _suspended = true;",
+    "tests": "FullyQualifiedName~HotkeyTests"
+  },
+  {
+    "id": "profiles-duplicate-keeps-rules",
+    "description": "A duplicated profile keeps the car/session rules (two profiles compete for the same car)",
+    "file": "Core/Settings/LayoutProfiles.cs",
+    "find": "        copy.Cars = new List<string>();\n        copy.Sessions = new List<string>();\n",
+    "replace": "",
+    "tests": "FullyQualifiedName~LayoutProfileTests"
+  },
+  {
+    "id": "report-names-profile",
+    "description": "The diagnostic report carries the user's profile name",
+    "file": "Core/Diagnostics/DiagnosticReport.cs",
+    "find": "return (i + 1).ToString(Inv) + \" из \"",
+    "replace": "return p.Name + \" \" + (i + 1).ToString(Inv) + \" из \"",
+    "tests": "FullyQualifiedName~LogAndReportTests"
+  },
+  {
+    "id": "report-hidden-row-always",
+    "description": "The dashboard shows 'all widgets hidden' even when they may show",
+    "file": "Core/Diagnostics/DiagnosticReport.cs",
+    "find": "if (!string.IsNullOrEmpty(c.OverlaysHiddenReason)) Add(ui, \"Все виджеты скрыты\", c.OverlaysHiddenReason!);",
+    "replace": "Add(ui, \"Все виджеты скрыты\", c.OverlaysHiddenReason ?? \"\");",
+    "tests": "FullyQualifiedName~LogAndReportTests"
+  },
+  {
+    "id": "graph-repeated-time-added",
+    "description": "A paused sim's repeated frame is added to the pedal trace again and again",
+    "file": "Controls/InputGraphCanvas.cs",
+    "find": "            if (timeSeconds == last) return;\n",
+    "replace": "",
+    "tests": "FullyQualifiedName~InputGraphTests"
+  },
+  {
+    "id": "graph-no-restart-on-rewind",
+    "description": "After a seek back, old and new samples are mixed in one trace",
+    "file": "Controls/InputGraphCanvas.cs",
+    "find": "            if (timeSeconds < last) ClearBuffers();\n",
+    "replace": "",
+    "tests": "FullyQualifiedName~InputGraphTests"
+  },
+  {
+    "id": "graph-x-by-count",
+    "description": "Samples spread evenly by index instead of placed at their time",
+    "file": "Controls/InputGraphCanvas.cs",
+    "find": "into[i] = (idx, (_time[idx] - t0) / _windowSeconds);",
+    "replace": "into[i] = (idx, n == 1 ? 1.0 : (double)i / (n - 1));",
+    "tests": "FullyQualifiedName~InputGraphTests"
+  },
+  {
+    "id": "graph-window-by-60hz-count",
+    "description": "The old model: the window is 60 samples per second whatever the real rate",
+    "file": "Controls/InputGraphCanvas.cs",
+    "find": "            if (_time[idx] < t0) break;",
+    "replace": "            if (n > _windowSeconds * 60) break;",
+    "tests": "FullyQualifiedName~InputGraphTests"
+  },
+  {
+    "id": "overview-lap-total-invented",
+    "description": "Overview shows 'lap 5 of 0' when iRacing gives no lap total (timed race)",
+    "file": "Windows/HubWindow.Overview.cs",
+    "find": "parts.Add(h.TotalLaps > 0",
+    "replace": "parts.Add(h.TotalLaps >= 0",
+    "tests": "FullyQualifiedName~LogAndReportTests"
+  },
+  {
+    "id": "hub-refuel-floor",
+    "description": "The '-' button stops at 0.3 L/s and never returns to automatic",
+    "file": "Windows/HubWindow.xaml.cs",
+    "find": "return down < 0.3f ? 0f : down;",
+    "replace": "return down < 0.3f ? 0.3f : down;",
+    "tests": "FullyQualifiedName~FuelTrackerTests"
+  },
+  {
+    "id": "config-refuel-unchecked",
+    "description": "Any refuel rate reaches the fuel engine, out of range ones included",
+    "file": "Core/Telemetry/TelemetryConfig.cs",
+    "find": "FuelRefuelRateLps = s.FuelRefuelRateLps is >= 0.3f and <= 15f ? s.FuelRefuelRateLps : 0f,",
+    "replace": "FuelRefuelRateLps = s.FuelRefuelRateLps,",
+    "tests": "FullyQualifiedName~FuelTrackerTests"
+  },
+  {
+    "id": "seek-skips-session-info",
+    "description": "A seek rebuilds frames without reading the recording's SessionInfo updates",
+    "file": "Core/Telemetry/Replay/PlaybackControl.cs",
+    "find": "            builder.UpdateSessionInfo(pb.SessionInfoVersion, pb.GetSessionInfoYaml);\n            var s = builder.Build(frame, options);\n            if (s != null) last = s;",
+    "replace": "            var s = builder.Build(frame, options);\n            if (s != null) last = s;",
+    "tests": "FullyQualifiedName~PlaybackSeekTests"
+  },
+  {
+    "id": "anonymizer-keeps-user-names",
+    "description": "An anonymized export keeps the drivers' names",
+    "file": "Core/Telemetry/Replay/RecordingAnonymizer.cs",
+    "find": "\"UserName\" => val == \"Pace Car\" || val.Length == 0 ? null : map.Get(\"driver\", val, n => $\"Driver {n}\"),",
+    "replace": "\"UserName\" => null,",
+    "tests": "FullyQualifiedName~RecordingAnonymizerTests"
+  },
+  {
+    "id": "gap-model-no-line-wrap",
+    "description": "The time gap to a car across the start/finish line is not wrapped",
+    "file": "Core/Telemetry/Engines/RelativeGapModel.cs",
+    "find": "        if (toPct < fromPct) s += p.Lap; // across the line",
+    "replace": "",
+    "tests": "FullyQualifiedName~RelativeGapModelTests|FullyQualifiedName~RelativeCalculatorTests"
+  },
+  {
+    "id": "profiles-switch-loses-live-edits",
+    "description": "Switching does not save the live edits into the profile being left",
+    "file": "Core/Settings/LayoutProfiles.cs",
+    "find": "        CaptureActive(s);\n        Apply(target, s);",
+    "replace": "        Apply(target, s);",
+    "tests": "FullyQualifiedName~LayoutProfileTests"
+  },
+  {
+    "id": "profiles-apply-merges-widgets",
+    "description": "A switch merges the target's widgets into the live ones: a widget the profile lacks keeps the previous profile's state",
+    "file": "Core/Settings/LayoutProfiles.cs",
+    "find": "        var widgets = AppSettings.CreateDefaultWidgets();",
+    "replace": "        var widgets = s.Widgets;",
+    "tests": "FullyQualifiedName~LayoutProfileTests"
+  },
+  {
+    "id": "feed-stale-inputs-fed",
+    "description": "Data that is no longer fresh still reaches the pedal trace",
+    "file": "Windows/OverlayFeed.cs",
+    "find": "public static bool FeedsInputs(TelemetrySnapshot s) => s.Freshness == DataFreshness.Fresh && !s.IsHeld;",
+    "replace": "public static bool FeedsInputs(TelemetrySnapshot s) => !s.IsHeld;",
+    "tests": "FullyQualifiedName~Data_that_is_not_fresh_reaches_the_present_moment_widgets_without_cars"
+  },
+  {
+    "id": "feed-stale-radar-keeps-cars",
+    "description": "Radar gets stale data with its cars, as if they were where they were seconds ago",
+    "file": "Windows/OverlayFeed.cs",
+    "find": "        blank.Radar = new RadarTelemetry();",
+    "replace": "",
+    "tests": "FullyQualifiedName~Data_that_is_not_fresh_reaches_the_present_moment_widgets_without_cars"
+  },
+  {
+    "id": "feed-stale-map-keeps-cars",
+    "description": "The track map keeps drawing car dots from stale data",
+    "file": "Windows/OverlayFeed.cs",
+    "find": "        noCars.TrackMapCars = new List<TrackMapCar>();",
+    "replace": "",
+    "tests": "FullyQualifiedName~Data_that_is_not_fresh_reaches_the_present_moment_widgets_without_cars"
+  }
+]

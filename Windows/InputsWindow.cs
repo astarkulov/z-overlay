@@ -13,7 +13,8 @@ namespace ApexHUD.Windows;
 /// 100% Modular Racelab-grade Input Telemetry HUD:
 /// Every module can be toggled independently (Shift bar, Pedal graph [configurable width & seconds],
 /// Vertical pedal bars, Gear/Speed/RPM cluster, Steering wheel, Clutch, BB/TC/ABS, Delta Bar,
-/// and Racelab 4-Corner Min Speed comparison vs Session Fastest).
+/// and the corner strip: minimum speed of the last corners driven vs the same corner on your reference lap).
+/// The corner strip uses the player's own laps only (see <see cref="ApexHUD.Core.Telemetry.CornerSpeedTracker"/>).
 /// </summary>
 public sealed class InputsWindow : OverlayWindowBase
 {
@@ -61,7 +62,7 @@ public sealed class InputsWindow : OverlayWindowBase
     private readonly Border _deltaBarRight;
     private readonly TextBlock _deltaText;
 
-    // Bottom Strip 2: Racelab 4-Corner Min Speed Strip (Last 4 corners: Your Min vs Session Fastest)
+    // Bottom strip 2: last 4 corners — your minimum speed vs the same corner on your reference lap
     private readonly Border _cornersHost;
     private readonly CornerSlotVisual[] _cornerSlots = new CornerSlotVisual[4];
 
@@ -77,7 +78,6 @@ public sealed class InputsWindow : OverlayWindowBase
     private static readonly SolidColorBrush AbsBrush = LabTheme.Gold;
     private static readonly SolidColorBrush DeltaGreen = LabTheme.Green;
     private static readonly SolidColorBrush DeltaRed = LabTheme.Red;
-    private static readonly SolidColorBrush PurpleFastest = LabTheme.Purple;
     private static readonly SolidColorBrush IRacingGold = LabTheme.Gold;
     private static readonly SolidColorBrush CornerLiveBg = FormatHelpers.GetFrozenBrush("#332F7BFF");
     private static readonly SolidColorBrush CornerIdleBg = FormatHelpers.GetFrozenBrush("#12FFFFFF");
@@ -85,12 +85,10 @@ public sealed class InputsWindow : OverlayWindowBase
     private sealed class CornerSlotVisual
     {
         public Border Box = null!;
-        public TextBlock TurnLabel = null!;      // e.g. T14
-        public TextBlock PlayerSpeed = null!;    // WHITE: current / last
+        public TextBlock TurnLabel = null!;      // C1…Cn: corners found on the reference lap
+        public TextBlock PlayerSpeed = null!;    // this pass: green faster / red slower than the reference, grey = not comparable
         public TextBlock Slash1 = null!;
-        public TextBlock PersonalBest = null!;   // GREEN: my session max in this corner
-        public TextBlock Slash2 = null!;
-        public TextBlock SessionFastest = null!; // PURPLE: fastest-lap holder's min speed
+        public TextBlock Reference = null!;      // same corner on the reference lap (fastest clean lap)
     }
 
     public InputsWindow(AppSettings settings) : base("Inputs", settings)
@@ -326,7 +324,7 @@ public sealed class InputsWindow : OverlayWindowBase
         };
         _rootStack.Children.Add(_elecDeltaHost);
 
-        // 4) Bottom Strip B: Racelab 4-Corner Min Speed Strip (Your Min vs Session Fastest)
+        // 4) Bottom strip B: corner minimum speeds (this pass / reference lap), newest first
         var cornersGrid = new Grid { Margin = new Thickness(4, 3, 4, 3) };
         for (int i = 0; i < 4; i++)
         {
@@ -362,10 +360,10 @@ public sealed class InputsWindow : OverlayWindowBase
             Margin = new Thickness(4, 2, 4, 2)
         };
 
-        // Turn number on the left + space (e.g. "T14 ")
+        // Corner number on the left (e.g. "C9 ") — corners found on the reference lap, not official turn numbers
         s.TurnLabel = new TextBlock
         {
-            Text = "T-",
+            Text = "C-",
             FontSize = 11.5,
             FontWeight = FontWeights.Bold,
             Foreground = TextMuted,
@@ -374,7 +372,7 @@ public sealed class InputsWindow : OverlayWindowBase
         };
         row.Children.Add(s.TurnLabel);
 
-        // Single-row slash speeds: WHITE / GREEN / PURPLE
+        // Single row: this pass / reference lap
         s.PlayerSpeed = new TextBlock
         {
             Text = "--",
@@ -396,36 +394,15 @@ public sealed class InputsWindow : OverlayWindowBase
         };
         row.Children.Add(s.Slash1);
 
-        s.PersonalBest = new TextBlock
+        s.Reference = new TextBlock
         {
             Text = "--",
             FontSize = 12,
-            FontWeight = FontWeights.Bold,
-            Foreground = DeltaGreen,
-            VerticalAlignment = VerticalAlignment.Center
-        };
-        row.Children.Add(s.PersonalBest);
-
-        s.Slash2 = new TextBlock
-        {
-            Text = "/",
-            FontSize = 11.5,
             FontWeight = FontWeights.SemiBold,
-            Foreground = slashBrush,
-            VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(1, 0, 1, 0)
-        };
-        row.Children.Add(s.Slash2);
-
-        s.SessionFastest = new TextBlock
-        {
-            Text = "--",
-            FontSize = 12,
-            FontWeight = FontWeights.Bold,
-            Foreground = PurpleFastest,
+            Foreground = TextMuted,
             VerticalAlignment = VerticalAlignment.Center
         };
-        row.Children.Add(s.SessionFastest);
+        row.Children.Add(s.Reference);
 
         s.Box = new Border
         {
@@ -510,12 +487,8 @@ public sealed class InputsWindow : OverlayWindowBase
             slot.PlayerSpeed.FontSize = FontSz(12.5);
             slot.Slash1.FontFamily = monoFont;
             slot.Slash1.FontSize = FontSz(11);
-            slot.PersonalBest.FontFamily = monoFont;
-            slot.PersonalBest.FontSize = FontSz(12);
-            slot.Slash2.FontFamily = monoFont;
-            slot.Slash2.FontSize = FontSz(11);
-            slot.SessionFastest.FontFamily = monoFont;
-            slot.SessionFastest.FontSize = FontSz(12);
+            slot.Reference.FontFamily = monoFont;
+            slot.Reference.FontSize = FontSz(12);
         }
 
         // 100% Modular visibility + clean divider management
@@ -599,7 +572,11 @@ public sealed class InputsWindow : OverlayWindowBase
 
         if (Settings.ShowInputsGraph)
         {
-            _graph.PushSample(inp.Throttle, inp.Brake, inp.Clutch, inp.AbsActive);
+            // The graph's x axis is time: the sim's own clock where there is one (a 4x playback shows 3.5 s of the
+            // drive, not 14), else the moment the snapshot was built
+            double t = double.IsFinite(snap.SessionTimeSeconds) ? snap.SessionTimeSeconds
+                : snap.TimestampUtc.Ticks / (double)TimeSpan.TicksPerSecond;
+            _graph.PushSample(inp.Throttle, inp.Brake, inp.Clutch, inp.AbsActive, t);
             _absBadge.Visibility = inp.AbsActive ? Visibility.Visible : Visibility.Collapsed;
         }
 
@@ -697,19 +674,17 @@ public sealed class InputsWindow : OverlayWindowBase
             {
                 slot.Box.Background = CornerIdleBg;
                 slot.Box.BorderBrush = FormatHelpers.GetFrozenBrush("#18FFFFFF");
-                slot.TurnLabel.Text = "T-";
+                slot.TurnLabel.Text = "C-";
                 slot.TurnLabel.Foreground = TextMuted;
                 slot.PlayerSpeed.Text = "--";
                 slot.PlayerSpeed.Foreground = TextMuted;
-                slot.PersonalBest.Text = "--";
-                slot.SessionFastest.Text = "--";
+                slot.Reference.Text = "--";
                 continue;
             }
 
             var rec = list[i];
             int curSpd = (int)Math.Round(rec.PlayerMinMs * conv);
-            int pbSpd = (int)Math.Round(rec.PlayerBestMinMs * conv);
-            int fastSpd = (int)Math.Round(rec.SessionFastestMinMs * conv);
+            int refSpd = (int)Math.Round(rec.RefMinMs * conv);
 
             bool isLatest = i == 0;
             Brush accentColor = rec.IsLiveCorner ? ClutchBrush : IRacingGold;
@@ -721,15 +696,20 @@ public sealed class InputsWindow : OverlayWindowBase
                 ? accentColor
                 : FormatHelpers.GetFrozenBrush("#22FFFFFF");
 
-            slot.TurnLabel.Text = string.IsNullOrEmpty(rec.Label) ? "T-" : rec.Label;
+            slot.TurnLabel.Text = string.IsNullOrEmpty(rec.Label) ? "C-" : rec.Label;
             slot.TurnLabel.Foreground = isLatest ? accentColor : TextMuted;
 
-            // Single row: Turn + space + WHITE (current/last) / GREEN (my PB) / PURPLE (fastest-lap holder)
+            // This pass / the same corner on the reference lap. A finished, comparable pass is green when it carried
+            // more minimum speed than the reference, red when less. A pass in progress stays white (its minimum is
+            // still falling); a pass that is not comparable (off track, pit road, yellow, tow, incomplete) is grey.
             slot.PlayerSpeed.Text = curSpd.ToString();
-            slot.PlayerSpeed.Foreground = TextWhite;
-
-            slot.PersonalBest.Text = rec.HasBestRef && pbSpd > 10 ? pbSpd.ToString() : "--";
-            slot.SessionFastest.Text = rec.HasFastestRef && fastSpd > 10 ? fastSpd.ToString() : "--";
+            int diff = curSpd - refSpd;
+            slot.PlayerSpeed.Foreground = !rec.Comparable ? TextMuted
+                : rec.IsLiveCorner || !rec.HasRef ? TextWhite
+                : diff >= 1 ? DeltaGreen
+                : diff <= -1 ? DeltaRed
+                : TextWhite;
+            slot.Reference.Text = rec.HasRef && refSpd > 0 ? refSpd.ToString() : "--";
         }
     }
 }

@@ -18,8 +18,6 @@ namespace ApexHUD.Windows;
 
 public partial class HubWindow : Window
 {
-    private const int HotkeyLockId = 0xA101;
-    private const uint VkL = 0x4C;
 
     private readonly AppSettings _settings;
     private readonly Action _onSettingsChanged;
@@ -30,7 +28,6 @@ public partial class HubWindow : Window
     private readonly Action _onMinimizeToTray;
     private readonly Action _onExitApp;
 
-    private HwndSource? _hwndSource;
     private bool _syncingUi = true;
     private string _selectedWidgetKey = "Relative";
     private double _nudgeStepPx = 5.0;
@@ -45,7 +42,8 @@ public partial class HubWindow : Window
         ("Standings", "Standings",     "Таблица мультикласса, SOF, прогноз ±iR, пит-стопы"),
         ("Inputs",    "Inputs",        "60Hz график педалей + ABS, руль, передача и RPM"),
         ("Fuel",      "Fuel Strategy", "Расход/круг, запас кругов, точный расчёт долива"),
-        ("Radar",     "Radar",         "Боковые дуги приближения, автоскрытие на чистой трассе")
+        ("Radar",     "Radar",         "Боковые дуги приближения, автоскрытие на чистой трассе"),
+        ("TrackMap",  "Track Map",     "Контур из ваших чистых кругов в live iRacing, машины по позиции на круге")
     };
 
     public HubWindow(
@@ -56,7 +54,10 @@ public partial class HubWindow : Window
         Action<string, double, double> onNudgeWidget,
         Action<string> onSelectWidget,
         Action onMinimizeToTray,
-        Action onExitApp)
+        Action onExitApp,
+        Action<Core.Telemetry.Replay.PlaybackCommand>? onPlaybackCommand = null,
+        Func<Core.Diagnostics.DiagnosticContext>? diagnostics = null,
+        Action<string, string>? onSwitchProfile = null)
     {
         _settings = settings;
         _onSettingsChanged = onSettingsChanged;
@@ -68,6 +69,9 @@ public partial class HubWindow : Window
         _onExitApp = onExitApp;
 
         InitializeComponent();
+        InitTelemetryPages(onPlaybackCommand, diagnostics);
+        InitProfilePages(onSwitchProfile);
+        InitOverviewPage();
 
         FooterVersionText.Text = $"ApexHUD {UpdateService.CurrentVersionString}";
         UpdateStatusText.Text = $"Текущая версия: v{UpdateService.CurrentVersionString}";
@@ -79,7 +83,6 @@ public partial class HubWindow : Window
         SyncUiFromSettings();
         SelectWidget("Relative", notifyHost: false);
 
-        SourceInitialized += OnSourceInitialized;
         Closing += (_, e) =>
         {
             e.Cancel = true;
@@ -87,50 +90,34 @@ public partial class HubWindow : Window
         };
     }
 
-    private void OnSourceInitialized(object? sender, EventArgs e)
-    {
-        var hwnd = new WindowInteropHelper(this).Handle;
-        _hwndSource = HwndSource.FromHwnd(hwnd);
-        _hwndSource?.AddHook(WndProc);
-        Win32.RegisterHotKey(hwnd, HotkeyLockId, Win32.MOD_CONTROL | Win32.MOD_SHIFT | Win32.MOD_NOREPEAT, VkL);
-    }
-
-    public void UnregisterGlobalHotkey()
-    {
-        if (_hwndSource != null)
-        {
-            Win32.UnregisterHotKey(_hwndSource.Handle, HotkeyLockId);
-            _hwndSource.RemoveHook(WndProc);
-            _hwndSource = null;
-        }
-    }
-
-    private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
-    {
-        if (msg == Win32.WM_HOTKEY && wParam.ToInt32() == HotkeyLockId)
-        {
-            ToggleLock();
-            handled = true;
-        }
-        return IntPtr.Zero;
-    }
-
     private void NavTab_Checked(object sender, RoutedEventArgs e)
     {
-        if (PageWidgets == null || PagePosition == null || PageAppearance == null || PageHudPrefs == null) return;
+        // Raised while InitializeComponent is still creating the later elements
+        if (PageOverview == null || PageWidgets == null || PagePosition == null || PageAppearance == null || PageHudPrefs == null
+            || PageRecordings == null || PageDiagnostics == null || PageLayouts == null || PageHotkeys == null
+            || TabRecordings == null || TabDiagnostics == null || TabLayouts == null || TabHotkeys == null) return;
 
-        PageWidgets.Visibility = TabWidgets.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
-        PagePosition.Visibility = TabPosition.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
-        PageAppearance.Visibility = TabAppearance.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
-        PageHudPrefs.Visibility = TabHudPrefs.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
-
-        PageTitle.Text = TabWidgets.IsChecked == true
-            ? "Виджеты оверлея"
-            : TabPosition.IsChecked == true
-                ? "Позиция и привязка"
-                : TabAppearance.IsChecked == true
-                    ? "Внешний вид и масштаб"
-                    : "Настройки HUD";
+        var pages = new (RadioButton Tab, ScrollViewer Page, string Title)[]
+        {
+            (TabOverview, PageOverview, "Обзор"),
+            (TabWidgets, PageWidgets, "Виджеты оверлея"),
+            (TabPosition, PagePosition, "Позиция и привязка"),
+            (TabLayouts, PageLayouts, "Профили раскладок"),
+            (TabAppearance, PageAppearance, "Внешний вид и масштаб"),
+            (TabHudPrefs, PageHudPrefs, "Настройки HUD"),
+            (TabRecordings, PageRecordings, "Записи и воспроизведение"),
+            (TabHotkeys, PageHotkeys, "Горячие клавиши"),
+            (TabDiagnostics, PageDiagnostics, "Диагностика")
+        };
+        foreach (var (tab, page, title) in pages)
+        {
+            bool on = tab.IsChecked == true;
+            page.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
+            if (on) PageTitle.Text = title;
+        }
+        OnTelemetryPagesShown();
+        OnProfilePagesShown();
+        OnOverviewShown();
     }
 
     private void PopulateFontCombos()
@@ -389,8 +376,8 @@ public partial class HubWindow : Window
         {
             var card = new Border
             {
-                Background = FormatHelpers.GetFrozenBrush("#FF141923"),
-                BorderBrush = FormatHelpers.GetFrozenBrush("#FF242D3D"),
+                Background = FormatHelpers.GetFrozenBrush("#FF18181B"),
+                BorderBrush = FormatHelpers.GetFrozenBrush("#FF2A2A30"),
                 BorderThickness = new Thickness(1),
                 CornerRadius = new CornerRadius(4),
                 Padding = new Thickness(12, 6, 12, 6),
@@ -414,7 +401,7 @@ public partial class HubWindow : Window
                     FontFamily = uiFont,
                     FontSize = 13,
                     FontWeight = FontWeights.SemiBold,
-                    Foreground = FormatHelpers.GetFrozenBrush("#FFF8FAFC")
+                    Foreground = FormatHelpers.GetFrozenBrush("#FFF4F4F5")
                 }
             };
             string k = key;
@@ -427,7 +414,7 @@ public partial class HubWindow : Window
                 Text = desc,
                 FontFamily = uiFont,
                 FontSize = 11,
-                Foreground = FormatHelpers.GetFrozenBrush("#FF94A3B8"),
+                Foreground = FormatHelpers.GetFrozenBrush("#FF9B9BA4"),
                 Margin = new Thickness(0, 3, 10, 0),
                 TextTrimming = TextTrimming.CharacterEllipsis
             };
@@ -466,8 +453,8 @@ public partial class HubWindow : Window
             // Individual Scale slider (70% .. 200%)
             var scalePanel = new StackPanel { Margin = new Thickness(8, 0, 8, 0), VerticalAlignment = VerticalAlignment.Center };
             var scaleHeader = new Grid();
-            scaleHeader.Children.Add(new TextBlock { Text = "Масштаб", FontSize = 10, Foreground = FormatHelpers.GetFrozenBrush("#FF94A3B8") });
-            var scaleVal = new TextBlock { Text = "100%", FontFamily = monoFont, FontSize = 10.5, FontWeight = FontWeights.SemiBold, Foreground = FormatHelpers.GetFrozenBrush("#FF60A5FA"), HorizontalAlignment = HorizontalAlignment.Right };
+            scaleHeader.Children.Add(new TextBlock { Text = "Масштаб", FontSize = 10, Foreground = FormatHelpers.GetFrozenBrush("#FF9B9BA4") });
+            var scaleVal = new TextBlock { Text = "100%", FontFamily = monoFont, FontSize = 10.5, FontWeight = FontWeights.SemiBold, Foreground = FormatHelpers.GetFrozenBrush("#FFF2C94C"), HorizontalAlignment = HorizontalAlignment.Right };
             scaleHeader.Children.Add(scaleVal);
             var scaleSlider = new Slider { Style = sliderStyle, Minimum = 0.55, Maximum = 2.50, SmallChange = 0.05, LargeChange = 0.15 };
             scaleSlider.ValueChanged += (_, e) =>
@@ -486,8 +473,8 @@ public partial class HubWindow : Window
             // Individual Overall Opacity slider
             var opPanel = new StackPanel { Margin = new Thickness(6, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
             var opHeader = new Grid();
-            opHeader.Children.Add(new TextBlock { Text = "Яркость", FontSize = 10, Foreground = FormatHelpers.GetFrozenBrush("#FF94A3B8") });
-            var opVal = new TextBlock { Text = "100%", FontFamily = monoFont, FontSize = 10.5, FontWeight = FontWeights.SemiBold, Foreground = FormatHelpers.GetFrozenBrush("#FF38BDF8"), HorizontalAlignment = HorizontalAlignment.Right };
+            opHeader.Children.Add(new TextBlock { Text = "Яркость", FontSize = 10, Foreground = FormatHelpers.GetFrozenBrush("#FF9B9BA4") });
+            var opVal = new TextBlock { Text = "100%", FontFamily = monoFont, FontSize = 10.5, FontWeight = FontWeights.SemiBold, Foreground = FormatHelpers.GetFrozenBrush("#FFF2C94C"), HorizontalAlignment = HorizontalAlignment.Right };
             opHeader.Children.Add(opVal);
             var opSlider = new Slider { Style = sliderStyle, Minimum = 0.35, Maximum = 1.0, SmallChange = 0.05, LargeChange = 0.10 };
             opSlider.ValueChanged += (_, e) =>
@@ -519,6 +506,9 @@ public partial class HubWindow : Window
             SelectSourceComboFromSettings();
             DemoSourceCombo.IsEnabled = _settings.DemoMode;
             RecordTelemetryCheck.IsChecked = _settings.RecordLiveTelemetry;
+            SyncTelemetryPagesFromSettings();
+            SyncProfilePagesFromSettings();
+            UpdateOverviewSourceHint();
 
             double gs = Math.Clamp(_settings.GlobalScale, 0.70, 2.20);
             QuickScaleSlider.Value = gs;
@@ -551,6 +541,8 @@ public partial class HubWindow : Window
             StdShowDeltaIrCheck.IsChecked = _settings.ShowStandingsDeltaIR;
             StdShowLastLapCheck.IsChecked = _settings.ShowStandingsLastLap;
             StdShowPitsCheck.IsChecked = _settings.ShowStandingsPits;
+            StdOnlyMyClassCheck.IsChecked = _settings.StandingsOnlyMyClass;
+            StdAnimationsCheck.IsChecked = _settings.StandingsAnimations;
             StandingsRowsText.Text = _settings.StandingsMaxRows.ToString();
 
             InpShowGraphCheck.IsChecked = _settings.ShowInputsGraph;
@@ -582,6 +574,10 @@ public partial class HubWindow : Window
             AutoHideOutOfSimCheck.IsChecked = _settings.AutoHideOutOfSim;
             AutoCheckUpdatesCheck.IsChecked = _settings.AutoCheckUpdates;
             ImperialUnitsCheck.IsChecked = _settings.UseImperialUnits;
+            TimedRaceExtraLapCheck.IsChecked = _settings.FuelTimedRaceExtraLap;
+            RefuelRateText.Text = RefuelRateLabel(_settings.FuelRefuelRateLps);
+            MapNorthUpCheck.IsChecked = _settings.TrackMapNorthUp;
+            UpdateMapRotationButtons();
             FuelMarginText.Text = $"+{_settings.FuelSafetyMarginLaps:0.0} кр";
             UpdateFuelModeButtons();
 
@@ -619,7 +615,8 @@ public partial class HubWindow : Window
             ConnectionState.InPits or ConnectionState.InGarage or ConnectionState.InSession
                 or ConnectionState.Spectating or ConnectionState.Replay => ("38BDF8", "#FFE0F2FE"),
             ConnectionState.ProcessingError => ("EF4444", "#FFFEE2E2"),
-            _ => ("F59E0B", "#FFFEF3C7"),
+            ConnectionState.Reconnecting => ("FF8A3D", "#FFFFE4CC"),
+            _ => ("9B9BA4", "#FFE4E4E7"), // waiting for iRacing is not a problem: neutral
         };
         if (snap.IsDemo && snap.IsConnected) (accent, fg) = ("A78BFA", "#FFEDE9FE");
 
@@ -647,19 +644,13 @@ public partial class HubWindow : Window
             Core.Telemetry.Sdk.DataSourceKind.Live => "iRacing",
             Core.Telemetry.Sdk.DataSourceKind.Demo => "ДЕМО",
             Core.Telemetry.Sdk.DataSourceKind.Simulation => "СИМ",
-            Core.Telemetry.Sdk.DataSourceKind.Playback => "ЗАПИСЬ",
+            Core.Telemetry.Sdk.DataSourceKind.Playback => snap.Playback is { Paused: true } or { Ended: true } ? "ФАЙЛ (пауза)" : "ФАЙЛ",
             _ => ""
         };
         StatusText.Text = $"{src} • {state}";
-
-        var d = snap.Diagnostics;
-        if (d != null)
-        {
-            DiagText.Text = string.Format(CultureInfo.InvariantCulture,
-                "{0:0} fps · сборка {1:0} мкс (max {2:0}) · переподкл. {3} · ошибок {4}",
-                d.SourceFps, d.BuildMicrosAvg, d.BuildMicrosMax, d.Reconnects, d.ProcessingErrors);
-            DiagText.ToolTip = "Журнал: " + (Core.Diagnostics.Log.FilePath ?? "отключён");
-        }
+        UpdateTelemetryPages(snap);
+        UpdateProfilePages(snap);
+        UpdateOverviewNow(snap);
     }
 
     private void PopulateSourceCombo()
@@ -716,6 +707,7 @@ public partial class HubWindow : Window
     private void RecordTelemetry_Click(object sender, RoutedEventArgs e)
     {
         _settings.RecordLiveTelemetry = RecordTelemetryCheck.IsChecked == true;
+        RecordLiveCheck.IsChecked = _settings.RecordLiveTelemetry; // same setting on the recordings page
         _onSettingsChanged();
     }
 
@@ -738,6 +730,7 @@ public partial class HubWindow : Window
             LockButton.Style = (Style)FindResource("ModernPrimaryButton");
             LockButton.Content = "Закрепить для гонки";
         }
+        if (OverviewShown) UpdateOverviewOverlay();
     }
 
     private void GlobalScale_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
@@ -839,6 +832,7 @@ public partial class HubWindow : Window
     {
         _settings.DemoMode = DemoModeCheck.IsChecked == true;
         DemoSourceCombo.IsEnabled = _settings.DemoMode;
+        UpdateOverviewSourceHint();
         _onSettingsChanged();
     }
 
@@ -861,6 +855,8 @@ public partial class HubWindow : Window
         _settings.ShowStandingsDeltaIR = StdShowDeltaIrCheck.IsChecked == true;
         _settings.ShowStandingsLastLap = StdShowLastLapCheck.IsChecked == true;
         _settings.ShowStandingsPits = StdShowPitsCheck.IsChecked == true;
+        _settings.StandingsOnlyMyClass = StdOnlyMyClassCheck.IsChecked == true;
+        _settings.StandingsAnimations = StdAnimationsCheck.IsChecked == true;
 
         _settings.ShowInputsGraph = InpShowGraphCheck.IsChecked == true;
         _settings.ShowInputsPedalBars = InpShowPedalBarsCheck.IsChecked == true;
@@ -877,6 +873,8 @@ public partial class HubWindow : Window
         _settings.AutoHideOutOfSim = AutoHideOutOfSimCheck.IsChecked == true;
         _settings.AutoCheckUpdates = AutoCheckUpdatesCheck.IsChecked == true;
         _settings.UseImperialUnits = ImperialUnitsCheck.IsChecked == true;
+        _settings.FuelTimedRaceExtraLap = TimedRaceExtraLapCheck.IsChecked == true;
+        _settings.TrackMapNorthUp = MapNorthUpCheck.IsChecked == true;
         _onSettingsChanged();
     }
 
@@ -901,6 +899,48 @@ public partial class HubWindow : Window
         _onSettingsChanged();
     }
 
+    /// <summary>0 = automatic; a manual rate is 0.3–15 L/s (the range TelemetryConfig accepts).</summary>
+    internal static string RefuelRateLabel(float lps) =>
+        lps is >= 0.3f and <= 15f ? lps.ToString("0.0", CultureInfo.InvariantCulture) + " л/с" : "авто";
+
+    internal static float RefuelRateStep(float lps, int direction)
+    {
+        bool manual = lps is >= 0.3f and <= 15f;
+        if (direction > 0) return manual ? Math.Min(15f, MathF.Round(lps + 0.1f, 1)) : 2.0f;
+        if (!manual) return 0f;
+        float down = MathF.Round(lps - 0.1f, 1);
+        return down < 0.3f ? 0f : down; // below the range: back to automatic
+    }
+
+    private void RefuelRateMinus_Click(object sender, RoutedEventArgs e) => SetRefuelRate(RefuelRateStep(_settings.FuelRefuelRateLps, -1));
+    private void RefuelRatePlus_Click(object sender, RoutedEventArgs e) => SetRefuelRate(RefuelRateStep(_settings.FuelRefuelRateLps, +1));
+
+    private void SetRefuelRate(float lps)
+    {
+        _settings.FuelRefuelRateLps = lps;
+        RefuelRateText.Text = RefuelRateLabel(lps);
+        _onSettingsChanged();
+    }
+
+    private void MapRotation_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { Tag: string tag } || !int.TryParse(tag, NumberStyles.Integer, CultureInfo.InvariantCulture, out int deg)) return;
+        _settings.TrackMapRotation = deg;
+        UpdateMapRotationButtons();
+        _onSettingsChanged();
+    }
+
+    private void UpdateMapRotationButtons()
+    {
+        var primary = (Style)FindResource("ModernPrimaryButton");
+        var normal = (Style)FindResource("ModernButton");
+        int rot = ((_settings.TrackMapRotation % 360) + 360) % 360;
+        MapRot0Btn.Style = rot == 0 ? primary : normal;
+        MapRot90Btn.Style = rot == 90 ? primary : normal;
+        MapRot180Btn.Style = rot == 180 ? primary : normal;
+        MapRot270Btn.Style = rot == 270 ? primary : normal;
+    }
+
     private void FuelMarginPlus_Click(object sender, RoutedEventArgs e)
     {
         _settings.FuelSafetyMarginLaps = Math.Min(5.0, Math.Round(_settings.FuelSafetyMarginLaps + 0.5, 1));
@@ -915,15 +955,26 @@ public partial class HubWindow : Window
             _availableUpdate = result;
             UpdateBanner.Visibility = Visibility.Visible;
             UpdateBannerTitle.Text = $"Доступна {result.LatestTag}";
-            UpdateBannerSub.Text = UpdateService.IsInstalledBuild()
-                ? "Установится поверх текущей версии"
-                : "Скачает и перезапустит ApexHUD";
-            UpdateInstallBtn.Content = "Обновить сейчас";
             UpdateInstallBtn.IsEnabled = true;
             UpdateProgressBar.Visibility = Visibility.Collapsed;
-
             UpdateStatusText.Text = $"Доступна новая версия {result.LatestTag} (текущая v{UpdateService.CurrentVersionString})";
-            UpdateDetailText.Text = "Нажми «Обновить сейчас» в боковой панели для установки в 1 клик";
+            if (result.CanAutoInstall)
+            {
+                // Only a release whose signed manifest verified against a key built into this app
+                UpdateBannerSub.Text = UpdateService.IsInstalledBuild()
+                    ? "Установится поверх текущей версии"
+                    : "Скачает, проверит подпись и перезапустит ApexHUD";
+                UpdateInstallBtn.Content = "Обновить сейчас";
+                UpdateDetailText.Text = "Файл будет установлен только после проверки подписанного манифеста релиза";
+            }
+            else
+            {
+                // Notify-only: nothing is downloaded or started by the app
+                string why = result.VerificationMessage ?? "Автоустановка недоступна — скачай обновление со страницы релиза.";
+                UpdateBannerSub.Text = why;
+                UpdateInstallBtn.Content = "Открыть страницу релиза";
+                UpdateDetailText.Text = why;
+            }
         }
         else if (result.Success)
         {
@@ -976,6 +1027,11 @@ public partial class HubWindow : Window
     private async void InstallUpdate_Click(object sender, RoutedEventArgs e)
     {
         if (_updateBusy || _availableUpdate == null) return;
+        if (!_availableUpdate.CanAutoInstall)
+        {
+            UpdateService.OpenReleasesPage(_availableUpdate.ReleaseUrl);
+            return;
+        }
         _updateBusy = true;
         UpdateInstallBtn.IsEnabled = false;
         CheckUpdatesBtn.IsEnabled = false;

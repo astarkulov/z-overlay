@@ -1,10 +1,10 @@
-# Z-Overlay (ApexHUD) — Архитектура и документация разработчика
+# Z-Overlay (ApexHUD) — архитектура и документация разработчика
 
-Этот документ описывает архитектуру, дизайн-систему, потоки данных и виджеты **Z-Overlay (ApexHUD)**, чтобы в любой новой сессии можно было продолжить разработку без потери контекста. Подробности телеметрии — в [TELEMETRY.md](TELEMETRY.md), тестов — в [TESTING.md](TESTING.md), производительности — в [PERFORMANCE.md](PERFORMANCE.md), ограничения — в [KNOWN_LIMITATIONS.md](KNOWN_LIMITATIONS.md).
+Документ описывает устройство **Z-Overlay (ApexHUD)**: файлы, потоки данных, инварианты, дизайн-систему и виджеты. Подробности телеметрии — в [TELEMETRY.md](TELEMETRY.md), тестов — в [TESTING.md](TESTING.md), производительности — в [PERFORMANCE.md](PERFORMANCE.md), ограничения — в [KNOWN_LIMITATIONS.md](KNOWN_LIMITATIONS.md), итоги фазы 2 — в [REPORT_PHASE2.md](../REPORT_PHASE2.md).
 
-- **Репозиторий:** https://github.com/astarkulov/z-overlay (ветка `main`)
-- **Стек:** C# / .NET 10 LTS (`net10.0-windows`), WPF + минимальный WinForms (`NotifyIcon`, `Screen.AllScreens`), прямой бинарный ридер Shared Memory iRacing (`IRSDK`). У приложения **0 NuGet-зависимостей**; тестовый проект использует только xUnit.
-- **Текущая версия:** `v1.3.0` (рабочая, не выпущена)
+- **Репозиторий:** https://github.com/astarkulov/z-overlay (ветка `main`).
+- **Стек:** C# / .NET 10 LTS (`net10.0-windows`), WPF и немного WinForms (`NotifyIcon`, `Screen.AllScreens`), прямой бинарный ридер shared memory iRacing (irsdk). У приложения **нет NuGet-зависимостей**, тестовый проект использует xUnit.
+- **Версия:** `1.4.0` (изменения фазы 2).
 
 ---
 
@@ -12,39 +12,69 @@
 
 ```text
 ApexHUD/
-├── ApexHUD.csproj / ApexHUD.sln      # Приложение + тестовый проект tests/ApexHUD.Tests
-├── App.xaml / App.xaml.cs            # Точка входа, Single-Instance, диспетчер снапшотов -> UI, SafeUpdate (изоляция сбоев виджетов),
-│                                     # реакция на смену мониторов/сон, флаги --capture-screenshots / --capture-scenarios
+├── ApexHUD.csproj / ApexHUD.sln      # приложение; в решении также tests/ApexHUD.Tests и tools/ApexHUD.ReleaseTool
+├── App.xaml / App.xaml.cs            # вход, Single-Instance, снимок → UI (drop-stale), SafeUpdate, видимость по событиям
+│                                     # Windows, горячие клавиши, автосмена профилей, смена мониторов и сон,
+│                                     # флаги --capture-screenshots / --capture-scenarios
 ├── Core/
-│   ├── Native/Win32.cs               # P/Invoke: click-through, RegisterHotKey, фокус iRacing, GetCursorPos
-│   ├── Settings/AppSettings.cs       # Настройки + Sanitize() + бэкап повреждённого файла (settings.corrupt-*.json)
-│   ├── Updates/UpdateService.cs      # Автообновление через GitHub Releases
-│   ├── Theme/LabTheme.cs             # Токены дизайна «Lab», подписи состояний (StateLabel / ModeLabel / EmptyStateText)
+│   ├── Native/
+│   │   ├── Win32.cs                  # P/Invoke: click-through, RegisterHotKey, окна, GetCursorPos
+│   │   ├── ForegroundWatcher.cs      # WinEvent-хуки: передний план, конец перемещения, сворачивание и разворот
+│   │   └── HotkeyWindow.cs           # окно для WM_HOTKEY
+│   ├── Input/Hotkeys.cs              # 12 действий, разбор сочетаний, конфликты, занятые другой программой сочетания
+│   ├── Settings/
+│   │   ├── AppSettings.cs            # модель настроек и Sanitize(); схема 3
+│   │   ├── SettingsPersistence.cs    # атомарная запись, .bak, миграции схем с копией, восстановление повреждённого файла
+│   │   └── LayoutProfiles.cs         # профили раскладок: 8 пресетов, правила автосмены, импорт и экспорт
+│   ├── Updates/                      # UpdateService (без вшитого ключа — только уведомление), UpdateManifest, UpdateVerifier
+│   ├── Theme/LabTheme.cs             # токены дизайна «Lab», подписи состояний и источника данных
 │   ├── Diagnostics/
-│   │   ├── Log.cs                    # Потокобезопасный файловый лог %AppData%\ApexHUD\apexhud.log (ротация 2 МБ, rate-limit)
-│   │   ├── ScreenshotExporter.cs     # --capture-screenshots: витрина для README (DemoTelemetryProvider)
-│   │   └── ScenarioScreenshots.cs    # --capture-scenarios: визуальный тест всех виджетов на данных симулятора
+│   │   ├── Log.cs                    # файловый лог %AppData%\ApexHUD\apexhud.log (ротация 2 МБ, ограничение повторов)
+│   │   ├── DiagnosticReport.cs       # отчёт для поддержки без личных данных
+│   │   ├── ScreenshotExporter.cs     # --capture-screenshots: витрина для README
+│   │   └── ScenarioScreenshots.cs    # --capture-scenarios: визуальный тест виджетов и Hub, замер UI-потока
 │   └── Telemetry/
-│       ├── Sdk/
-│       │   ├── TelemetryFrame.cs     # VarLayout (схема переменных irsdk) + TelemetryFrame (кадр, безопасное чтение по имени)
-│       │   └── ITelemetrySource.cs   # Абстракция источника: Live / Demo / Simulation / Playback
-│       ├── IRacingSdkReader.cs       # ТОЛЬКО IO: Local\IRSDKMemMapFileName + IRSDKDataValidEvent, tick, torn-frame retry
-│       ├── IRacingYamlParser.cs      # SessionInfo YAML: машины, классы, трасса, идентичность сессии; неизвестное = 0/""
-│       ├── SnapshotBuilder.cs        # Единый конвейер кадр -> TelemetrySnapshot (состояния, фокус, Standings, Relative, Fuel, Radar)
-│       ├── Engines/RelativeCalculator.cs # Чистая математика отрывов (мультикласс, S/F, fallback), покрыта тестами
-│       ├── FuelTracker.cs            # Статистика расхода по чистым кругам + уровни уверенности
-│       ├── TelemetryService.cs       # Рабочий поток: выбор источника, stall-детектор, reconnect с backoff, запись, диагностика
-│       ├── Replay/TelemetryRecording.cs  # .ahtel: TelemetryRecorder + TelemetryPlaybackSource
-│       ├── Simulation/RaceSimulator.cs   # Детерминированный симулятор гонки, пишет настоящие кадры формата irsdk
-│       ├── Simulation/ScenarioSource.cs  # ScenarioSource + ScenarioLibrary (13 сценариев)
-│       ├── DemoTelemetryProvider.cs  # Статичная «витрина» для README (не проходит через конвейер)
-│       ├── CornerSpeedTracker.cs, IRatingEstimator.cs, CarBrand.cs, FormatHelpers.cs
-│       └── TelemetrySnapshot.cs      # DTO + ConnectionState + PipelineDiagnostics
-├── Controls/                         # Лёгкие WPF-контролы (DrawingContext)
-├── Windows/                          # OverlayWindowBase (+ бейдж источника данных) и виджеты, HubWindow
-├── tests/ApexHUD.Tests/              # 75 тестов: unit, property, сценарии, сервис, soak, perf
+│       ├── Sdk/                      # SharedMemory (mmf и событие), TelemetryFrame (VarLayout, чтение по имени),
+│       │                             # ITelemetrySource (Live / Demo / Simulation / Playback)
+│       ├── IRacingSdkReader.cs       # только IO: заголовок, схема, tick, рваные кадры, проверка процесса iRacing
+│       ├── IRacingYamlParser.cs      # SessionInfo: машины, классы, трасса, идентичность сессии; неизвестное = 0 / ""
+│       ├── TelemetryConfig.cs        # неизменяемая конфигурация рабочего потока
+│       ├── TelemetryService.cs       # рабочий поток: источник, поколения, свежесть, переподключение, запись, перемотка
+│       ├── SnapshotBuilder.cs        # кадр → TelemetrySnapshot: состояние, фокус и все движки
+│       ├── Engines/
+│       │   ├── RaceTimingTracker.cs  # виртуальные петли хронометража: отрывы Standings, моменты прохождения
+│       │   ├── RelativeGapModel.cs   # прогноз интервала Relative (свой прошлый круг, класс, профиль iRacing)
+│       │   ├── RelativeCalculator.cs # порядок Relative: мультикласс, линия старта, круги вперёд и назад
+│       │   ├── RadarEngine.cs        # радар: сторона только от спотера, дистанция по трассе, оценки сближения
+│       │   ├── PitStateTracker.cs    # фазы пит-стопа каждой машины, стинты, буксировки
+│       │   └── LapPaceTracker.cs     # темп лидера для прогноза конца гонки на время
+│       ├── FuelTracker.cs            # расход по чистым кругам, уверенность, план, долив
+│       ├── RefuelRateStore.cs        # измеренная скорость долива по машинам (refuel-rates.json)
+│       ├── CornerSpeedTracker.cs     # скорость в поворотах по своим кругам
+│       ├── IRatingEstimator.cs       # ±iR (приближение, только в официальной гонке)
+│       ├── TrackMap/                 # Recorder, Learner, Projector, Store, Data, Sample, Car — карта трассы
+│       ├── Replay/
+│       │   ├── TelemetryRecording.cs # TelemetryRecorder (свой поток) и TelemetryPlaybackSource
+│       │   ├── RecordingFormat.cs    # формат .ahtel v2
+│       │   ├── RecordingCatalog.cs   # список записей, восстановление .part
+│       │   ├── RecordingAnonymizer.cs# обезличенный экспорт
+│       │   └── PlaybackControl.cs    # пауза, скорость, перемотка
+│       ├── Simulation/               # RaceSimulator (настоящие кадры формата irsdk), ScenarioSource (13 сценариев)
+│       ├── DemoTelemetryProvider.cs  # витрина README и демо «Витрина»; через конвейер не проходит
+│       ├── CarBrand.cs, FormatHelpers.cs
+│       └── TelemetrySnapshot.cs      # DTO, ConnectionState, DataFreshness, PipelineDiagnostics
+├── Controls/                         # контролы на DrawingContext: InputGraphCanvas, RadarCanvas, TrackMapCanvas и др.
+├── Windows/
+│   ├── OverlayWindowBase.cs          # окно-оверлей: click-through, перетаскивание, сетка, привязка, бейдж источника
+│   ├── OverlayFeed.cs                # что получает каждый виджет, когда данные не свежие
+│   ├── RelativeWindow.cs, StandingsWindow.cs, FuelWindow.cs, InputsWindow.cs, RadarWindow.cs, TrackMapWindow.cs
+│   └── HubWindow.xaml(.cs)           # + HubWindow.Overview.cs, HubWindow.Profiles.cs, HubWindow.Telemetry.cs
+├── tests/ApexHUD.Tests/              # 532 тест-кейса (TESTING.md)
+├── tools/mutation/                   # мутационное тестирование: Invoke-Mutations.ps1, наборы, результаты
+├── tools/ApexHUD.ReleaseTool/        # подпись манифеста релиза (RELEASE_SIGNING.md)
+├── .github/workflows/                # ci.yml (push и PR в main), release.yml (теги vX.Y.Z)
 ├── installer/                        # Inno Setup
-└── docs/                             # AUDIT, ARCHITECTURE, TELEMETRY, TESTING, PERFORMANCE, KNOWN_LIMITATIONS, visual-tests/
+└── docs/                             # документация, design/, visual-tests/
 ```
 
 ---
@@ -54,114 +84,154 @@ ApexHUD/
 ```mermaid
 flowchart LR
     IR["iRacing shared memory"] --> SDK["IRacingSdkReader (Live)"]
-    SIM["RaceSimulator / ScenarioSource (Simulation)"] --> SRC
+    SIM["RaceSimulator / ScenarioSource"] --> SRC
     PB["TelemetryPlaybackSource (.ahtel)"] --> SRC
     SDK --> SRC{{"ITelemetrySource"}}
     SRC -->|"TelemetryFrame + YAML"| SVC["TelemetryService (рабочий поток)"]
-    SVC -->|"Build()"| SB["SnapshotBuilder"]
+    SVC -->|"Build()"| SB["SnapshotBuilder + движки"]
     SB --> SVC
-    SVC -->|"запись (опц.)"| REC["TelemetryRecorder"]
+    SVC -->|"ограниченная очередь"| REC["TelemetryRecorder (свой поток)"]
     DEMO["DemoTelemetryProvider (витрина)"] --> SVC
     SVC -->|"SnapshotReady"| APP["App: Interlocked, drop-stale"]
-    APP -->|"SafeUpdate 60 Гц"| W1["Inputs, Radar"]
-    APP -->|"SafeUpdate ~15 Гц"| W2["Relative, Fuel, Standings, Hub"]
+    APP -->|"OverlayFeed, 60 Гц"| W1["Inputs, Radar"]
+    APP -->|"~15 Гц"| W2["Relative, Standings, Fuel, Track Map, Hub"]
 ```
 
 ### Ключевые инварианты
-- **Один конвейер для всех источников.** Live, симуляция и запись проходят через один и тот же `SnapshotBuilder`. Поэтому сценарные тесты проверяют production-код, а не копию. Исключение — витрина `DemoTelemetryProvider` (только для скриншотов README и демо-режима «Витрина»).
+
+- **Один конвейер для всех источников.** Live, симулятор и запись проходят через один `SnapshotBuilder`. Поэтому сценарные тесты проверяют production-код, а не его копию. Исключение — витрина `DemoTelemetryProvider`.
+- **Поколения.** Каждая смена источника увеличивает `Generation`. Снимок старого поколения не публикуется, даже если он был в обработке во время переключения (тест на 100 переключений).
+- **Неизменяемая конфигурация.** UI собирает новый `TelemetryConfig` и публикует его одной записью. Рабочий поток никогда не читает изменяемый `AppSettings`.
 - **Дубли кадров не публикуются:** `Build()` возвращает `null`, если tick не изменился.
-- **Тяжёлые расчёты** (Standings / Relative / порядок гонки) выполняются раз в `HeavyIntervalFrames = 4` кадра. Inputs, Radar и Fuel — каждый кадр.
-- **Состояния подключения** (`ConnectionState`): Disconnected, WaitingForTelemetry, Reconnecting, InSession, InGarage, InPits, OnTrack, Spectating, Replay, ProcessingError. Определяются в `SnapshotBuilder.ResolveState` и `TelemetryService`.
-- **Stall-детектор:** если источник подключён, но tick не растёт дольше `StallTimeout` (3 с), сервис публикует `Reconnecting`, отключается и переподключается с backoff 1→5 с. Устаревшие данные не показываются.
+- **Тяжёлые расчёты** (Standings, Relative, порядок гонки) — раз в `HeavyIntervalFrames = 4` кадра. Inputs, Radar и Fuel — каждый кадр.
+- **Свежесть данных** (`DataFreshness`):
+  - **Fresh** — кадры идут.
+  - **Stale** — нового кадра нет дольше 0.5 с (пауза, загрузка, зависание). Сервис раз в 0.25 с публикует последний хороший снимок с его возрастом. Relative, Standings и Fuel показывают его под бейджем STALE. Inputs замирает, у радара и карты нет машин (`OverlayFeed`). Живой, но зависший процесс iRacing остаётся в Stale без ограничения по времени: данные помечены, но не стираются.
+  - **Lost** — iRacing сбросил бит статуса или нет кадров 2 с при отсутствии процесса iRacing. Публикуется `Disconnected`, переподключение — с паузой 1 → 5 с (×1.5).
+  - Состояние `Reconnecting` с фазы 2 не публикуется. Оно осталось в enum, и тесты проверяют, что прежнее поведение «остановка → переподключение» не вернулось.
 - **Ошибка обработки** не выдаётся за «нет подключения»: публикуется `ProcessingError`, исключение уходит в лог, счётчик — в `PipelineDiagnostics`.
-- **Изоляция сбоев виджетов:** все `UpdateData` вызываются через `App.SafeUpdate`. Исключение в одном виджете логируется, виджет пропускает обновления 5 с, остальные работают дальше.
-- **Не-live данные всегда помечены:** бейдж `SIM` / `REPLAY` / `DEMO` под каждым виджетом и метка источника в Hub.
-- **Фокус:** за рулём — машина игрока; при наблюдении или повторе — `CamCarIdx`.
+- **Изоляция сбоев виджетов.** Все `UpdateData` вызываются через `App.SafeUpdate`. Исключение в одном виджете логируется, виджет пропускает обновления 5 с, остальные работают. Невидимые окна не обновляются.
+- **Не-live данные всегда помечены** бейджем под виджетом: `DEMO`, `SIMULATION`, `FILE PLAYBACK` (запись ApexHUD), `IRACING REPLAY` (повтор самого iRacing), `STALE`. У живой езды бейджа нет.
+- **Фокус:** за рулём — своя машина. При наблюдении и в повторе — `CamCarIdx`.
 - **Локаль чисел:** `InvariantCulture` везде (включая лицензию `A 4.99`; найдено тестом под ru-RU).
-- **Single-Instance, автоскрытие вне iRacing** — без изменений относительно v1.2.2 (см. историю git).
-- **Смена мониторов / выход из сна** (`SystemEvents.DisplaySettingsChanged`, `PowerModeChanged`): раскладка виджетов переприменяется и прижимается к видимым границам.
+- **Видимость оверлеев** — по WinEvent-хукам (`ForegroundWatcher`), без опроса. Запасной тик 250 мс включается, только если хуки не поставились. TOPMOST выставляется, только когда iRacing выходит на передний план. Оверлеи никогда не активируются и не забирают фокус.
+- **Горячие клавиши** — `RegisterHotKey`, без глобальных клавиатурных хуков. Сочетание, занятое другой программой, Hub так и показывает.
+- **Смена мониторов и выход из сна** (`SystemEvents.DisplaySettingsChanged`, `PowerModeChanged`): раскладка переприменяется и прижимается к видимым границам.
+- **Запись** — в отдельном потоке через ограниченную очередь: 600 кадров или 64 МБ. При переполнении кадр теряется и считается, оверлей не ждёт диск. Части по 30 мин или 512 МБ. Лимит папки — 5 ГБ, свободного места должно оставаться не меньше 1 ГБ. Недописанные файлы `.part` восстанавливаются при запуске.
 
-## 3. Дизайн-система и визуальные стандарты
+---
 
-Единый дизайн **«Lab» (v2, `AppSettings.DesignVersion = 2`)**: эталонный макет — вариант A в `docs/design/redesign-mockup.html`. Все цвета и общие элементы — в `Core/Theme/LabTheme.cs`; **не хардкодить hex в окнах**, брать токены/билдеры оттуда. Старые скины (`UiSkin` = IRacingNative / ApexCarbon) больше не влияют на вид, выбор скина в Hub скрыт.
-- шрифт по умолчанию: `Bahnschrift` (UI и цифры), старые дефолты Segoe/Cascadia мигрируются в `AppSettings.Load()`;
-- карточка: `#141417` (альфа = `BackgroundOpacity`), скругление `6px`, рамка `#80000000`, без `DropShadowEffect`;
-- строки: `#1D1D21` / `#202025` (чуть плотнее фона карточки, `OverlayWindowBase.MakeRowBrush`), между строками зазор `2px` цвета `#0A0A0B` (`MakeRowGapBrush`);
-- тёмная ячейка позиции `#0F0F11` (`LabTheme.MakePosCell`), наклонная полоска класса (`MakeClassStripe`, Skew −18°);
-- игрок: строка `#6E5A17`, ячейка позиции золотая `#F0B90B`, номер `#F3E3A8`;
-- белый чип iRating `#ECECEF` с ±iR (`MakeIrChip`), лицензия — сдвоенный чип SR на `#24304A` + буква на цвете лицензии (`MakeLicenseChip`);
-- статусы — контурные теги `PIT` (золото) / `OUT` (синий) / `OFF` (красный) через `LabTheme.SetStatus`; машины в питах / на out-lap — строка с прозрачностью `0.45`;
-- шапка/футер — полосы с подписью `#8B8B93` + значение `#F4F4F5` (`LabTheme.MakeCaption`).
+## 3. Дизайн-система
+
+Единый дизайн **«Lab»** (`AppSettings.DesignVersion = 2`). Эталонный макет — вариант A в `docs/design/redesign-mockup.html`. Все цвета и общие элементы — в `Core/Theme/LabTheme.cs`: **не хардкодить hex в окнах**, брать токены и билдеры оттуда.
+
+Тема одна. `UiSkin` и `ThemePreset` остались в настройках для совместимости, но виджеты их не читают, а блок выбора скина в Hub скрыт (`Visibility="Collapsed"`). Кнопки Carbon Glass / Stealth / Broadcast на странице «Внешний вид» меняют только `BackgroundOpacity`: 0.60 / 0.28 / 0.82.
+
+- Шрифт по умолчанию — `Bahnschrift` (UI и цифры). Старые значения по умолчанию Segoe и Cascadia мигрируются в `SettingsPersistence`.
+- Карточка: `#141417` (альфа = `BackgroundOpacity`), скругление `6px`, рамка `#80000000`, без `DropShadowEffect`.
+- Строки: `#1D1D21` / `#202025`, чуть плотнее фона карточки (`OverlayWindowBase.MakeRowBrush`). Между строками зазор `2px` цвета `#0A0A0B` (`MakeRowGapBrush`).
+- Тёмная ячейка позиции `#0F0F11` (`LabTheme.MakePosCell`), наклонная полоска класса (`MakeClassStripe`, Skew −18°).
+- Игрок: строка `#6E5A17`, ячейка позиции золотая `#F0B90B`, номер `#F3E3A8`.
+- Белый чип iRating `#ECECEF` с ±iR (`MakeIrChip`). Лицензия — сдвоенный чип: SR на `#24304A` и буква на цвете лицензии (`MakeLicenseChip`).
+- Статусы — контурные теги `PIT` (золото), `OUT` (синий), `OFF` (красный) через `LabTheme.SetStatus`. Машины в питах и на out-lap — строка с прозрачностью `0.45`.
+- Шапка и футер — полосы с подписью `#8B8B93` и значением `#F4F4F5` (`LabTheme.MakeCaption`).
+- **Оценка, а не измерение,** показывается приглушённо и с `~`. Неизвестное значение — `--`.
 
 ### Палитра состояний
+
 | Назначение | Цвет |
 |---|---|
-| Игрок / золотой акцент | строка `#6E5A17`, ячейка и акцент `#F0B90B`
-| Отыгрыш позиции / быстрее / мой PB в повороте | `#3DDC84`
-| Потеря позиции / медленнее / соперник сбоку (Radar) | `#FF4D5E`
-| Fastest Lap класса | `#C86BFF`
-| На круг впереди / круг позади (Relative) | `#FF8A95` / `#7FB0FF`
+| Игрок, золотой акцент | строка `#6E5A17`, ячейка и акцент `#F0B90B` |
+| Отыгрыш позиции, быстрее, поворот лучше эталона | `#3DDC84` |
+| Потеря позиции, медленнее, соперник сбоку (Radar) | `#FF4D5E` |
+| Fastest Lap класса | `#C86BFF` |
+| На круг впереди / круг позади (Relative) | `#FF8A95` / `#7FB0FF` |
 | Теги `PIT` / `OUT` / `OFF` | контур `#F0B90B` / `#2F7BFF` / `#FF4D5E` |
 
-### Принцип плотности (важное требование пользователя)
+### Принцип плотности (требование пользователя)
+
 - **Минимум «воздуха»:** высота строк `24 px` (Standings) и `26 px` (Relative) с зазором `2px`, внешние поля карточек `1–3 px`, крупные цифры в шапках (`12–12.5 pt`), никаких лишних `MinWidth` между колонками.
-- **Никакой обрезки имён:** `Relative` и `Standings` используют `Grid.IsSharedSizeScope = true` — ширина колонок динамически подстраивается под реальную длину имён и активных столбцов.
+- **Без обрезки имён:** `Relative` и `Standings` используют `Grid.IsSharedSizeScope = true`, и ширина колонок подстраивается под длину имён и набор включённых столбцов.
 
 ---
 
-## 4. Подробно о каждом виджете
+## 4. Виджеты
+
+Что получает каждый виджет, когда данные не свежие, решает `Windows/OverlayFeed.cs`. Им пользуются и `App`, и визуальный харнесс.
 
 ### 4.1 Standings (`Windows/StandingsWindow.cs`)
-- **Пул переиспользуемых строк (`_rowCache` по `CarIdx`, `_classCache` по `ClassId`):** DOM таблицы мутируется только при реальной смене порядка/состава машин. Обновление цифр происходит in-place без аллокаций.
-- **GPU-анимации (60 FPS):**
-  - *Обгон:* `TranslateTransform.Y` от `(oldSlot - newSlot) * rowH` -> `0` за `340 мс` (`CubicEase EaseOut`); обгоняющей строке временно повышается `Panel.ZIndex = 20`, чтобы она скользила поверх обогнанной.
-  - *Вспышка позиции:* `FlashOverlay` (`Opacity` `0.95 -> 0`), зелёная (`#5222C55E`, `1050 мс`) при отыгрыше, красная (`#48EF4444`, `950 мс`) при потере.
-  - *Фиолетовая вспышка Fastest Lap:* `#66D946EF` (`1450 мс`) при установке нового лучшего круга класса.
-- **Practice / Qualifying vs Race:**
-  - В `Practice / Quali` (`!IsRaceSession`): сортировка по `BestLapSeconds` (подтягивается и из `CarIdxBestLapTime`, и из YAML `ResultsPositions -> FastestTime`, чтобы отображались машины в боксах), колонка называется `BEST`, а колонки `±` и `±iR` автоматически скрываются.
-  - В `Race`: сортировка по `ClassPosition`, живой `±iR`, `Gap / Interval`, `LAST`, `PIT / P1·6 / L11`.
+
+- **Пул строк** (`_rowCache` по `CarIdx`, `_classCache` по `ClassId`). Дерево элементов меняется только при смене порядка или состава. Цифры обновляются на месте.
+- **Отрыв** считает `RaceTimingTracker` по моментам прохождения точек трассы, все отрывы снимка — на один момент времени. Качество отрыва (`TimingQuality`): измерен — обычный текст; оценка iRacing (`CarIdxF2Time`) до первых замеров — приглушённо; устаревший — приглушённо и курсивом; нет данных — `--`. Отставание на круги — `+1L`.
+- **Анимации** включаются в Hub (`StandingsAnimations`):
+  - обгон — `TranslateTransform.Y` от старого места к новому за `340 мс` (`CubicEase`), обгоняющая строка поверх обогнанной;
+  - вспышка позиции: зелёная при отыгрыше, красная при потере;
+  - фиолетовая вспышка при новом лучшем круге класса.
+- **«Только мой класс»** (`StandingsOnlyMyClass`) оставляет одну группу.
+- **Practice / Qualifying:** сортировка по лучшему кругу (`CarIdxBestLapTime` и YAML `ResultsPositions`), колонка `BEST`, колонки `+/-` и `±iR` скрыты.
+- **Race:** сортировка по позиции в классе, `±iR` (только в официальной гонке и при известных рейтингах всех машин класса), `Gap` или `Interval`, `LAST`, пит-стопы.
 
 ### 4.2 Relative (`Windows/RelativeWindow.cs`)
+
 - Пул из `MaxRowPool = 13` предсозданных строк с `SharedSizeGroup`.
-- В шапке: `RELATIVE`, `SOF`, инциденты `X/17x` (желтеет при >0, краснеет за 4x до лимита), температуры трека и воздуха, бейдж `WET`, бейдж флага (`GREEN / YELLOW / BLUE / BLACK / MEATBALL / FINISH / DEMO`).
-- В строках: полоса класса, позиция (золотая плашка у игрока), `#` машины, векторный логотип бренда, полное имя, статус (`PIT / OUT / OFF`), лицензия + SR, `iR`, дельта темпа (`▼0.4s` / `▲0.5s`), отрыв `Gap`.
+- Интервал — прогноз `RelativeGapModel`: сколько секунд задней машине ехать до точки, где сейчас передняя. Источники по убыванию качества: свой чистый проход этого участка кругом раньше, проход машины того же класса, профиль класса iRacing (`CarIdxEstTime`), масштабированный профиль другого класса, дистанция × время круга. Грубый прогноз (машина стоит, на пит-лейне, сильно медленнее своего прошлого круга, или источник — дистанция) приглушён и помечен `~`.
+- В шапке: `SOF` (с `~`, если известны не все рейтинги), инциденты `X/17x`, температуры трека и воздуха, `WET`, флаг.
+- В строках: полоса класса, позиция, номер, логотип марки, имя, статус (`PIT / OUT / OFF`), лицензия и SR, `iR`, дельта темпа (`▼0.4s` / `▲0.5s`), интервал.
 
 ### 4.3 Inputs (`Windows/InputsWindow.cs` + `CornerSpeedTracker.cs`)
-- **100% модульность:** каждый из 8 блоков (`ShiftBar`, `Graph`, `PedalBars`, `Clutch`, `GearCluster`, `Steering`, `Electronics`, `DeltaBar`, `CornerSpeed`) включается/выключается независимо; разделители скрываются автоматически.
-- **4 последних поворота (`T14 110/96/99`) в 1 строку:**
-  - `CornerSpeedTracker` ведёт 100-бакетный профиль трассы (`1%` длины круга) для **каждой** машины твоего класса (`_carCurLapSectorMs` и `_carBestLapSectorMs`).
-  - Когда машина бьёт свой личный рекорд круга, её текущие сектора сохраняются как снимок быстрого круга.
-  - Повороты авто-нумеруются `T1..Tn` по возрастанию `LapDistPct` от линии старта/финиша.
-  - Формат слота: `[ T14  110/96/99 ]` — **белый** (текущая/последняя мин. скорость), **зелёный** (твой PB в этом повороте), **фиолетовый** (мин. скорость именно обладателя Fastest Lap класса).
 
-### 4.4 Fuel Strategy (`Windows/FuelWindow.cs` + `FuelTracker.cs`)
-- Расход считается только по **чистым кругам** (`FuelTracker`): исключаются круги с питом/доливом, жёлтым флагом, вне гоночного состояния (формационный круг), с телепортом/сбросом и неполный первый круг. Окно — 8 кругов, выбросы за ±12 % от медианы отбрасываются.
-- Режимы расхода: `AVG`, `LAST`, `MAX`. Уровень уверенности в шапке: `NO DATA` → `ESTIMATE` (только эталонный круг iRacing) → `1 LAP · LOW CONF` → `N LAPS` (≥3 чистых кругов). Оценки отмечаются `~`.
-- Гонка на время: оставшиеся круги оцениваются по собственному темпу и помечаются как оценка. Неограниченная сессия → `--`.
-- Неизвестный объём бака (`DriverCarFuelMaxLtr` = 0) → `TANK --`; количество стопов и пит-окно не выдумываются (`STOP NEEDED`).
-- Футер: `PIT FILL ~Ns` (оценка 2.4 л/с) и вторая строка экономии — `NO-STOP: SAVE x → y` (реально, если ≤10 % от расхода) или `NOT REALISTIC`.
-- При наблюдении/повторе карточка показывает `--`: топливо доступно только для машины игрока.
+- Блоки включаются независимо: шкала переключения, график педалей, вертикальные педали, сцепление, передача / скорость / обороты, руль, BB / TC / ABS, дельта-бар, полоса поворотов. Разделители скрываются сами.
+- **График педалей** идёт по времени сима (`InputsGraphSeconds`, 1–12 с). На паузе он замирает. После перемотки назад или скачка времени начинается заново.
+- **Полоса четырёх последних поворотов** (`C3 108/110`) — только по своим кругам, по каналу `Speed`. Для чужих машин SDK даёт дистанцию, а не скорость: на реальных записях минимум по дистанции ошибался больше чем на 2 км/ч в 35 % поворотов.
+  - Повороты находятся на эталонном круге (самый быстрый чистый круг события) и нумеруются `C1…Cn` от линии старта. Это не официальные номера.
+  - Слот: минимум этого прохода / минимум на эталонном круге. Зелёный — быстрее эталона, красный — медленнее, белый — проход ещё идёт или эталона нет, серый — проход несравним (вне трассы, пит-лейн, жёлтый флаг, буксировка, неполный участок).
 
-### 4.5 Radar (`Windows/RadarWindow.cs` + `Controls/RadarCanvas.cs`)
-- Минималистичный стиль **RaceLab** без тёмного круга:
-  - плавающее перекрестие с градиентным затуханием к концам + тонкие линии переднего и заднего бампера + белая машина (`13×30 px`);
-  - при сопернике сбоку: горизонтальные красные градиентные крылья, смещающиеся по `Y` по фактическому перекрытию (`OffsetY`);
-  - при сопернике сзади (`< 14 м`): золотой радиальный полукруг (`#F2B830` -> оранжевый впритык) с чёткой горизонтальной верхней границей;
-  - в Lock-режиме при `RadarAutoHideWhenClear = true` полностью прозрачен (`Opacity = 0`), пока рядом никого нет.
+### 4.4 Fuel (`Windows/FuelWindow.cs` + `FuelTracker.cs`)
+
+- Расход — только по **чистым кругам**. Исключаются круги с питом или доливом, под жёлтым, вне гоночного состояния, с буксировкой или сбросом, неполный первый круг.
+- Статистика — по 6 последним чистым кругам. Круг дальше 12 % от медианы — выброс. Но если три последних круга согласны между собой (в пределах 6 %) и отличаются от медианы больше чем на 6 %, они становятся новым уровнем расхода: экономия, карта двигателя, дождь, смена пилота.
+- Таблица `AVG / MAX / LAST / NOW`: кругов на топливе и сколько долить с запасом. В шапке — режим и на чём основан расход: `NO DATA`, `NO CLEAN LAP YET`, `PART LAP ESTIMATE`, `N LAPS` (и `EARLIER SESSION`, если расход взят из прошлой сессии).
+- **Гонка на время** — по темпу лидера (`LapPaceTracker`), при его отсутствии — по своему, с пометкой. Опция «ещё круг после нуля» включается в Hub.
+- **Время долива** — только по измеренной на своих пит-стопах скорости (`RefuelRateStore`, по машине) или по значению из Hub. Постоянной «2.4 л/с» больше нет. До первой заправки — `REFUEL RATE NOT MEASURED YET`.
+- Неизвестный объём бака — `TANK --`. Стопы и пит-окно не выдумываются.
+- Practice и квалификация: не «топливо до конца сессии», а время на топливе и план на гонку события.
+- При наблюдении и в повторе — `--`: топливо доступно только для своей машины.
+
+### 4.5 Radar (`Windows/RadarWindow.cs` + `Controls/RadarCanvas.cs` + `RadarEngine.cs`)
+
+- **Сторона** берётся только от спотера iRacing (`CarLeftRight`). Боковой координаты чужих машин в SDK нет, поэтому сторона присваивается машине, только когда счёт спотера не оставляет выбора. Три в ряд: обе стороны заняты, а кто где — неизвестно.
+- **Дистанция** — по трассе (`CarIdxLapDistPct` × длина) и только в одной полосе: машина на пит-лейне не «рядом» с машиной на трассе.
+- **Сближение и время до контакта** — оценки по изменению дистанции. Они показываются как оценки, а не как подсказки спотера. «Медленная машина впереди» — та, что медленна для этого места трассы, а не просто тормозит перед поворотом.
+- Вид: перекрестие, своя машина, красные крылья при сопернике сбоку, золотой полукруг при машине сзади ближе `14 м`. При `RadarAutoHideWhenClear` в режиме закрепления радар прозрачен, пока рядом никого нет.
+
+### 4.6 Track Map (`Windows/TrackMapWindow.cs` + `Controls/TrackMapCanvas.cs` + `TrackMap/*`)
+
+- Геометрия строится только из своих чистых кругов в живом iRacing: курс, скорость, `VelocityX/Y`, `Pitch`. Хранится по конфигурации трассы в `%AppData%\ApexHUD\trackmaps`. Карта другой длины раскладки игнорируется.
+- Пока карты нет, виджет пишет `Learning track… drive one clean lap` и причину, а не рисует заглушку.
+- Машины ставятся по доле круга, поэтому они на правильном участке даже там, где трасса пересекает себя. Ориентация — «север вверху» или поворот на 0 / 90 / 180 / 270°.
+- На реальных записях карта отличается от GPS (`Lat`/`Lon`, сама карта их не использует) на RMS 0.10–0.30 м.
+
+### 4.7 Hub (`Windows/HubWindow.*`)
+
+Страницы: **Обзор** (открывается первой), Виджеты, Позиция и привязка, Профили раскладок, Внешний вид и масштаб, Настройки HUD, Записи телеметрии, Горячие клавиши, Диагностика. «Обзор» обновляется раз в секунду, «Диагностика» — раз в 0.5 с, и только пока страница открыта.
 
 ---
 
-## 5. Как добавить новый виджет или настройку
+## 5. Как добавить настройку или виджет
 
-### Добавить настройку (чек-лист)
-1. Добавить свойство со значением по умолчанию в `Core/Settings/AppSettings.cs` (+ миграционный фолбэк в `AppSettings.Load()` через `!json.Contains("PropName")`, чтобы у старых пользователей не сбрасывалось в `false` / `0`!).
-2. Добавить контрол в `Windows/HubWindow.xaml` и обработчик + синхронизацию в `Windows/HubWindow.xaml.cs` (`SyncUiFromSettings`, не забывая `if (_syncingUi || _settings == null) return;`).
-3. Применить настройку в `OnAppearanceUpdated()` или `UpdateData()` нужного виджета.
+### Добавить настройку
 
-### Добавить новый виджет (чек-лист)
-1. Создать `Windows/MyWidgetWindow.cs : OverlayWindowBase` (вызвать `AttachOverlayRoot(root, "MyWidget")` в конструкторе, реализовать `OnAppearanceUpdated()` и `UpdateData(TelemetrySnapshot snap)`).
-2. Зарегистрировать дефолтную позицию в `AppSettings.CreateDefaultWidgets()` (ключ `"MyWidget"`).
-3. Подключить окно в `App.xaml.cs` (`_myWin = new ...`, добавить в `_overlays`, вызывать `UpdateData` в `ProcessLatestSnapshot` с нужной частотой — 60 Гц или 15 Гц).
-4. Добавить строку виджета в `HubWindow.WidgetDefs` (`Windows/HubWindow.xaml.cs`).
-5. Добавить в `Core/Diagnostics/ScenarioScreenshots.cs` (визуальный тест) и при желании в `ScreenshotExporter.cs` (превью README).
-6. Все входные данные брать из `TelemetrySnapshot`; неизвестное значение показывать как `--`, оценку — с `~`.
+1. Свойство со значением по умолчанию — в `Core/Settings/AppSettings.cs`, ограничение значения — в `Sanitize()`.
+2. Если у старых файлов значение должно быть другим, чем даст отсутствующее поле, — поднять `CurrentSchemaVersion` и дописать шаг в `SettingsPersistence.Migrate` (миграция идёт по дереву JSON, перед ней делается копия файла).
+3. Если настройка относится к раскладке (видимость колонок, число строк и т. п.), а не ко всему приложению, — добавить её в `LayoutProfiles.OptionKeys`. Тогда она сохраняется в профиле и переключается вместе с ним.
+4. Контрол — в `Windows/HubWindow.xaml`, обработчик и синхронизация — в `Windows/HubWindow.xaml.cs` (`SyncUiFromSettings`, с проверкой `if (_syncingUi || _settings == null) return;`).
+5. Применить настройку в `OnAppearanceUpdated()` или `UpdateData()` виджета. Если она нужна рабочему потоку — передать через `TelemetryConfig.FromSettings`.
+
+### Добавить виджет
+
+1. `Windows/MyWidgetWindow.cs : OverlayWindowBase`: в конструкторе `AttachOverlayRoot(root, "MyWidget")`, реализовать `OnAppearanceUpdated()` и `UpdateData(TelemetrySnapshot snap)`.
+2. Позиция по умолчанию — в `AppSettings.CreateDefaultWidgets()` (ключ `"MyWidget"`), при необходимости — в пресеты `LayoutProfiles`.
+3. Подключить окно в `App.xaml.cs`: создать, добавить в `_overlays`, вызывать `UpdateData` в `ProcessLatestSnapshot` с нужной частотой. Если виджет показывает «настоящий момент», добавить правило в `OverlayFeed`.
+4. Строка виджета — в `HubWindow.WidgetDefs`, действие показа и скрытия — в `Core/Input/Hotkeys.cs`.
+5. Добавить в `Core/Diagnostics/ScenarioScreenshots.cs` (визуальный тест и замер UI-потока).
+6. Все данные брать из `TelemetrySnapshot`. Неизвестное значение показывать как `--`, оценку — с `~`.

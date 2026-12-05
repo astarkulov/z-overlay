@@ -29,6 +29,18 @@ public static class ScreenshotExporter
         var settings = CreateShowcaseSettings();
         var demo = new DemoTelemetryProvider();
 
+        // The demo has no sim clock, so the pedal trace would fall back to wall-clock time, and these loops run the
+        // demo far faster than real time (8.6 s of warm-up in a few milliseconds would leave the trace empty).
+        // Stamp every step with the demo's own time instead.
+        double demoClock = 0;
+        TelemetrySnapshot StepDemo(double dt)
+        {
+            var s = demo.Step(dt, settings.FuelSafetyMarginLaps, settings.FuelCalcMode);
+            demoClock += dt;
+            s.SessionTimeSeconds = demoClock;
+            return s;
+        }
+
         var relWin = new RelativeWindow(settings);
         var stdWin = new StandingsWindow(settings);
         var inpWin = new InputsWindow(settings);
@@ -38,19 +50,19 @@ public static class ScreenshotExporter
             settings, () => { }, () => { }, (_, _, _) => { }, (_, _, _) => { }, _ => { }, () => { }, () => { });
 
         // Warm up 515 frames (~8.6s) for static PNG showcase shots
-        TelemetrySnapshot snap = demo.Step(0.016, settings.FuelSafetyMarginLaps, settings.FuelCalcMode);
+        TelemetrySnapshot snap = StepDemo(0.016);
         for (int i = 0; i < 515; i++)
         {
-            snap = demo.Step(1.0 / 60.0, settings.FuelSafetyMarginLaps, settings.FuelCalcMode);
+            snap = StepDemo(1.0 / 60.0);
             inpWin.UpdateData(snap);
         }
         snap.Inputs.LapDeltaToBestSec = -0.24f;
         snap.Inputs.HasLapDelta = true;
         snap.Radar.Proximity = CarProximityState.CarLeftRight;
         snap.Radar.NearestBehindMeters = 999f;
-        snap.Radar.Blips.Clear();
-        snap.Radar.Blips.Add(new RadarBlip { OffsetX = -2.4f, OffsetY = -1.2f, ColorHex = "#38BDF8" });
-        snap.Radar.Blips.Add(new RadarBlip { OffsetX = 2.4f, OffsetY = 1.4f, ColorHex = "#F5A623" });
+        snap.Radar.Cars.Clear();
+        snap.Radar.Cars.Add(new RadarCar { DistanceMeters = -1.2f, Side = RadarSide.Unknown, ColorHex = "#38BDF8" });
+        snap.Radar.Cars.Add(new RadarCar { DistanceMeters = 1.4f, Side = RadarSide.Unknown, ColorHex = "#F5A623" });
 
         relWin.UpdateData(snap);
         stdWin.UpdateData(snap);
@@ -112,7 +124,7 @@ public static class ScreenshotExporter
         // 3) Second overtake swap (~3.6s)
         for (int i = 0; i < 435; i++)
         {
-            snap = demo.Step(1.0 / 60.0, settings.FuelSafetyMarginLaps, settings.FuelCalcMode);
+            snap = StepDemo(1.0 / 60.0);
             inpWin.UpdateData(snap);
         }
         // Seed Standings baseline cleanly before recording
@@ -139,7 +151,7 @@ public static class ScreenshotExporter
             // Step 4 telemetry ticks (~67ms of 60Hz sim time) per GIF frame
             for (int t = 0; t < 4; t++)
             {
-                snap = demo.Step(1.0 / 60.0, settings.FuelSafetyMarginLaps, settings.FuelCalcMode);
+                snap = StepDemo(1.0 / 60.0);
                 inpWin.UpdateData(snap);
             }
 
@@ -165,7 +177,7 @@ public static class ScreenshotExporter
             // Frames 0..22: Car closing from behind (golden semicircle dome rising!)
             // Frames 23..43: Side-by-side overtake on RIGHT (crimson wing sliding up!)
             // Frames 44..62: 3-WIDE left+right crimson wings (exact RaceLab hero look!)
-            snap.Radar.Blips.Clear();
+            snap.Radar.Cars.Clear();
             snap.Radar.NearestBehindMeters = 999f;
             if (f <= 22)
             {
@@ -178,14 +190,14 @@ public static class ScreenshotExporter
                 float prog = (f - 23) / 20f;
                 float y = -3.4f + prog * 6.4f;
                 snap.Radar.Proximity = CarProximityState.CarRight;
-                snap.Radar.Blips.Add(new RadarBlip { OffsetX = 2.4f, OffsetY = y, ColorHex = "#F5A623" });
+                snap.Radar.Cars.Add(new RadarCar { DistanceMeters = y, Side = RadarSide.Right, ColorHex = "#F5A623" });
             }
             else if (f <= 62)
             {
                 float prog = (f - 44) / 18f;
                 snap.Radar.Proximity = CarProximityState.CarLeftRight;
-                snap.Radar.Blips.Add(new RadarBlip { OffsetX = -2.4f, OffsetY = -2.2f + prog * 2.4f, ColorHex = "#38BDF8" });
-                snap.Radar.Blips.Add(new RadarBlip { OffsetX = 2.4f, OffsetY = 2.2f - prog * 1.4f, ColorHex = "#F5A623" });
+                snap.Radar.Cars.Add(new RadarCar { DistanceMeters = -2.2f + prog * 2.4f, Side = RadarSide.Unknown, ColorHex = "#38BDF8" });
+                snap.Radar.Cars.Add(new RadarCar { DistanceMeters = 2.2f - prog * 1.4f, Side = RadarSide.Unknown, ColorHex = "#F5A623" });
             }
             else
             {

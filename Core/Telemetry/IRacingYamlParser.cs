@@ -21,6 +21,10 @@ public sealed class YamlDriverMeta
     public float CarClassEstLapTime { get; set; }
     public string TeamName { get; set; } = "";
     public int UserId { get; set; }
+    /// <summary>Team entry ID (team events); 0 in solo events.</summary>
+    public int TeamId { get; set; }
+    /// <summary>AI driver (offline / AI races).</summary>
+    public bool IsAi { get; set; }
     /// <summary>0 = unknown (AI, hidden, not provided). Never substitute a made-up rating.</summary>
     public int IRating { get; set; }
     public string LicString { get; set; } = "";
@@ -46,6 +50,11 @@ public sealed class YamlSessionMeta
     public string TrackConfigName { get; set; } = "";
     public int SessionId { get; set; }
     public int SubSessionId { get; set; }
+    /// <summary>WeekendInfo Official: iRacing counts results (and iRating / SR) of this event. False when unknown.</summary>
+    public bool IsOfficial { get; set; }
+    /// <summary>WeekendInfo EventType: "Race", "Practice", "Qualify", "Test", ... ("" when unknown).</summary>
+    public string EventType { get; set; } = "";
+    public int LeagueId { get; set; }
     public bool IsTeamRacing { get; set; }
     /// <summary>0 = unlimited / unknown.</summary>
     public int IncidentLimit { get; set; }
@@ -60,6 +69,10 @@ public sealed class YamlSessionMeta
     /// <summary>0 = unknown.</summary>
     public float DriverCarEstLapTime { get; set; }
     public Dictionary<int, string> SessionTypesByNum { get; } = new();
+    /// <summary>SessionLaps per session number (0 = unlimited / not lap-limited).</summary>
+    public Dictionary<int, int> SessionLapsByNum { get; } = new();
+    /// <summary>SessionTime per session number, seconds (0 = unlimited).</summary>
+    public Dictionary<int, double> SessionTimeSecByNum { get; } = new();
     public Dictionary<int, Dictionary<int, YamlSessionResult>> SessionResultsByNum { get; } = new();
     public Dictionary<int, YamlDriverMeta> DriversByIdx { get; } = new();
     /// <summary>Race starting grid: CarIdx -> 1-based class position from QualifyResultsInfo.</summary>
@@ -71,6 +84,27 @@ public sealed class YamlSessionMeta
 /// </summary>
 public static class IRacingYamlParser
 {
+    /// <summary>
+    /// Plausibility check of a SessionInfo document after parsing. Null = usable. iRacing writes a complete YAML
+    /// document ("---" … "...") that always has WeekendInfo and DriverInfo; a document that starts but does not
+    /// end is truncated (torn read, damaged recording) and must not replace good metadata.
+    /// </summary>
+    public static string? Validate(string yaml, YamlSessionMeta meta)
+    {
+        if (string.IsNullOrWhiteSpace(yaml)) return "empty document";
+        if (yaml.IndexOf("WeekendInfo:", StringComparison.Ordinal) < 0) return "no WeekendInfo section";
+        if (yaml.IndexOf("DriverInfo:", StringComparison.Ordinal) < 0) return "no DriverInfo section";
+        string head = yaml.TrimStart();
+        if (head.StartsWith("---", StringComparison.Ordinal))
+        {
+            string tail = yaml.TrimEnd('\0', '\r', '\n', ' ');
+            if (!tail.EndsWith("\n...", StringComparison.Ordinal) && !tail.EndsWith("\r\n...", StringComparison.Ordinal))
+                return "document is truncated (no end marker)";
+        }
+        if (meta.DriverCarIdx < 0) return "DriverInfo has no DriverCarIdx";
+        return null;
+    }
+
     public static YamlSessionMeta Parse(string yaml)
     {
         var meta = new YamlSessionMeta();
@@ -160,6 +194,15 @@ public static class IRacingYamlParser
                         case "TeamRacing":
                             meta.IsTeamRacing = v.Trim() == "1";
                             break;
+                        case "Official":
+                            meta.IsOfficial = v.Trim() == "1";
+                            break;
+                        case "EventType":
+                            meta.EventType = Unquote(v).Trim();
+                            break;
+                        case "LeagueID":
+                            if (int.TryParse(v, out int league)) meta.LeagueId = league;
+                            break;
                         case "IncidentLimit":
                             if (int.TryParse(v, out int lim) && lim > 0) meta.IncidentLimit = lim;
                             else if (v.Contains("unlimited", StringComparison.OrdinalIgnoreCase)) meta.IncidentLimit = 0;
@@ -246,6 +289,14 @@ public static class IRacingYamlParser
                         currentSessionNum = sNum;
                     else if (k == "SessionType" && currentSessionNum >= 0)
                         meta.SessionTypesByNum[currentSessionNum] = Unquote(v).ToUpperInvariant();
+                    else if (k == "SessionLaps" && currentSessionNum >= 0)
+                        meta.SessionLapsByNum[currentSessionNum] = int.TryParse(Unquote(v), NumberStyles.Integer, CultureInfo.InvariantCulture, out int sl) && sl is > 0 and < 30000 ? sl : 0;
+                    else if (k == "SessionTime" && currentSessionNum >= 0)
+                    {
+                        string tv = Unquote(v);
+                        int sp = tv.IndexOf(' ');
+                        meta.SessionTimeSecByNum[currentSessionNum] = TryParseFloat(sp > 0 ? tv[..sp] : tv, out float sec) && sec is > 0f and < 600000f ? sec : 0.0;
+                    }
                 }
             }
             else if (section == "DriverInfo")
@@ -346,6 +397,12 @@ public static class IRacingYamlParser
                             break;
                         case "UserID":
                             if (int.TryParse(dv, out int uid)) currentDriver.UserId = uid;
+                            break;
+                        case "TeamID":
+                            if (int.TryParse(dv, out int teamId)) currentDriver.TeamId = teamId;
+                            break;
+                        case "CarIsAI":
+                            currentDriver.IsAi = dv.Trim() == "1";
                             break;
                         case "IRating":
                             if (int.TryParse(dv, out int ir) && ir > 0) currentDriver.IRating = ir;

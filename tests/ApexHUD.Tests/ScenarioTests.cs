@@ -12,7 +12,9 @@ public class ScenarioTests
 {
     internal static void AssertInvariants(TelemetrySnapshot s)
     {
-        // Relative: focus row once, cars ahead (gap >= 0) above it ordered far->near, behind below near->far
+        // Relative: focus row once; cars physically ahead above it (far -> near), behind below it (near -> far).
+        // The interval is a separate prediction: its sign follows the side, its size need not follow the row order
+        // (a faster car further behind can need less time to reach the focus car than a slower one closer to it).
         if (s.Relative.Count > 0)
         {
             int fi = s.Relative.FindIndex(r => r.IsPlayer);
@@ -22,10 +24,11 @@ public class ScenarioTests
             {
                 var r = s.Relative[i];
                 Assert.True(float.IsFinite(r.GapSeconds), "non-finite relative gap");
-                if (i < fi) Assert.True(r.GapSeconds >= 0f);
-                if (i > fi) Assert.True(r.GapSeconds < 0f);
-                if (i > 0 && i < fi) Assert.True(s.Relative[i - 1].GapSeconds >= r.GapSeconds);
-                if (i > fi + 1) Assert.True(s.Relative[i - 1].GapSeconds >= r.GapSeconds);
+                if (i < fi) Assert.True(r.TrackOffsetPct >= 0f && r.GapSeconds >= 0f);
+                if (i > fi) Assert.True(r.TrackOffsetPct < 0f && r.GapSeconds <= 0f);
+                if (i > 0 && i != fi && i != fi + 1) Assert.True(s.Relative[i - 1].TrackOffsetPct > r.TrackOffsetPct
+                    || (s.Relative[i - 1].TrackOffsetPct == r.TrackOffsetPct && s.Relative[i - 1].CarIdx < r.CarIdx), "rows not in physical order");
+                if (!r.IsPlayer && r.GapSource is RelativeGapSource.Distance or RelativeGapSource.ScaledClassReference) Assert.True(r.GapRough, "rough source not marked rough");
             }
         }
 
@@ -38,11 +41,15 @@ public class ScenarioTests
                 Assert.True(float.IsFinite(d.IntervalSeconds) && d.IntervalSeconds >= 0f);
                 if (!d.HasGap) Assert.Equal(0f, d.GapToLeaderSeconds);
                 if (i > 0) Assert.True(d.ClassPosition > g.Drivers[i - 1].ClassPosition, "class positions not increasing");
-                // Race: a car can never be shown closer to the leader than the car directly ahead on the same lap
+                // Race: measured gaps (all taken at the same instant against the leader's path) can never put a car
+                // closer to the leader than the car ahead on the same lap. Estimated values (iRacing F2Time from
+                // different moments) are not forced into order any more — they are flagged instead.
                 var p = i > 0 ? g.Drivers[i - 1] : null;
                 if (s.Session.IsRaceSession && p != null && p.ClassPosition == d.ClassPosition - 1
-                    && d.HasGap && p.HasGap && d.LapsDown == p.LapsDown)
-                    Assert.True(d.GapToLeaderSeconds >= p.GapToLeaderSeconds, $"gap decreases at P{d.ClassPosition}: {p.GapToLeaderSeconds} -> {d.GapToLeaderSeconds}");
+                    && d.GapQuality == TimingQuality.Measured && p.GapQuality == TimingQuality.Measured && d.LapsDown == p.LapsDown)
+                    Assert.True(d.GapToLeaderSeconds >= p.GapToLeaderSeconds - 1e-4f, $"gap decreases at P{d.ClassPosition}: {p.GapToLeaderSeconds} -> {d.GapToLeaderSeconds}");
+                if (d.GapQuality == TimingQuality.Unavailable && i > 0 && s.Session.IsRaceSession)
+                    Assert.Equal(0f, d.GapToLeaderSeconds);
             }
         }
 
@@ -144,6 +151,10 @@ public class ScenarioTests
         // laps 1..7 driven; in-lap 3 and out-lap 4 dirty; lap 1 starts from the grid behind the line (dirty)
         Assert.InRange(h.Last.Fuel.CleanLaps, 3, 5);
         Assert.InRange(h.Last.Fuel.AvgLapBurn, 2.9f * 0.95f, 2.9f * 1.05f);
+        // The flow was measured from the fuel level during pit service; the simulator's configured flow is the
+        // independent truth (no constant in the app: before the stop there was no rate at all)
+        Assert.Equal(RefuelRateSource.MeasuredNow, h.Last.Fuel.RefuelRateSource);
+        Assert.InRange(h.Last.Fuel.RefuelRateLps, h.Sim.RefuelRateLps * 0.98f, h.Sim.RefuelRateLps * 1.02f);
     }
 
     [Fact]
@@ -198,10 +209,14 @@ public class ScenarioTests
         });
         Assert.Equal(new[] { "PRACTICE", "LONE QUALIFY", "RACE" }, types);
 
-        // Fuel history and pit counters did not leak from practice into the race
+        // Pit counters did not leak from practice into the race. Burn per lap did, on purpose: it belongs to the
+        // same car on the same track, so the race starts with a burn figure — flagged as coming from an earlier
+        // session until the race has its own laps (phase-2 requirement: no history loss inside one event).
         Assert.NotNull(raceStart);
-        Assert.Equal(0, raceStart!.Fuel.CleanLaps);
-        Assert.All(raceStart.Standings.SelectMany(g => g.Drivers), d => Assert.Equal(0, d.PitStops));
+        Assert.All(raceStart!.Standings.SelectMany(g => g.Drivers), d => Assert.Equal(0, d.PitStops));
+        Assert.True(raceStart.Fuel.CleanLaps > 0, "practice burn should be kept for the race");
+        Assert.True(raceStart.Fuel.BurnFromEarlierSession);
+        Assert.Equal(FuelMode.Race, raceStart.Fuel.Mode);
 
         // Grid = qualifying result
         var qual = h.Builder.Meta.GridClassPosByIdx;
@@ -220,7 +235,8 @@ public class ScenarioTests
             AssertInvariants(s);
             AssertRelativeMatchesPhysicalOrder(s, h.Sim);
         });
-        Assert.All(h.Last!.Relative.Where(r => !r.IsPlayer), r => Assert.False(r.GapFromEstTime));
+        // No EstTime at all: nothing may come from the class reference profile (it is never learned)
+        Assert.All(h.Last!.Relative.Where(r => !r.IsPlayer), r => Assert.NotEqual(RelativeGapSource.ClassReference, r.GapSource));
         Assert.True(float.IsNaN(h.Last.Session.TrackTempC));
         Assert.True(float.IsNaN(h.Last.Session.AirTempC));
     }
@@ -280,18 +296,32 @@ public class ScenarioTests
     }
 
     [Fact]
-    public void Zeroed_esttime_for_one_car_uses_position_fallback_for_that_car_only()
+    public void Zeroed_esttime_for_one_car_does_not_change_its_interval()
     {
+        // Car 3 (GTP) reports EstTime 0 all race. Its interval never needs its own EstTime: the GTP reference profile
+        // is learned from the other GTPs, and its own laps come from its positions. Same Relative as with intact data.
+        var intact = new PipelineHarness("multiclass");
         var sim = ScenarioLibrary.Create("multiclass").Create();
         sim.ZeroEstTimeCars.Add(3);
-        var h = new PipelineHarness(sim);
-        h.Run(300, s =>
+        var zeroed = new PipelineHarness(sim);
+        int compared = 0;
+        for (int i = 0; i < 1300 * 60; i++) // the GTPs start ahead and pass the GT3 player when they lap it
         {
-            AssertInvariants(s);
-            AssertRelativeMatchesPhysicalOrder(s, h.Sim);
-            foreach (var r in s.Relative.Where(r => !r.IsPlayer))
-                Assert.Equal(r.CarIdx != 3, r.GapFromEstTime);
-        });
+            intact.Run(1.0 / 60);
+            zeroed.Run(1.0 / 60, s =>
+            {
+                AssertInvariants(s);
+                AssertRelativeMatchesPhysicalOrder(s, sim);
+            });
+            var a = intact.Last?.Relative.FirstOrDefault(r => r.CarIdx == 3);
+            var b = zeroed.Last?.Relative.FirstOrDefault(r => r.CarIdx == 3);
+            Assert.Equal(a == null, b == null);
+            if (a == null || b == null) continue;
+            Assert.Equal(a.GapSource, b.GapSource);
+            Assert.InRange(b.GapSeconds - a.GapSeconds, -0.01f, 0.01f);
+            compared++;
+        }
+        Assert.True(compared > 1000, $"car 3 rarely in the relative: {compared}");
     }
 
     [Fact]
@@ -312,7 +342,8 @@ public class ScenarioTests
         });
         Assert.True(focusSeen.Count >= 5, "camera switches were not followed");
         Assert.False(h.Last!.IsDriving);
-        Assert.Empty(h.Last.Radar.Blips); // radar is for the player's own car only
+        Assert.Empty(h.Last.Radar.Cars); // radar is for the player's own car only
+        Assert.Equal(CarProximityState.Off, h.Last.Radar.Proximity);
     }
 
     [Fact]
@@ -331,4 +362,45 @@ public class ScenarioTests
         });
         Assert.True(sawOff);
     }
+    [Fact]
+    public void Corner_passes_under_caution_or_on_pit_road_are_shown_but_not_comparable()
+    {
+        // Pit stop at the end of lap 3, a full-course caution later: judged by the simulator's own state
+        var sim = ScenarioLibrary.Create("pit-refuel").Create();
+        sim.Events.Add(new SimEvent { Kind = SimEventKind.Caution, At = 700, Until = 800 });
+        var h = new PipelineHarness(sim);
+        // A pass is followed by the label of the live corner; when it changes, the pass that just ended is the
+        // newest finished record. Its cleanliness is judged from the simulator's state during the pass.
+        string? liveLabel = null;
+        bool dirty = false, sawStart = false, hadRecords = false;
+        int comparable = 0, notComparable = 0, wrong = 0;
+        h.Run(1300, s =>
+        {
+            var me = h.Sim.Player;
+            double t = h.Sim.Time;
+            bool caution = h.Sim.Events.Any(e => e.Kind == SimEventKind.Caution && t >= e.At && t < e.Until);
+            var recs = s.Inputs.RecentCorners;
+            string? cur = recs.Count > 0 && recs[0].IsLiveCorner ? recs[0].Label : null;
+            if (cur != liveLabel)
+            {
+                var done = recs.FirstOrDefault(r => !r.IsLiveCorner);
+                // Only passes watched from their start; a pass dropped by a new reference lap leaves no record
+                if (liveLabel != null && sawStart && done != null && done.Label == liveLabel)
+                {
+                    if (done.Comparable) comparable++; else notComparable++;
+                    if (done.Comparable == dirty) wrong++;
+                }
+                liveLabel = cur;
+                dirty = false;
+                // The first corners appear at the line, possibly halfway through a corner: that pass is not judged
+                sawStart = cur != null && hadRecords;
+            }
+            hadRecords = recs.Count > 0;
+            if (cur != null && (caution || me.OnPitRoad || me.Surface != 3)) dirty = true;
+        });
+        Assert.True(comparable >= 2, $"comparable passes {comparable}");
+        Assert.True(notComparable >= 2, $"passes under caution / on pit road {notComparable}");
+        Assert.Equal(0, wrong);
+    }
 }
+

@@ -27,8 +27,6 @@ internal static class Win32
     public const uint MOD_SHIFT = 0x0004;
     public const uint MOD_NOREPEAT = 0x4000;
 
-    public const uint SYNCHRONIZE = 0x00100000;
-    public const uint WAIT_OBJECT_0 = 0x00000000;
 
     private const uint GW_HWNDNEXT = 2;
     private const int DWMWA_EXTENDED_FRAME_BOUNDS = 9;
@@ -48,6 +46,9 @@ internal static class Win32
         int cx,
         int cy,
         uint uFlags);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern bool DestroyIcon(IntPtr hIcon);
 
     [DllImport("user32.dll", SetLastError = true)]
     public static extern bool RegisterHotKey(IntPtr hWnd, int id, uint fsModifiers, uint vk);
@@ -76,6 +77,17 @@ internal static class Win32
 
     [DllImport("user32.dll")]
     public static extern bool GetCursorPos(out POINT lpPoint);
+
+    public delegate void WinEventDelegate(IntPtr hWinEventHook, uint eventType, IntPtr hwnd, int idObject, int idChild,
+        uint idEventThread, uint dwmsEventTime);
+
+    [DllImport("user32.dll")]
+    public static extern IntPtr SetWinEventHook(uint eventMin, uint eventMax, IntPtr hmodWinEventProc,
+        WinEventDelegate lpfnWinEventProc, uint idProcess, uint idThread, uint dwFlags);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool UnhookWinEvent(IntPtr hWinEventHook);
 
     [DllImport("user32.dll")]
     public static extern IntPtr GetForegroundWindow();
@@ -214,6 +226,14 @@ internal static class Win32
         return (false, fgIsSelf);
     }
 
+    /// <summary>True when the foreground window belongs to iRacing (the process check is cached per window).</summary>
+    public static bool IsIRacingForeground()
+    {
+        GetForegroundAppState(); // refreshes the cache for the current foreground window
+        IntPtr fg = GetForegroundWindow();
+        return fg != IntPtr.Zero && fg == _cachedFgHwnd && _cachedFgIsIRacing;
+    }
+
     private static IntPtr ResolveIRacingWindow()
     {
         if (_cachedIRacingHwnd != IntPtr.Zero && IsWindow(_cachedIRacingHwnd))
@@ -250,14 +270,21 @@ internal static class Win32
                         }
                     }
                 }
-                catch { }
+                catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception or NotSupportedException)
+                {
+                    // exited while being looked at, or not ours to inspect: not iRacing's window
+                }
                 finally
                 {
                     proc.Dispose();
                 }
             }
         }
-        catch { }
+        catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception or NotSupportedException)
+        {
+            // Rate-limited: the scan runs at most once a second while iRacing is not found
+            ApexHUD.Core.Diagnostics.Log.Warn("Visibility", "Process scan for the iRacing window failed: " + ex.Message);
+        }
 
         return IntPtr.Zero;
     }
@@ -269,9 +296,9 @@ internal static class Win32
             using var proc = Process.GetProcessById((int)pid);
             return proc.ProcessName.StartsWith("iRacingSim", StringComparison.OrdinalIgnoreCase);
         }
-        catch
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception)
         {
-            return false;
+            return false; // the process has exited, or its name cannot be read: not iRacing as far as we can tell
         }
     }
 
@@ -309,15 +336,6 @@ internal static class Win32
         }
         return GetWindowRect(hwnd, out rect) && rect.Width > 0 && rect.Height > 0;
     }
-
-    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
-    public static extern IntPtr OpenEvent(uint dwDesiredAccess, bool bInheritHandle, string lpName);
-
-    [DllImport("kernel32.dll", SetLastError = true)]
-    public static extern uint WaitForSingleObject(IntPtr hHandle, uint dwMilliseconds);
-
-    [DllImport("kernel32.dll", SetLastError = true)]
-    public static extern bool CloseHandle(IntPtr hObject);
 
     public static void SetOverlayWindowStyle(IntPtr hwnd, bool clickThrough)
     {

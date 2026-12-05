@@ -3,19 +3,23 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="ApexHUD — Настройки оверлея iRacing"
         Width="780"
-        Height="590"
+        Height="630"
         MinWidth="700"
         MinHeight="520"
         WindowStyle="None"
         ResizeMode="CanResizeWithGrip"
-        Background="#FF0E1117"
+        Background="#FF111113"
         WindowStartupLocation="CenterScreen"
         SnapsToDevicePixels="True">
     <!-- Без WindowChrome Windows 11 рисует светлую полоску (остаток системной рамки) по верхнему краю окна с WindowStyle=None. -->
     <WindowChrome.WindowChrome>
         <WindowChrome CaptionHeight="0" ResizeBorderThickness="6" GlassFrameThickness="0" CornerRadius="0" UseAeroCaptionButtons="False" />
     </WindowChrome.WindowChrome>
-    <Border BorderBrush="#FF242D3D" BorderThickness="1" CornerRadius="4">
+    <Window.Resources>
+        <!-- Every scroll bar of the Hub (pages, lists, drop-downs) is the thin dark one -->
+        <Style TargetType="ScrollBar" BasedOn="{StaticResource ThinScrollBar}" />
+    </Window.Resources>
+    <Border BorderBrush="#FF2A2A30" BorderThickness="1" CornerRadius="4">
         <Grid>
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="206" />
@@ -23,7 +27,7 @@
             </Grid.ColumnDefinitions>
 
             <!-- LEFT SIDEBAR -->
-            <Border Grid.Column="0" Background="#FF0B0E14" BorderBrush="#FF1C2331" BorderThickness="0,0,1,0">
+            <Border Grid.Column="0" Background="#FF0C0C0E" BorderBrush="#FF222227" BorderThickness="0,0,1,0">
                 <Grid>
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto" />
@@ -34,11 +38,11 @@
                     <!-- Brand + Live Status -->
                     <StackPanel Grid.Row="0" Margin="16,16,16,14" MouseLeftButtonDown="TitleBar_MouseLeftButtonDown" Background="Transparent">
                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                            <Border Width="8" Height="20" Background="#FF3B82F6" CornerRadius="2" Margin="0,0,9,0" />
-                            <TextBlock Text="ApexHUD" FontFamily="{StaticResource HudUiFont}" FontSize="18" FontWeight="Bold" Foreground="#FFF8FAFC" />
+                            <Border Width="8" Height="20" Background="#FFF0B90B" CornerRadius="2" Margin="0,0,9,0" />
+                            <TextBlock Text="ApexHUD" FontFamily="{StaticResource HudUiFont}" FontSize="18" FontWeight="Bold" Foreground="#FFF4F4F5" />
                         </StackPanel>
 
-                        <Border x:Name="StatusBadge" Background="#1A3B82F6" BorderBrush="#443B82F6" BorderThickness="1" CornerRadius="4" Padding="8,5" Margin="0,12,0,0">
+                        <Border x:Name="StatusBadge" Background="#1AF0B90B" BorderBrush="#44F0B90B" BorderThickness="1" CornerRadius="4" Padding="8,5" Margin="0,12,0,0">
                             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                 <Ellipse x:Name="StatusDot" Width="7" Height="7" Fill="#FF38BDF8" Margin="0,0,7,0" />
                                 <TextBlock x:Name="StatusText" Text="Demo 60 Hz" FontFamily="{StaticResource HudUiFont}" FontSize="11.5" FontWeight="SemiBold" Foreground="#FFE0F2FE" />
@@ -53,12 +57,23 @@
                             <RowDefinition Height="Auto" />
                         </Grid.RowDefinitions>
 
-                        <StackPanel Grid.Row="0">
-                            <RadioButton x:Name="TabWidgets" Style="{StaticResource SidebarNavButton}" Content="Виджеты" IsChecked="True" Checked="NavTab_Checked" />
+                        <!-- Scrolls instead of clipping tabs when the window is short (or the update banner is shown) -->
+                        <ScrollViewer Grid.Row="0" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
+                            <ScrollViewer.Resources>
+                                <Style TargetType="ScrollBar" BasedOn="{StaticResource ThinScrollBar}" />
+                            </ScrollViewer.Resources>
+                        <StackPanel>
+                            <RadioButton x:Name="TabOverview" Style="{StaticResource SidebarNavButton}" Content="Обзор" IsChecked="True" Checked="NavTab_Checked" />
+                            <RadioButton x:Name="TabWidgets" Style="{StaticResource SidebarNavButton}" Content="Виджеты" Checked="NavTab_Checked" />
                             <RadioButton x:Name="TabPosition" Style="{StaticResource SidebarNavButton}" Content="Позиция и привязка" Checked="NavTab_Checked" />
+                            <RadioButton x:Name="TabLayouts" Style="{StaticResource SidebarNavButton}" Content="Профили раскладок" Checked="NavTab_Checked" />
                             <RadioButton x:Name="TabAppearance" Style="{StaticResource SidebarNavButton}" Content="Внешний вид и масштаб" Checked="NavTab_Checked" />
                             <RadioButton x:Name="TabHudPrefs" Style="{StaticResource SidebarNavButton}" Content="Настройки HUD" Checked="NavTab_Checked" />
+                            <RadioButton x:Name="TabRecordings" Style="{StaticResource SidebarNavButton}" Content="Записи телеметрии" Checked="NavTab_Checked" />
+                            <RadioButton x:Name="TabHotkeys" Style="{StaticResource SidebarNavButton}" Content="Горячие клавиши" Checked="NavTab_Checked" />
+                            <RadioButton x:Name="TabDiagnostics" Style="{StaticResource SidebarNavButton}" Content="Диагностика" Checked="NavTab_Checked" />
                         </StackPanel>
+                        </ScrollViewer>
 
                         <Border x:Name="UpdateBanner" Grid.Row="1" Visibility="Collapsed"
                                 Background="#1A22C55E" BorderBrush="#5522C55E" BorderThickness="1"
@@ -73,7 +88,7 @@
                                 <TextBlock x:Name="UpdateBannerSub" Text="Нажми для автообновления"
                                            FontSize="10.5" Foreground="#FF86EFAC" Margin="0,2,0,7" TextWrapping="Wrap" />
                                 <ProgressBar x:Name="UpdateProgressBar" Height="4" Minimum="0" Maximum="100" Value="0"
-                                             Foreground="#FF22C55E" Background="#330F172A" BorderThickness="0"
+                                             Foreground="#FF22C55E" Background="#330C0C0E" BorderThickness="0"
                                              Visibility="Collapsed" Margin="0,0,0,7" />
                                 <Button x:Name="UpdateInstallBtn" Style="{StaticResource ModernPrimaryButton}"
                                         Content="Обновить сейчас" Padding="8,5" FontSize="11.5" Click="InstallUpdate_Click" />
@@ -82,20 +97,8 @@
                     </Grid>
 
                     <!-- Bottom Actions -->
-                    <Border Grid.Row="2" BorderBrush="#FF1C2331" BorderThickness="0,1,0,0" Padding="14,12">
+                    <Border Grid.Row="2" BorderBrush="#FF222227" BorderThickness="0,1,0,0" Padding="14,12">
                         <StackPanel>
-                            <CheckBox x:Name="DemoModeCheck" Style="{StaticResource CleanToggle}" Click="DemoMode_Click" Margin="0,0,0,12">
-                                <TextBlock Text="Демо-режим (60 Гц)" FontSize="12" Foreground="#FFCBD5E1" />
-                            </CheckBox>
-                            <TextBlock Text="Источник демо-данных" FontSize="10.5" Foreground="#FF64748B" Margin="0,0,0,4" />
-                            <ComboBox x:Name="DemoSourceCombo" Style="{StaticResource DarkComboBox}" SelectionChanged="DemoSource_SelectionChanged" Margin="0,0,0,8"
-                                      ToolTip="Витрина — заранее срежиссированная анимация для превью. Сценарии — детерминированная симуляция гонки в формате irsdk. Запись — воспроизведение .ahtel" />
-                            <CheckBox x:Name="RecordTelemetryCheck" Style="{StaticResource CleanToggle}" Click="RecordTelemetry_Click" Margin="0,0,0,8"
-                                      ToolTip="Записывать живую телеметрию iRacing в %AppData%\ApexHUD\recordings">
-                                <TextBlock Text="Запись телеметрии" FontSize="12" Foreground="#FFCBD5E1" />
-                            </CheckBox>
-                            <TextBlock x:Name="DiagText" FontSize="10" Foreground="#FF64748B" TextWrapping="Wrap" Margin="0,0,0,10" />
-
                             <Button x:Name="LockButton" Style="{StaticResource ModernPrimaryButton}" Content="Закрепить для гонки" Click="ToggleLock_Click" Margin="0,0,0,7" />
                             <Button Style="{StaticResource ModernButton}" Content="Сбросить позиции" Click="ResetLayout_Click" />
                         </StackPanel>
@@ -112,24 +115,101 @@
                 </Grid.RowDefinitions>
 
                 <!-- Top Bar (Draggable + Window Controls) -->
-                <Grid Grid.Row="0" Background="#FF0E1117" MouseLeftButtonDown="TitleBar_MouseLeftButtonDown">
+                <Grid Grid.Row="0" Background="#FF111113" MouseLeftButtonDown="TitleBar_MouseLeftButtonDown">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="Auto" />
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
 
-                    <TextBlock x:Name="PageTitle" Text="Виджеты оверлея" FontFamily="{StaticResource HudUiFont}" FontSize="15" FontWeight="SemiBold" Foreground="#FFF8FAFC" VerticalAlignment="Center" Margin="22,0,0,0" />
+                    <TextBlock x:Name="PageTitle" Text="Обзор" FontFamily="{StaticResource HudUiFont}" FontSize="15" FontWeight="SemiBold" Foreground="#FFF4F4F5" VerticalAlignment="Center" Margin="22,0,0,0" />
 
-                    <Button Grid.Column="1" Content="—" Width="40" Height="44" Background="Transparent" BorderThickness="0" Foreground="#FF94A3B8" Click="MinimizeToTray_Click" ToolTip="Свернуть в трей" Cursor="Hand" />
-                    <Button Grid.Column="2" Content="✕" Width="40" Height="44" Background="Transparent" BorderThickness="0" Foreground="#FF94A3B8" Click="ExitApp_Click" ToolTip="Закрыть ApexHUD" Cursor="Hand" />
+                    <Button Grid.Column="1" Content="—" Width="40" Height="44" Background="Transparent" BorderThickness="0" Foreground="#FF9B9BA4" Click="MinimizeToTray_Click" ToolTip="Свернуть в трей" Cursor="Hand" />
+                    <Button Grid.Column="2" Content="✕" Width="40" Height="44" Background="Transparent" BorderThickness="0" Foreground="#FF9B9BA4" Click="ExitApp_Click" ToolTip="Закрыть ApexHUD" Cursor="Hand" />
                 </Grid>
 
+                <!-- PAGE 0: OVERVIEW (default) -->
+                <ScrollViewer x:Name="PageOverview" Grid.Row="1" VerticalScrollBarVisibility="Auto" Padding="22,4,22,16">
+                    <StackPanel>
+                        <TextBlock Text="СЕЙЧАС" Style="{StaticResource SectionTitle}" />
+                        <Border Background="#FF18181B" BorderBrush="#FF2A2A30" BorderThickness="1" CornerRadius="4" Padding="14,7" Margin="0,0,0,12">
+                            <Grid x:Name="OvNowGrid" />
+                        </Border>
+
+                        <TextBlock Text="ОВЕРЛЕЙ" Style="{StaticResource SectionTitle}" />
+                        <Border Background="#FF18181B" BorderBrush="#FF2A2A30" BorderThickness="1" CornerRadius="4" Padding="14,9" Margin="0,0,0,12">
+                            <StackPanel>
+                                <Grid Margin="0,0,0,6">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="118" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Text="Профиль раскладки" FontSize="11.5" Foreground="#FF9B9BA4" VerticalAlignment="Center" />
+                                    <ComboBox x:Name="OvProfileCombo" Grid.Column="1" Style="{StaticResource DarkComboBox}" SelectionChanged="OvProfile_SelectionChanged"
+                                              ToolTip="Выбор сразу переставляет виджеты по раскладке профиля; текущая раскладка остаётся в своём профиле" />
+                                    <Button Grid.Column="2" Style="{StaticResource ModernButton}" Content="Профили…" Padding="10,5" Margin="6,0,0,0" Click="OvOpenLayouts_Click" />
+                                    <Button Grid.Column="3" Style="{StaticResource ModernButton}" Content="Виджеты…" Padding="10,5" Margin="6,0,0,0" Click="OvOpenWidgets_Click" />
+                                </Grid>
+                                <Grid x:Name="OvOverlayGrid" />
+                            </StackPanel>
+                        </Border>
+
+                        <Grid Margin="0,0,0,12">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="12" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Grid.Column="0">
+                                <TextBlock Text="ИСТОЧНИК ДАННЫХ" Style="{StaticResource SectionTitle}" />
+                                <Border Background="#FF18181B" BorderBrush="#FF2A2A30" BorderThickness="1" CornerRadius="4" Padding="14,10" MinHeight="112">
+                                    <StackPanel>
+                                        <CheckBox x:Name="DemoModeCheck" Style="{StaticResource CleanToggle}" Click="DemoMode_Click" Margin="0,0,0,10"
+                                                  ToolTip="Выключено — ApexHUD читает только живую телеметрию iRacing">
+                                            <TextBlock Text="Демо-режим (без iRacing)" FontSize="12" Foreground="#FFC9C9CF" />
+                                        </CheckBox>
+                                        <ComboBox x:Name="DemoSourceCombo" Style="{StaticResource DarkComboBox}" SelectionChanged="DemoSource_SelectionChanged"
+                                                  ToolTip="Витрина — заранее срежиссированная анимация для превью. Сценарии — детерминированная симуляция гонки в формате irsdk. Запись — воспроизведение .ahtel" />
+                                        <TextBlock x:Name="OvSourceHint" FontSize="11" Foreground="#FF8B8B93" TextWrapping="Wrap" Margin="0,8,0,0" />
+                                    </StackPanel>
+                                </Border>
+                            </StackPanel>
+                            <StackPanel Grid.Column="2">
+                                <TextBlock Text="ЗАПИСЬ ТЕЛЕМЕТРИИ" Style="{StaticResource SectionTitle}" />
+                                <Border Background="#FF18181B" BorderBrush="#FF2A2A30" BorderThickness="1" CornerRadius="4" Padding="14,10" MinHeight="112">
+                                    <StackPanel>
+                                        <CheckBox x:Name="RecordTelemetryCheck" Style="{StaticResource CleanToggle}" Click="RecordTelemetry_Click" Margin="0,0,0,10"
+                                                  ToolTip="Записывать живую телеметрию iRacing в %AppData%\ApexHUD\recordings">
+                                            <TextBlock Text="Записывать живую телеметрию" FontSize="12" Foreground="#FFC9C9CF" />
+                                        </CheckBox>
+                                        <TextBlock x:Name="OvRecordText" FontSize="11.5" Foreground="#FF9B9BA4" TextWrapping="Wrap" />
+                                        <TextBlock x:Name="OvRecordReason" FontSize="11" Foreground="#FF8B8B93" TextWrapping="Wrap" Margin="0,4,0,0" Visibility="Collapsed" />
+                                        <Button Style="{StaticResource ModernButton}" Content="Записи и воспроизведение" Padding="10,5" Margin="0,8,0,0" HorizontalAlignment="Left" Click="OvOpenRecordings_Click" />
+                                    </StackPanel>
+                                </Border>
+                            </StackPanel>
+                        </Grid>
+
+                        <TextBlock Text="СОСТОЯНИЕ ПРИЛОЖЕНИЯ" Style="{StaticResource SectionTitle}" />
+                        <Border Background="#FF18181B" BorderBrush="#FF2A2A30" BorderThickness="1" CornerRadius="4" Padding="14,7">
+                            <StackPanel>
+                                <Grid x:Name="OvHealthGrid" />
+                                <WrapPanel Margin="0,6,0,3">
+                                    <Button Style="{StaticResource ModernButton}" Content="Подробная диагностика" Padding="10,5" Margin="0,0,6,0" Click="OvOpenDiagnostics_Click" />
+                                    <Button Style="{StaticResource ModernButton}" Content="Горячие клавиши" Padding="10,5" Click="OvOpenHotkeys_Click" />
+                                </WrapPanel>
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+                </ScrollViewer>
+
                 <!-- PAGE 1: WIDGETS -->
-                <ScrollViewer x:Name="PageWidgets" Grid.Row="1" VerticalScrollBarVisibility="Auto" Padding="22,4,22,10">
+                <ScrollViewer x:Name="PageWidgets" Grid.Row="1" VerticalScrollBarVisibility="Auto" Padding="22,4,22,10" Visibility="Collapsed">
                     <StackPanel>
                         <!-- Quick Global Bar -->
-                        <Border Background="#FF141923" BorderBrush="#FF242D3D" BorderThickness="1" CornerRadius="4" Padding="14,9" Margin="0,0,0,10">
+                        <Border Background="#FF18181B" BorderBrush="#FF2A2A30" BorderThickness="1" CornerRadius="4" Padding="14,9" Margin="0,0,0,10">
                             <Grid>
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*" />
@@ -139,16 +219,16 @@
 
                                 <StackPanel Grid.Column="0">
                                     <Grid Margin="0,0,0,4">
-                                        <TextBlock Text="Общий масштаб" FontSize="12" FontWeight="SemiBold" Foreground="#FFE2E8F0" />
-                                        <TextBlock x:Name="QuickScaleVal" Text="120%" FontFamily="{StaticResource HudMonoFont}" FontSize="12" FontWeight="SemiBold" Foreground="#FF60A5FA" HorizontalAlignment="Right" />
+                                        <TextBlock Text="Общий масштаб" FontSize="12" FontWeight="SemiBold" Foreground="#FFE4E4E7" />
+                                        <TextBlock x:Name="QuickScaleVal" Text="120%" FontFamily="{StaticResource HudMonoFont}" FontSize="12" FontWeight="SemiBold" Foreground="#FFF2C94C" HorizontalAlignment="Right" />
                                     </Grid>
                                     <Slider x:Name="QuickScaleSlider" Style="{StaticResource CleanSlider}" Minimum="0.70" Maximum="2.20" SmallChange="0.05" LargeChange="0.15" ValueChanged="GlobalScale_ValueChanged" />
                                 </StackPanel>
 
                                 <StackPanel Grid.Column="2">
                                     <Grid Margin="0,0,0,4">
-                                        <TextBlock Text="Прозрачность фона" FontSize="12" FontWeight="SemiBold" Foreground="#FFE2E8F0" />
-                                        <TextBlock x:Name="QuickBackdropVal" Text="62%" FontFamily="{StaticResource HudMonoFont}" FontSize="12" FontWeight="SemiBold" Foreground="#FF38BDF8" HorizontalAlignment="Right" />
+                                        <TextBlock Text="Прозрачность фона" FontSize="12" FontWeight="SemiBold" Foreground="#FFE4E4E7" />
+                                        <TextBlock x:Name="QuickBackdropVal" Text="62%" FontFamily="{StaticResource HudMonoFont}" FontSize="12" FontWeight="SemiBold" Foreground="#FFF2C94C" HorizontalAlignment="Right" />
                                     </Grid>
                                     <Slider x:Name="QuickBackdropSlider" Style="{StaticResource CleanSlider}" Minimum="0.00" Maximum="0.95" SmallChange="0.05" LargeChange="0.10" ValueChanged="BackdropOpacity_ValueChanged" />
                                 </StackPanel>
@@ -164,7 +244,7 @@
                 <ScrollViewer x:Name="PagePosition" Grid.Row="1" VerticalScrollBarVisibility="Auto" Padding="22,4,22,16" Visibility="Collapsed">
                     <StackPanel>
                         <TextBlock Text="РАЗРЕШЁННЫЕ МОНИТОРЫ (ВИДЖЕТЫ ДВИГАЮТСЯ ТОЛЬКО В ИХ РАМКАХ)" Style="{StaticResource SectionTitle}" />
-                        <Border Background="#FF141923" BorderBrush="#FF242D3D" BorderThickness="1" CornerRadius="4" Padding="12,10" Margin="0,0,0,14">
+                        <Border Background="#FF18181B" BorderBrush="#FF2A2A30" BorderThickness="1" CornerRadius="4" Padding="12,10" Margin="0,0,0,14">
                             <WrapPanel x:Name="MonitorsPanel" />
                         </Border>
 
@@ -179,12 +259,12 @@
                             </Grid.ColumnDefinitions>
 
                             <!-- 3x3 Snap Anchor Matrix -->
-                            <Border Grid.Column="0" Background="#FF141923" BorderBrush="#FF242D3D" BorderThickness="1" CornerRadius="4" Padding="14,12">
+                            <Border Grid.Column="0" Background="#FF18181B" BorderBrush="#FF2A2A30" BorderThickness="1" CornerRadius="4" Padding="14,12">
                                 <StackPanel>
                                     <Grid Margin="0,0,0,10">
-                                        <TextBlock Text="Привязка к краям и центру" FontSize="12.5" FontWeight="SemiBold" Foreground="#FFF8FAFC" VerticalAlignment="Center" />
+                                        <TextBlock Text="Привязка к краям и центру" FontSize="12.5" FontWeight="SemiBold" Foreground="#FFF4F4F5" VerticalAlignment="Center" />
                                         <CheckBox x:Name="SnapMarginCheck" Style="{StaticResource CleanToggle}" HorizontalAlignment="Right" IsChecked="True">
-                                            <TextBlock Text="Отступ 12 px" FontSize="11" Foreground="#FF94A3B8" />
+                                            <TextBlock Text="Отступ 12 px" FontSize="11" Foreground="#FF9B9BA4" />
                                         </CheckBox>
                                     </Grid>
 
@@ -205,9 +285,9 @@
                             </Border>
 
                             <!-- Arrow Nudge D-Pad -->
-                            <Border Grid.Column="2" Background="#FF141923" BorderBrush="#FF242D3D" BorderThickness="1" CornerRadius="4" Padding="14,12">
+                            <Border Grid.Column="2" Background="#FF18181B" BorderBrush="#FF2A2A30" BorderThickness="1" CornerRadius="4" Padding="14,12">
                                 <StackPanel>
-                                    <TextBlock Text="Точный сдвиг стрелками" FontSize="12.5" FontWeight="SemiBold" Foreground="#FFF8FAFC" Margin="0,0,0,10" />
+                                    <TextBlock Text="Точный сдвиг стрелками" FontSize="12.5" FontWeight="SemiBold" Foreground="#FFF4F4F5" Margin="0,0,0,10" />
 
                                     <Grid HorizontalAlignment="Center" Margin="0,2,0,10">
                                         <Grid.RowDefinitions>
@@ -228,16 +308,16 @@
                                         <Button Grid.Row="2" Grid.Column="1" Style="{StaticResource ModernButton}" Content="↓" FontSize="16" Padding="0" Margin="2" Tag="0,1" Click="NudgeArrow_Click" />
                                     </Grid>
 
-                                    <Border Background="#FF0E1117" BorderBrush="#FF1F2736" BorderThickness="1" CornerRadius="3" Padding="8,5">
-                                        <TextBlock x:Name="SelectedCoordsText" Text="X: 0 px   •   Y: 0 px" FontFamily="{StaticResource HudMonoFont}" FontSize="11" Foreground="#FF60A5FA" HorizontalAlignment="Center" />
+                                    <Border Background="#FF111113" BorderBrush="#FF26262B" BorderThickness="1" CornerRadius="3" Padding="8,5">
+                                        <TextBlock x:Name="SelectedCoordsText" Text="X: 0 px   •   Y: 0 px" FontFamily="{StaticResource HudMonoFont}" FontSize="11" Foreground="#FFF2C94C" HorizontalAlignment="Center" />
                                     </Border>
                                 </StackPanel>
                             </Border>
                         </Grid>
 
-                        <Border Background="#143B82F6" BorderBrush="#333B82F6" BorderThickness="1" CornerRadius="4" Padding="12,9" Margin="0,14,0,0">
+                        <Border Background="#12F0B90B" BorderBrush="#33F0B90B" BorderThickness="1" CornerRadius="4" Padding="12,9" Margin="0,14,0,0">
                             <TextBlock Text="• Виджеты строго ограничены рамками монитора — утащить за экран невозможно.&#x0a;• При перетаскивании мышкой срабатывает магнит к краям и центру (в пределах 14 px).&#x0a;• Кликни по виджету на экране и двигай стрелками на клавиатуре (1 px, с Shift — 10 px)."
-                                       FontSize="11.5" Foreground="#FFCBD5E1" TextWrapping="Wrap" LineHeight="18" />
+                                       FontSize="11.5" Foreground="#FFC9C9CF" TextWrapping="Wrap" LineHeight="18" />
                         </Border>
                     </StackPanel>
                 </ScrollViewer>
@@ -262,8 +342,8 @@
 
                             <Button x:Name="SkinCarbonBtn" Grid.Column="2" Style="{StaticResource ModernButton}" Padding="12,12" Click="SkinCarbon_Click">
                                 <StackPanel>
-                                    <TextBlock Text="Apex Carbon (Киберспорт)" FontSize="13.5" FontWeight="Bold" Foreground="#FFF8FAFC" HorizontalAlignment="Center" />
-                                    <TextBlock Text="Тёмный карбон • Синий акцент • ТВ-контраст" FontSize="10.5" Foreground="#FF94A3B8" HorizontalAlignment="Center" Margin="0,3,0,0" />
+                                    <TextBlock Text="Apex Carbon (Киберспорт)" FontSize="13.5" FontWeight="Bold" Foreground="#FFF4F4F5" HorizontalAlignment="Center" />
+                                    <TextBlock Text="Тёмный карбон • Синий акцент • ТВ-контраст" FontSize="10.5" Foreground="#FF9B9BA4" HorizontalAlignment="Center" Margin="0,3,0,0" />
                                 </StackPanel>
                             </Button>
                         </Grid>
@@ -280,32 +360,32 @@
 
                             <Button x:Name="PresetGlassBtn" Grid.Column="0" Style="{StaticResource ModernButton}" Padding="10,12" Click="PresetCarbon_Click">
                                 <StackPanel>
-                                    <TextBlock Text="Carbon Glass" FontSize="13" FontWeight="SemiBold" Foreground="#FFF8FAFC" HorizontalAlignment="Center" />
-                                    <TextBlock Text="Фон 60% • Баланс" FontSize="10.5" Foreground="#FF94A3B8" HorizontalAlignment="Center" Margin="0,2,0,0" />
+                                    <TextBlock Text="Carbon Glass" FontSize="13" FontWeight="SemiBold" Foreground="#FFF4F4F5" HorizontalAlignment="Center" />
+                                    <TextBlock Text="Фон 60% • Баланс" FontSize="10.5" Foreground="#FF9B9BA4" HorizontalAlignment="Center" Margin="0,2,0,0" />
                                 </StackPanel>
                             </Button>
 
                             <Button x:Name="PresetStealthBtn" Grid.Column="2" Style="{StaticResource ModernButton}" Padding="10,12" Click="PresetStealth_Click">
                                 <StackPanel>
-                                    <TextBlock Text="Stealth" FontSize="13" FontWeight="SemiBold" Foreground="#FFF8FAFC" HorizontalAlignment="Center" />
-                                    <TextBlock Text="Фон 28% • Макс. обзор" FontSize="10.5" Foreground="#FF94A3B8" HorizontalAlignment="Center" Margin="0,2,0,0" />
+                                    <TextBlock Text="Stealth" FontSize="13" FontWeight="SemiBold" Foreground="#FFF4F4F5" HorizontalAlignment="Center" />
+                                    <TextBlock Text="Фон 28% • Макс. обзор" FontSize="10.5" Foreground="#FF9B9BA4" HorizontalAlignment="Center" Margin="0,2,0,0" />
                                 </StackPanel>
                             </Button>
 
                             <Button x:Name="PresetBroadcastBtn" Grid.Column="4" Style="{StaticResource ModernButton}" Padding="10,12" Click="PresetBroadcast_Click">
                                 <StackPanel>
-                                    <TextBlock Text="Broadcast" FontSize="13" FontWeight="SemiBold" Foreground="#FFF8FAFC" HorizontalAlignment="Center" />
-                                    <TextBlock Text="Фон 82% • Контраст" FontSize="10.5" Foreground="#FF94A3B8" HorizontalAlignment="Center" Margin="0,2,0,0" />
+                                    <TextBlock Text="Broadcast" FontSize="13" FontWeight="SemiBold" Foreground="#FFF4F4F5" HorizontalAlignment="Center" />
+                                    <TextBlock Text="Фон 82% • Контраст" FontSize="10.5" Foreground="#FF9B9BA4" HorizontalAlignment="Center" Margin="0,2,0,0" />
                                 </StackPanel>
                             </Button>
                         </Grid>
 
                         <TextBlock Text="ОБЩИЙ МАСШТАБ ВСЕХ ВИДЖЕТОВ" Style="{StaticResource SectionTitle}" />
-                        <Border Background="#FF141923" BorderBrush="#FF242D3D" BorderThickness="1" CornerRadius="4" Padding="14,12" Margin="0,0,0,16">
+                        <Border Background="#FF18181B" BorderBrush="#FF2A2A30" BorderThickness="1" CornerRadius="4" Padding="14,12" Margin="0,0,0,16">
                             <StackPanel>
                                 <Grid Margin="0,0,0,6">
-                                    <TextBlock Text="Масштаб интерфейса (от 70% до 220%)" FontSize="12.5" Foreground="#FFE2E8F0" />
-                                    <TextBlock x:Name="AppScaleVal" Text="120%" FontFamily="{StaticResource HudMonoFont}" FontSize="13" FontWeight="Bold" Foreground="#FF60A5FA" HorizontalAlignment="Right" />
+                                    <TextBlock Text="Масштаб интерфейса (от 70% до 220%)" FontSize="12.5" Foreground="#FFE4E4E7" />
+                                    <TextBlock x:Name="AppScaleVal" Text="120%" FontFamily="{StaticResource HudMonoFont}" FontSize="13" FontWeight="Bold" Foreground="#FFF2C94C" HorizontalAlignment="Right" />
                                 </Grid>
                                 <Slider x:Name="AppScaleSlider" Style="{StaticResource CleanSlider}" Minimum="0.70" Maximum="2.20" SmallChange="0.05" LargeChange="0.15" ValueChanged="GlobalScale_ValueChanged" />
                                 <StackPanel Orientation="Horizontal" Margin="0,10,0,0">
@@ -319,26 +399,26 @@
                         </Border>
 
                         <TextBlock Text="ПРОЗРАЧНОСТЬ ПОДЛОЖЕК" Style="{StaticResource SectionTitle}" />
-                        <Border Background="#FF141923" BorderBrush="#FF242D3D" BorderThickness="1" CornerRadius="4" Padding="14,12" Margin="0,0,0,16">
+                        <Border Background="#FF18181B" BorderBrush="#FF2A2A30" BorderThickness="1" CornerRadius="4" Padding="14,12" Margin="0,0,0,16">
                             <StackPanel>
                                 <Grid Margin="0,0,0,6">
-                                    <TextBlock Text="Плотность фона панелей (0% — полностью прозрачный фон)" FontSize="12.5" Foreground="#FFE2E8F0" />
-                                    <TextBlock x:Name="AppBackdropVal" Text="62%" FontFamily="{StaticResource HudMonoFont}" FontSize="13" FontWeight="Bold" Foreground="#FF38BDF8" HorizontalAlignment="Right" />
+                                    <TextBlock Text="Плотность фона панелей (0% — полностью прозрачный фон)" FontSize="12.5" Foreground="#FFE4E4E7" />
+                                    <TextBlock x:Name="AppBackdropVal" Text="62%" FontFamily="{StaticResource HudMonoFont}" FontSize="13" FontWeight="Bold" Foreground="#FFF2C94C" HorizontalAlignment="Right" />
                                 </Grid>
                                 <Slider x:Name="AppBackdropSlider" Style="{StaticResource CleanSlider}" Minimum="0.00" Maximum="0.95" SmallChange="0.05" LargeChange="0.10" ValueChanged="BackdropOpacity_ValueChanged" />
                                 <TextBlock Text="Меняет прозрачность только тёмной подложки виджетов — текст, цвета классов и графики педалей остаются 100% яркими."
-                                           FontSize="11.5" Foreground="#FF94A3B8" TextWrapping="Wrap" Margin="0,8,0,0" />
+                                           FontSize="11.5" Foreground="#FF9B9BA4" TextWrapping="Wrap" Margin="0,8,0,0" />
                             </StackPanel>
                         </Border>
 
                         <!-- FONT SELECTION -->
                         <TextBlock Text="ШРИФТЫ ОВЕРЛЕЯ (ТЕКСТ И ЦИФРЫ)" Style="{StaticResource SectionTitle}" />
-                        <Border Background="#FF141923" BorderBrush="#FF242D3D" BorderThickness="1" CornerRadius="4" Padding="14,12">
+                        <Border Background="#FF18181B" BorderBrush="#FF2A2A30" BorderThickness="1" CornerRadius="4" Padding="14,12">
                             <StackPanel>
                                 <WrapPanel Margin="0,0,0,12">
                                     <Button Style="{StaticResource ModernButton}" Content="Modern (Segoe + Cascadia)" Padding="9,5" Margin="0,0,6,6" Tag="Segoe UI Variable Text|Cascadia Mono" Click="FontPreset_Click" />
                                     <Button Style="{StaticResource ModernButton}" Content="Z-Lab (Bahnschrift) — по умолчанию" Padding="9,5" Margin="0,0,6,6" Tag="Bahnschrift|Bahnschrift" Click="FontPreset_Click" />
-                                    <Button Style="{StaticResource ModernButton}" Content="Racelab F1 (Rajdhani)" Padding="9,5" Margin="0,0,6,6" Tag="Rajdhani|Rajdhani" Click="FontPreset_Click" />
+                                    <Button Style="{StaticResource ModernButton}" Content="Rajdhani (узкий)" Padding="9,5" Margin="0,0,6,6" Tag="Rajdhani|Rajdhani" Click="FontPreset_Click" />
                                     <Button Style="{StaticResource ModernButton}" Content="GT3 Tech (Exo 2)" Padding="9,5" Margin="0,0,6,6" Tag="Exo 2|Cascadia Mono" Click="FontPreset_Click" />
                                 </WrapPanel>
 
@@ -350,12 +430,12 @@
                                     </Grid.ColumnDefinitions>
 
                                     <StackPanel Grid.Column="0">
-                                        <TextBlock Text="Шрифт имён и заголовков" FontSize="11.5" Foreground="#FF94A3B8" Margin="0,0,0,5" />
+                                        <TextBlock Text="Шрифт имён и заголовков" FontSize="11.5" Foreground="#FF9B9BA4" Margin="0,0,0,5" />
                                         <ComboBox x:Name="UiFontCombo" Style="{StaticResource DarkComboBox}" SelectionChanged="FontCombo_SelectionChanged" />
                                     </StackPanel>
 
                                     <StackPanel Grid.Column="2">
-                                        <TextBlock Text="Шрифт цифр, таймингов и RPM" FontSize="11.5" Foreground="#FF94A3B8" Margin="0,0,0,5" />
+                                        <TextBlock Text="Шрифт цифр, таймингов и RPM" FontSize="11.5" Foreground="#FF9B9BA4" Margin="0,0,0,5" />
                                         <ComboBox x:Name="MonoFontCombo" Style="{StaticResource DarkComboBox}" SelectionChanged="FontCombo_SelectionChanged" />
                                     </StackPanel>
                                 </Grid>
@@ -366,8 +446,8 @@
                                         <RowDefinition Height="Auto" />
                                     </Grid.RowDefinitions>
                                     <Grid Grid.Row="0" Margin="0,0,0,4">
-                                        <TextBlock Text="Размер шрифта внутри виджетов (без раздувания окон)" FontSize="12" Foreground="#FFE2E8F0" />
-                                        <TextBlock x:Name="HudFontScaleVal" Text="105%" FontFamily="{StaticResource HudMonoFont}" FontSize="12.5" FontWeight="Bold" Foreground="#FF60A5FA" HorizontalAlignment="Right" />
+                                        <TextBlock Text="Размер шрифта внутри виджетов (без раздувания окон)" FontSize="12" Foreground="#FFE4E4E7" />
+                                        <TextBlock x:Name="HudFontScaleVal" Text="105%" FontFamily="{StaticResource HudMonoFont}" FontSize="12.5" FontWeight="Bold" Foreground="#FFF2C94C" HorizontalAlignment="Right" />
                                     </Grid>
                                     <Slider x:Name="HudFontScaleSlider" Grid.Row="1" Style="{StaticResource CleanSlider}" Minimum="0.80" Maximum="1.35" SmallChange="0.05" LargeChange="0.10" ValueChanged="HudFontScale_ValueChanged" />
                                 </Grid>
@@ -380,8 +460,8 @@
                 <ScrollViewer x:Name="PageHudPrefs" Grid.Row="1" VerticalScrollBarVisibility="Auto" Padding="22,4,22,16" Visibility="Collapsed">
                     <StackPanel>
                         <!-- Relative & Standings -->
-                        <TextBlock Text="RELATIVE И STANDINGS (МОДУЛИ И ФИШКИ RACELAB)" Style="{StaticResource SectionTitle}" />
-                        <Border Background="#FF141923" BorderBrush="#FF242D3D" BorderThickness="1" CornerRadius="4" Padding="14,10" Margin="0,0,0,14">
+                        <TextBlock Text="RELATIVE И STANDINGS" Style="{StaticResource SectionTitle}" />
+                        <Border Background="#FF18181B" BorderBrush="#FF2A2A30" BorderThickness="1" CornerRadius="4" Padding="14,10" Margin="0,0,0,14">
                             <StackPanel>
                                 <CheckBox x:Name="ShowBrandIconsCheck" Style="{StaticResource CleanToggle}" Content="Показывать векторные иконки марок машин (Porsche, Ferrari, BMW и др.)" Margin="0,4" Click="PrefsChanged_Click" />
                                 <CheckBox x:Name="RelShowHeaderCheck" Style="{StaticResource CleanToggle}" Content="Relative: показывать верхнюю шапку (SOF, инциденты, темп., флаг)" Margin="0,4" Click="PrefsChanged_Click" />
@@ -389,7 +469,7 @@
                                 <CheckBox x:Name="RelShowPaceCheck" Style="{StaticResource CleanToggle}" Content="Relative: показывать разницу темпа соперника относительно тебя (▲/▼)" Margin="0,4" Click="PrefsChanged_Click" />
                                 <CheckBox x:Name="RelShowIrCheck" Style="{StaticResource CleanToggle}" Content="Relative: показывать iRating" Margin="0,4" Click="PrefsChanged_Click" />
                                 <CheckBox x:Name="RelShowLicCheck" Style="{StaticResource CleanToggle}" Content="Relative: показывать лицензию и Safety Rating" Margin="0,4" Click="PrefsChanged_Click" />
-                                <Border Height="1" Background="#FF242D3D" Margin="0,6" />
+                                <Border Height="1" Background="#FF2A2A30" Margin="0,6" />
                                 <CheckBox x:Name="StdShowHeaderCheck" Style="{StaticResource CleanToggle}" Content="Standings: показывать шапку (трасса, круги, таймер)" Margin="0,4" Click="PrefsChanged_Click" />
                                 <CheckBox x:Name="StdHideQualiCheck" Style="{StaticResource CleanToggle}" Content="Standings: скрывать во время квалификации (показать после её окончания)" Margin="0,4" Click="PrefsChanged_Click" />
                                 <CheckBox x:Name="StdShowNumCheck" Style="{StaticResource CleanToggle}" Content="Standings: показывать номер машины (#)" Margin="0,4" Click="PrefsChanged_Click" />
@@ -400,16 +480,19 @@
                                 <CheckBox x:Name="StdShowIntervalCheck" Style="{StaticResource CleanToggle}" Content="Standings: показывать Interval до машины впереди вместо Gap к лидеру" Margin="0,4" Click="PrefsChanged_Click" />
                                 <CheckBox x:Name="StdShowLastLapCheck" Style="{StaticResource CleanToggle}" Content="Standings: показывать последний круг (фиолетовый = лучший в классе)" Margin="0,4" Click="PrefsChanged_Click" />
                                 <CheckBox x:Name="StdShowPitsCheck" Style="{StaticResource CleanToggle}" Content="Standings: показывать пит-стопы и длину стинта" Margin="0,4" Click="PrefsChanged_Click" />
+                                <CheckBox x:Name="StdOnlyMyClassCheck" Style="{StaticResource CleanToggle}" Content="Standings: только мой класс (в мультиклассе)" Margin="0,4" Click="PrefsChanged_Click"
+                                          ToolTip="Остальные классы скрываются, пока у тебя есть машина в сессии; при наблюдении показываются все" />
+                                <CheckBox x:Name="StdAnimationsCheck" Style="{StaticResource CleanToggle}" Content="Standings: анимация смены позиций и лучшего круга" Margin="0,4" Click="PrefsChanged_Click" />
 
                                 <Grid Margin="0,10,0,2">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="*" />
                                         <ColumnDefinition Width="Auto" />
                                     </Grid.ColumnDefinitions>
-                                    <TextBlock Text="Максимум строк в основном классе Standings:" FontSize="12.5" Foreground="#FFE2E8F0" VerticalAlignment="Center" />
+                                    <TextBlock Text="Максимум строк в основном классе Standings:" FontSize="12.5" Foreground="#FFE4E4E7" VerticalAlignment="Center" />
                                     <StackPanel Grid.Column="1" Orientation="Horizontal">
                                         <Button Style="{StaticResource ModernButton}" Content="−" Width="30" Padding="0,3" Click="StandingsRowsMinus_Click" />
-                                        <TextBlock x:Name="StandingsRowsText" Text="10" FontFamily="{StaticResource HudMonoFont}" FontSize="12.5" FontWeight="Bold" Foreground="#FF60A5FA" Width="40" TextAlignment="Center" VerticalAlignment="Center" />
+                                        <TextBlock x:Name="StandingsRowsText" Text="10" FontFamily="{StaticResource HudMonoFont}" FontSize="12.5" FontWeight="Bold" Foreground="#FFF2C94C" Width="40" TextAlignment="Center" VerticalAlignment="Center" />
                                         <Button Style="{StaticResource ModernButton}" Content="+" Width="30" Padding="0,3" Click="StandingsRowsPlus_Click" />
                                     </StackPanel>
                                 </Grid>
@@ -418,7 +501,7 @@
 
                         <!-- Inputs (100% Modular!) -->
                         <TextBlock Text="INPUT TELEMETRY (МОЖНО УБРАТЬ ЛЮБОЙ БЛОК)" Style="{StaticResource SectionTitle}" />
-                        <Border Background="#FF141923" BorderBrush="#FF242D3D" BorderThickness="1" CornerRadius="4" Padding="14,10" Margin="0,0,0,14">
+                        <Border Background="#FF18181B" BorderBrush="#FF2A2A30" BorderThickness="1" CornerRadius="4" Padding="14,10" Margin="0,0,0,14">
                             <StackPanel>
                                 <CheckBox x:Name="InpShowGraphCheck" Style="{StaticResource CleanToggle}" Content="Показывать живой график педалей (60 Гц)" Margin="0,4" Click="PrefsChanged_Click" />
                                 <CheckBox x:Name="InpShowPedalBarsCheck" Style="{StaticResource CleanToggle}" Content="Показывать вертикальные столбики педалей с %" Margin="0,4" Click="PrefsChanged_Click" />
@@ -436,8 +519,8 @@
                                         <RowDefinition Height="Auto" />
                                     </Grid.RowDefinitions>
                                     <Grid Grid.Row="0" Margin="0,0,0,4">
-                                        <TextBlock Text="Ширина графика педалей (в пикселях):" FontSize="12.5" Foreground="#FFE2E8F0" VerticalAlignment="Center" />
-                                        <TextBlock x:Name="GraphWidthVal" Text="240 px" FontFamily="{StaticResource HudMonoFont}" FontSize="12.5" FontWeight="Bold" Foreground="#FF60A5FA" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                                        <TextBlock Text="Ширина графика педалей (в пикселях):" FontSize="12.5" Foreground="#FFE4E4E7" VerticalAlignment="Center" />
+                                        <TextBlock x:Name="GraphWidthVal" Text="240 px" FontFamily="{StaticResource HudMonoFont}" FontSize="12.5" FontWeight="Bold" Foreground="#FFF2C94C" HorizontalAlignment="Right" VerticalAlignment="Center" />
                                     </Grid>
                                     <Grid Grid.Row="1">
                                         <Grid.ColumnDefinitions>
@@ -460,8 +543,8 @@
                                         <RowDefinition Height="Auto" />
                                     </Grid.RowDefinitions>
                                     <Grid Grid.Row="0" Margin="0,0,0,4">
-                                        <TextBlock Text="Длина истории графика педалей (в секундах):" FontSize="12.5" Foreground="#FFE2E8F0" VerticalAlignment="Center" />
-                                        <TextBlock x:Name="GraphSecondsVal" Text="3.5 сек" FontFamily="{StaticResource HudMonoFont}" FontSize="12.5" FontWeight="Bold" Foreground="#FF60A5FA" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                                        <TextBlock Text="Длина истории графика педалей (в секундах):" FontSize="12.5" Foreground="#FFE4E4E7" VerticalAlignment="Center" />
+                                        <TextBlock x:Name="GraphSecondsVal" Text="3.5 сек" FontFamily="{StaticResource HudMonoFont}" FontSize="12.5" FontWeight="Bold" Foreground="#FFF2C94C" HorizontalAlignment="Right" VerticalAlignment="Center" />
                                     </Grid>
                                     <Grid Grid.Row="1">
                                         <Grid.ColumnDefinitions>
@@ -480,9 +563,30 @@
                             </StackPanel>
                         </Border>
 
+                        <!-- Track map -->
+                        <TextBlock Text="КАРТА ТРАССЫ" Style="{StaticResource SectionTitle}" />
+                        <Border Background="#FF18181B" BorderBrush="#FF2A2A30" BorderThickness="1" CornerRadius="4" Padding="14,10" Margin="0,0,0,14">
+                            <StackPanel>
+                                <Grid Margin="0,2,0,4">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Text="Поворот карты (по часовой стрелке):" FontSize="12.5" Foreground="#FFE4E4E7" VerticalAlignment="Center" />
+                                    <StackPanel Grid.Column="1" Orientation="Horizontal">
+                                        <Button x:Name="MapRot0Btn" Style="{StaticResource ModernButton}" Content="0°" Padding="9,4" Margin="0,0,4,0" Tag="0" Click="MapRotation_Click" />
+                                        <Button x:Name="MapRot90Btn" Style="{StaticResource ModernButton}" Content="90°" Padding="9,4" Margin="0,0,4,0" Tag="90" Click="MapRotation_Click" />
+                                        <Button x:Name="MapRot180Btn" Style="{StaticResource ModernButton}" Content="180°" Padding="9,4" Margin="0,0,4,0" Tag="180" Click="MapRotation_Click" />
+                                        <Button x:Name="MapRot270Btn" Style="{StaticResource ModernButton}" Content="270°" Padding="9,4" Tag="270" Click="MapRotation_Click" />
+                                    </StackPanel>
+                                </Grid>
+                                <CheckBox x:Name="MapNorthUpCheck" Style="{StaticResource CleanToggle}" Content="Север сверху (иначе длинная сторона трассы — вдоль виджета)" Margin="0,4" Click="PrefsChanged_Click" />
+                            </StackPanel>
+                        </Border>
+
                         <!-- Fuel, Radar & General -->
                         <TextBlock Text="ТОПЛИВО, РАДАР И ПОВЕДЕНИЕ" Style="{StaticResource SectionTitle}" />
-                        <Border Background="#FF141923" BorderBrush="#FF242D3D" BorderThickness="1" CornerRadius="4" Padding="14,10">
+                        <Border Background="#FF18181B" BorderBrush="#FF2A2A30" BorderThickness="1" CornerRadius="4" Padding="14,10">
                             <StackPanel>
                                 <CheckBox x:Name="RadarAutoHideCheck" Style="{StaticResource CleanToggle}" Content="Автоскрытие радара, когда рядом нет машин (в Lock-режиме)" Margin="0,4" Click="PrefsChanged_Click" />
                                 <CheckBox x:Name="OnlyIRacingFocusCheck" Style="{StaticResource CleanToggle}" Content="Показывать оверлей только пока видно окно iRacing (не скрывать при клике на другом мониторе)" Margin="0,4" Click="PrefsChanged_Click" />
@@ -494,7 +598,7 @@
                                         <ColumnDefinition Width="*" />
                                         <ColumnDefinition Width="Auto" />
                                     </Grid.ColumnDefinitions>
-                                    <TextBlock Text="Режим расчёта расхода топлива:" FontSize="12.5" Foreground="#FFE2E8F0" VerticalAlignment="Center" />
+                                    <TextBlock Text="Режим расчёта расхода топлива:" FontSize="12.5" Foreground="#FFE4E4E7" VerticalAlignment="Center" />
                                     <StackPanel Grid.Column="1" Orientation="Horizontal">
                                         <Button x:Name="FuelModeAvgBtn" Style="{StaticResource ModernButton}" Content="AVG 5L" Padding="9,4" Margin="0,0,4,0" Tag="Avg" Click="FuelMode_Click" />
                                         <Button x:Name="FuelModeLastBtn" Style="{StaticResource ModernButton}" Content="LAST" Padding="9,4" Margin="0,0,4,0" Tag="Last" Click="FuelMode_Click" />
@@ -507,19 +611,34 @@
                                         <ColumnDefinition Width="*" />
                                         <ColumnDefinition Width="Auto" />
                                     </Grid.ColumnDefinitions>
-                                    <TextBlock Text="Запас топлива на пит-стоп, в кругах (Fuel Margin):" FontSize="12.5" Foreground="#FFE2E8F0" VerticalAlignment="Center" />
+                                    <TextBlock Text="Запас топлива на пит-стоп, в кругах (Fuel Margin):" FontSize="12.5" Foreground="#FFE4E4E7" VerticalAlignment="Center" />
                                     <StackPanel Grid.Column="1" Orientation="Horizontal">
                                         <Button Style="{StaticResource ModernButton}" Content="−" Width="30" Padding="0,3" Click="FuelMarginMinus_Click" />
-                                        <TextBlock x:Name="FuelMarginText" Text="+0.5 кр" FontFamily="{StaticResource HudMonoFont}" FontSize="12.5" FontWeight="Bold" Foreground="#FF60A5FA" Width="64" TextAlignment="Center" VerticalAlignment="Center" />
+                                        <TextBlock x:Name="FuelMarginText" Text="+0.5 кр" FontFamily="{StaticResource HudMonoFont}" FontSize="12.5" FontWeight="Bold" Foreground="#FFF2C94C" Width="64" TextAlignment="Center" VerticalAlignment="Center" />
                                         <Button Style="{StaticResource ModernButton}" Content="+" Width="30" Padding="0,3" Click="FuelMarginPlus_Click" />
                                     </StackPanel>
                                 </Grid>
+
+                                <Grid Margin="0,6,0,2" ToolTip="Для времени стоянки на пит-стопе. «Авто» — по замеру на реальных пит-стопах этой машины; пока замера нет, время заправки не показывается. Своё значение — если знаешь скорость заправки своей машины (0.3–15 л/с).">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Text="Скорость заправки на пит-стопе:" FontSize="12.5" Foreground="#FFE4E4E7" VerticalAlignment="Center" />
+                                    <StackPanel Grid.Column="1" Orientation="Horizontal">
+                                        <Button Style="{StaticResource ModernButton}" Content="−" Width="30" Padding="0,3" Click="RefuelRateMinus_Click" />
+                                        <TextBlock x:Name="RefuelRateText" Text="авто" FontFamily="{StaticResource HudMonoFont}" FontSize="12.5" FontWeight="Bold" Foreground="#FFF2C94C" Width="64" TextAlignment="Center" VerticalAlignment="Center" />
+                                        <Button Style="{StaticResource ModernButton}" Content="+" Width="30" Padding="0,3" Click="RefuelRatePlus_Click" />
+                                    </StackPanel>
+                                </Grid>
+                                <CheckBox x:Name="TimedRaceExtraLapCheck" Style="{StaticResource CleanToggle}" Content="Гонка на время: ещё один круг после нуля (правило серии)" Margin="0,6,0,2" Click="PrefsChanged_Click"
+                                          ToolTip="По умолчанию гонка на время в iRacing заканчивается, когда лидер впервые пересекает линию после нуля. Включи, если правила серии добавляют ещё один круг — расчёт топлива учтёт его." />
                             </StackPanel>
                         </Border>
 
                         <!-- Auto-Updates (GitHub Releases) -->
                         <TextBlock Text="ОБНОВЛЕНИЯ (GITHUB RELEASES)" Style="{StaticResource SectionTitle}" Margin="0,14,0,8" />
-                        <Border Background="#FF141923" BorderBrush="#FF242D3D" BorderThickness="1" CornerRadius="4" Padding="14,10">
+                        <Border Background="#FF18181B" BorderBrush="#FF2A2A30" BorderThickness="1" CornerRadius="4" Padding="14,10">
                             <StackPanel>
                                 <CheckBox x:Name="AutoCheckUpdatesCheck" Style="{StaticResource CleanToggle}"
                                           Content="Проверять обновления автоматически при запуске" Margin="0,4" Click="PrefsChanged_Click" />
@@ -531,9 +650,9 @@
                                     </Grid.ColumnDefinitions>
                                     <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,10,0">
                                         <TextBlock x:Name="UpdateStatusText" Text="Текущая версия: v1.2.0"
-                                                   FontSize="12" FontWeight="SemiBold" Foreground="#FFE2E8F0" TextWrapping="Wrap" />
+                                                   FontSize="12" FontWeight="SemiBold" Foreground="#FFE4E4E7" TextWrapping="Wrap" />
                                         <TextBlock x:Name="UpdateDetailText" Text="Обновления загружаются напрямую с GitHub Releases"
-                                                   FontSize="11" Foreground="#FF94A3B8" Margin="0,2,0,0" TextWrapping="Wrap" />
+                                                   FontSize="11" Foreground="#FF9B9BA4" Margin="0,2,0,0" TextWrapping="Wrap" />
                                     </StackPanel>
                                     <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
                                         <Button x:Name="CheckUpdatesBtn" Style="{StaticResource ModernButton}"
@@ -548,12 +667,289 @@
                     </StackPanel>
                 </ScrollViewer>
 
+                <!-- PAGE 4: RECORDINGS & FILE PLAYBACK -->
+                <ScrollViewer x:Name="PageRecordings" Grid.Row="1" VerticalScrollBarVisibility="Auto" Padding="22,4,22,16" Visibility="Collapsed">
+                    <StackPanel>
+                        <TextBlock Text="ВОСПРОИЗВЕДЕНИЕ ЗАПИСИ (FILE PLAYBACK)" Style="{StaticResource SectionTitle}" />
+                        <Border Background="#FF18181B" BorderBrush="#FF2A2A30" BorderThickness="1" CornerRadius="4" Padding="14,12" Margin="0,0,0,14">
+                            <StackPanel>
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock x:Name="PbFileText" Text="Запись не воспроизводится" FontFamily="{StaticResource HudUiFont}" FontSize="13" FontWeight="SemiBold"
+                                               Foreground="#FFF4F4F5" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                                    <Border x:Name="PbStateChip" Grid.Column="1" CornerRadius="3" Padding="8,2" Margin="10,0,0,0" BorderThickness="1"
+                                            Background="#1A6C6C75" BorderBrush="#446C6C75" VerticalAlignment="Center">
+                                        <TextBlock x:Name="PbStateText" Text="—" FontFamily="{StaticResource HudMonoFont}" FontSize="10.5" FontWeight="Bold" Foreground="#FFC9C9CF" />
+                                    </Border>
+                                </Grid>
+
+                                <Grid x:Name="PbSeekRow" Margin="0,12,0,0" IsEnabled="False">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <Slider x:Name="PbSeekSlider" Style="{StaticResource CleanSlider}" Minimum="0" Maximum="1" IsMoveToPointEnabled="True"
+                                            SmallChange="5" LargeChange="30" ValueChanged="PbSeek_ValueChanged"
+                                            PreviewMouseLeftButtonDown="PbSeek_MouseDown" PreviewMouseLeftButtonUp="PbSeek_MouseUp" KeyUp="PbSeek_KeyUp"
+                                            ToolTip="Перемотка. Состояние (топливо, пит-стопы, лучшие круги, история педалей) строится заново до выбранного момента — так же, как при обычном воспроизведении." />
+                                    <TextBlock x:Name="PbTimeText" Grid.Column="1" Text="--:-- / --:--" FontFamily="{StaticResource HudMonoFont}" FontSize="12" FontWeight="SemiBold"
+                                               Foreground="#FFF2C94C" Margin="12,0,0,0" MinWidth="112" TextAlignment="Right" VerticalAlignment="Center" />
+                                </Grid>
+
+                                <WrapPanel Margin="0,10,0,0">
+                                    <StackPanel x:Name="PbTransport" Orientation="Horizontal" IsEnabled="False" Margin="0,0,18,6">
+                                        <Button x:Name="PbPlayPauseBtn" Style="{StaticResource ModernPrimaryButton}" Content="▶  Играть" Padding="12,5" MinWidth="98" Margin="0,0,6,0" Click="PbPlayPause_Click" />
+                                        <Button x:Name="PbStopBtn" Style="{StaticResource ModernButton}" Content="■  Стоп" Padding="10,5" Margin="0,0,6,0" Click="PbStop_Click" ToolTip="Пауза и возврат в начало записи" />
+                                        <Button x:Name="PbRestartBtn" Style="{StaticResource ModernButton}" Content="↺  С начала" Padding="10,5" Click="PbRestart_Click" ToolTip="Воспроизвести запись с начала" />
+                                    </StackPanel>
+                                    <StackPanel Orientation="Horizontal" Margin="0,0,0,6">
+                                        <TextBlock Text="Скорость" FontSize="11.5" Foreground="#FF9B9BA4" VerticalAlignment="Center" Margin="0,0,6,0" />
+                                        <ComboBox x:Name="PbSpeedCombo" Style="{StaticResource DarkComboBox}" Width="78" SelectionChanged="PbSpeed_SelectionChanged"
+                                                  ToolTip="Скорость воспроизведения записи и сценариев симуляции" />
+                                        <CheckBox x:Name="PbLoopCheck" Style="{StaticResource CompactToggle}" Margin="12,0,0,0" Click="PbLoop_Click" Content="По кругу" />
+                                    </StackPanel>
+                                </WrapPanel>
+
+                                <TextBlock x:Name="PbInfoText" FontSize="11" Foreground="#FF9B9BA4" TextWrapping="Wrap" Margin="0,4,0,0" />
+                                <TextBlock x:Name="PbProblemText" FontSize="11" Foreground="#FFFFB067" TextWrapping="Wrap" Margin="0,4,0,0" Visibility="Collapsed" />
+                            </StackPanel>
+                        </Border>
+
+                        <TextBlock Text="ЗАПИСИ ТЕЛЕМЕТРИИ" Style="{StaticResource SectionTitle}" />
+                        <Border Background="#FF18181B" BorderBrush="#FF2A2A30" BorderThickness="1" CornerRadius="4" Padding="14,12" Margin="0,0,0,14">
+                            <StackPanel>
+                                <StackPanel>
+                                    <CheckBox x:Name="RecordLiveCheck" Style="{StaticResource CleanToggle}" Click="RecordLive_Click"
+                                              ToolTip="Пишется только live-телеметрия iRacing (не демо, сценарии и файлы). Запись идёт в фоне: если диск не успевает, пропадают кадры записи (они отмечаются в файле), а не кадры оверлея.">
+                                        <TextBlock Text="Записывать live-телеметрию iRacing" FontSize="12.5" Foreground="#FFE4E4E7" />
+                                    </CheckBox>
+                                    <TextBlock x:Name="RecStateText" FontSize="11.5" Foreground="#FF9B9BA4" TextWrapping="Wrap" Margin="0,7,0,0" />
+                                </StackPanel>
+                                <TextBlock x:Name="RecReasonText" FontSize="11" Foreground="#FFFFB067" TextWrapping="Wrap" Margin="0,6,0,0" Visibility="Collapsed" />
+
+                                <Border Height="1" Background="#FF2A2A30" Margin="0,10" />
+
+                                <Grid Margin="0,0,0,8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock x:Name="RecFolderText" Text="Папка записей: …" FontSize="11.5" Foreground="#FF9B9BA4" VerticalAlignment="Center" TextWrapping="Wrap" Margin="0,0,10,0" />
+                                    <StackPanel Grid.Column="1" Orientation="Horizontal">
+                                        <TextBlock Text="Лимит папки" FontSize="11.5" Foreground="#FF9B9BA4" VerticalAlignment="Center" Margin="0,0,6,0" />
+                                        <ComboBox x:Name="RecLimitCombo" Style="{StaticResource DarkComboBox}" Width="86" SelectionChanged="RecLimit_SelectionChanged"
+                                                  ToolTip="Когда записи займут столько места, запись остановится. Старые записи автоматически не удаляются. Новый лимит действует со следующей записи." />
+                                    </StackPanel>
+                                </Grid>
+
+                                <Grid x:Name="RecHeader" Margin="10,0,18,3">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="92" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="58" />
+                                        <ColumnDefinition Width="66" />
+                                        <ColumnDefinition Width="112" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Text="ДАТА" FontSize="10" FontWeight="SemiBold" Foreground="#FF6C6C75" />
+                                    <TextBlock Grid.Column="1" Text="ТРАССА" FontSize="10" FontWeight="SemiBold" Foreground="#FF6C6C75" />
+                                    <TextBlock Grid.Column="2" Text="ДЛИТ." FontSize="10" FontWeight="SemiBold" Foreground="#FF6C6C75" HorizontalAlignment="Right" />
+                                    <TextBlock Grid.Column="3" Text="РАЗМЕР" FontSize="10" FontWeight="SemiBold" Foreground="#FF6C6C75" HorizontalAlignment="Right" />
+                                    <TextBlock Grid.Column="4" Text="СОСТОЯНИЕ" FontSize="10" FontWeight="SemiBold" Foreground="#FF6C6C75" Margin="12,0,0,0" />
+                                </Grid>
+                                <Grid>
+                                    <ListBox x:Name="RecList" Style="{StaticResource DarkListBox}" Height="200" SelectionMode="Single"
+                                             SelectionChanged="RecList_SelectionChanged" MouseDoubleClick="RecList_MouseDoubleClick" />
+                                    <TextBlock x:Name="RecEmptyText" Text="Записей пока нет. Включи запись выше — файл появится здесь после сессии в iRacing."
+                                               FontSize="11.5" Foreground="#FF6C6C75" TextWrapping="Wrap" TextAlignment="Center" Margin="24,0"
+                                               HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False" Visibility="Collapsed" />
+                                </Grid>
+
+                                <WrapPanel Margin="0,10,0,0">
+                                    <Button x:Name="RecPlayBtn" Style="{StaticResource ModernPrimaryButton}" Content="▶  Воспроизвести" Padding="12,5" Margin="0,0,6,6" Click="RecPlay_Click" IsEnabled="False"
+                                            ToolTip="Переключает оверлей на эту запись (FILE PLAYBACK). Двойной щелчок по строке делает то же." />
+                                    <Button x:Name="RecExportBtn" Style="{StaticResource ModernButton}" Content="Экспорт без личных данных…" Padding="10,5" Margin="0,0,6,6" Click="RecExport_Click" IsEnabled="False"
+                                            ToolTip="Копия для сообщения об ошибке: имена, ID участников, команд и клубов, названия сетапов и раскраски заменены; телеметрия скопирована без изменений." />
+                                    <Button x:Name="RecDeleteBtn" Style="{StaticResource ModernButton}" Content="В корзину" Padding="10,5" Margin="0,0,6,6" Click="RecDelete_Click" IsEnabled="False"
+                                            ToolTip="Перемещает запись в корзину Windows (её можно восстановить)" />
+                                    <Button Style="{StaticResource ModernButton}" Content="Открыть папку" Padding="10,5" Margin="0,0,6,6" Click="RecOpenFolder_Click" />
+                                    <Button x:Name="RecRefreshBtn" Style="{StaticResource ModernButton}" Content="Обновить" Padding="10,5" Margin="0,0,0,6" Click="RecRefresh_Click" />
+                                </WrapPanel>
+                                <TextBlock x:Name="RecActionText" FontSize="11" Foreground="#FF9B9BA4" TextWrapping="Wrap" />
+                            </StackPanel>
+                        </Border>
+
+                        <Border Background="#12F0B90B" BorderBrush="#33F0B90B" BorderThickness="1" CornerRadius="4" Padding="12,9">
+                            <TextBlock FontSize="11.5" Foreground="#FFC9C9CF" TextWrapping="Wrap" LineHeight="18"
+                                       Text="• Запись содержит SessionInfo iRacing — имена и ID участников. Чтобы приложить запись к сообщению об ошибке, используй «Экспорт без личных данных».&#x0a;• Длинная сессия продолжается в следующих файлах (по 30 мин или 512 МБ); каждый файл воспроизводится отдельно.&#x0a;• Запись, прерванная сбоем, восстанавливается при следующем запуске и помечается как незавершённая." />
+                        </Border>
+                    </StackPanel>
+                </ScrollViewer>
+
+                <!-- PAGE: LAYOUT PROFILES -->
+                <ScrollViewer x:Name="PageLayouts" Grid.Row="1" VerticalScrollBarVisibility="Auto" Padding="22,4,22,16" Visibility="Collapsed">
+                    <StackPanel>
+                        <TextBlock Text="ПРОФИЛИ РАСКЛАДОК" Style="{StaticResource SectionTitle}" />
+                        <Border Background="#FF18181B" BorderBrush="#FF2A2A30" BorderThickness="1" CornerRadius="4" Padding="14,12" Margin="0,0,0,14">
+                            <StackPanel>
+                                <TextBlock FontSize="11.5" Foreground="#FF9B9BA4" TextWrapping="Wrap" Margin="0,0,0,10"
+                                           Text="Профиль хранит включённые виджеты, их позиции, масштаб и яркость, а также колонки и настройки виджетов. Тема, источник данных, запись и горячие клавиши — общие для всех профилей." />
+                                <Grid Margin="10,0,18,3">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="112" />
+                                        <ColumnDefinition Width="150" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Text="ПРОФИЛЬ" FontSize="10" FontWeight="SemiBold" Foreground="#FF6C6C75" Margin="10,0,0,0" />
+                                    <TextBlock Grid.Column="1" Text="ПРЕСЕТ" FontSize="10" FontWeight="SemiBold" Foreground="#FF6C6C75" />
+                                    <TextBlock Grid.Column="2" Text="ВКЛЮЧАЕТСЯ" FontSize="10" FontWeight="SemiBold" Foreground="#FF6C6C75" />
+                                </Grid>
+                                <ListBox x:Name="ProfList" Style="{StaticResource DarkListBox}" Height="150" SelectionMode="Single"
+                                         SelectionChanged="ProfList_SelectionChanged" MouseDoubleClick="ProfList_MouseDoubleClick" />
+                                <WrapPanel Margin="0,10,0,0">
+                                    <Button x:Name="ProfActivateBtn" Style="{StaticResource ModernPrimaryButton}" Content="Сделать активным" Padding="12,5" Margin="0,0,6,6" Click="ProfActivate_Click"
+                                            ToolTip="Применяет раскладку профиля ко всем виджетам. Текущая раскладка сохраняется в свой профиль. Двойной щелчок по строке делает то же." />
+                                    <Button x:Name="ProfDuplicateBtn" Style="{StaticResource ModernButton}" Content="Дублировать" Padding="10,5" Margin="0,0,6,6" Click="ProfDuplicate_Click" />
+                                    <Button x:Name="ProfResetBtn" Style="{StaticResource ModernButton}" Content="Сбросить…" Padding="10,5" Margin="0,0,6,6" Click="ProfReset_Click"
+                                            ToolTip="Вернуть профиль к его пресету (или к раскладке по умолчанию)" />
+                                    <Button x:Name="ProfDeleteBtn" Style="{StaticResource ModernButton}" Content="Удалить…" Padding="10,5" Margin="0,0,6,6" Click="ProfDelete_Click"
+                                            ToolTip="Активный профиль удалить нельзя — сначала переключись на другой" />
+                                    <Button x:Name="ProfExportBtn" Style="{StaticResource ModernButton}" Content="Экспорт…" Padding="10,5" Margin="0,0,0,6" Click="ProfExport_Click"
+                                            ToolTip="Сохранить профиль в файл .json, чтобы перенести на другой компьютер или поделиться" />
+                                </WrapPanel>
+                                <Border Height="1" Background="#FF2A2A30" Margin="0,4,0,10" />
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Text="Новый профиль" FontSize="11.5" Foreground="#FF9B9BA4" VerticalAlignment="Center" Margin="0,0,10,0" />
+                                    <ComboBox x:Name="ProfPresetCombo" Grid.Column="1" Style="{StaticResource DarkComboBox}" SelectionChanged="ProfPreset_SelectionChanged" />
+                                    <Button x:Name="ProfCreateBtn" Grid.Column="2" Style="{StaticResource ModernButton}" Content="Создать" Padding="12,5" Margin="8,0,0,0" Click="ProfCreate_Click" />
+                                    <Button x:Name="ProfImportBtn" Grid.Column="3" Style="{StaticResource ModernButton}" Content="Импорт…" Padding="10,5" Margin="6,0,0,0" Click="ProfImport_Click"
+                                            ToolTip="Добавить профиль из файла. Файл проверяется: неизвестные поля отбрасываются, значения ограничиваются допустимыми." />
+                                </Grid>
+                                <TextBlock x:Name="ProfPresetDescText" FontSize="11" Foreground="#FF6C6C75" TextWrapping="Wrap" Margin="0,5,0,0" />
+                                <TextBlock x:Name="ProfActionText" FontSize="11" Foreground="#FF9B9BA4" TextWrapping="Wrap" Margin="0,6,0,0" Visibility="Collapsed" />
+                            </StackPanel>
+                        </Border>
+
+                        <TextBlock x:Name="ProfDetailTitle" Text="ВЫБРАННЫЙ ПРОФИЛЬ" Style="{StaticResource SectionTitle}" />
+                        <Border Background="#FF18181B" BorderBrush="#FF2A2A30" BorderThickness="1" CornerRadius="4" Padding="14,12" Margin="0,0,0,14">
+                            <StackPanel x:Name="ProfDetailPanel">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="92" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Text="Имя" FontSize="11.5" Foreground="#FF9B9BA4" VerticalAlignment="Center" />
+                                    <TextBox x:Name="ProfNameBox" Grid.Column="1" Style="{StaticResource DarkTextBox}" MaxLength="40" KeyDown="ProfNameBox_KeyDown" />
+                                    <Button x:Name="ProfRenameBtn" Grid.Column="2" Style="{StaticResource ModernButton}" Content="Переименовать" Padding="10,5" Margin="8,0,0,0" Click="ProfRename_Click" />
+                                </Grid>
+
+                                <Grid Margin="0,10,0,0">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="92" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Text="Сессии" FontSize="11.5" Foreground="#FF9B9BA4" VerticalAlignment="Center" />
+                                    <WrapPanel Grid.Column="1" VerticalAlignment="Center">
+                                        <CheckBox x:Name="ProfSessPractice" Style="{StaticResource CompactToggle}" Content="Практика" Tag="Practice" Margin="0,3,16,3" Click="ProfSession_Click" />
+                                        <CheckBox x:Name="ProfSessQualify" Style="{StaticResource CompactToggle}" Content="Квалификация" Tag="Qualify" Margin="0,3,16,3" Click="ProfSession_Click" />
+                                        <CheckBox x:Name="ProfSessRace" Style="{StaticResource CompactToggle}" Content="Гонка" Tag="Race" Margin="0,3,0,3" Click="ProfSession_Click" />
+                                    </WrapPanel>
+                                </Grid>
+
+                                <Grid Margin="0,10,0,0">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="92" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Text="Автомобили" FontSize="11.5" Foreground="#FF9B9BA4" VerticalAlignment="Center" />
+                                    <TextBox x:Name="ProfCarsBox" Grid.Column="1" Style="{StaticResource DarkTextBox}" FontFamily="{StaticResource HudMonoFont}" FontSize="12"
+                                             KeyDown="ProfCarsBox_KeyDown"
+                                             ToolTip="Идентификаторы машин iRacing (CarPath) через запятую, например: bmwm4gt3, porsche992rgt3. Пусто — любая машина." />
+                                    <Button x:Name="ProfCarsApplyBtn" Grid.Column="2" Style="{StaticResource ModernButton}" Content="Применить" Padding="10,5" Margin="8,0,0,0" Click="ProfCarsApply_Click" />
+                                </Grid>
+                                <Grid Margin="92,6,0,0">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock x:Name="ProfCurrentCarText" FontSize="11" Foreground="#FF6C6C75" TextWrapping="Wrap" VerticalAlignment="Center" Margin="0,0,8,0" />
+                                    <Button x:Name="ProfAddCarBtn" Grid.Column="1" Style="{StaticResource ModernButton}" Content="+ текущий автомобиль" Padding="10,4" FontSize="11.5" Click="ProfAddCar_Click" IsEnabled="False" />
+                                </Grid>
+
+                                <Border Height="1" Background="#FF2A2A30" Margin="0,12,0,10" />
+                                <CheckBox x:Name="AutoSwitchProfilesCheck" Style="{StaticResource CleanToggle}" Click="AutoSwitchProfiles_Click">
+                                    <TextBlock Text="Переключать профили автоматически" FontSize="12.5" Foreground="#FFE4E4E7" />
+                                </CheckBox>
+                                <TextBlock FontSize="11" Foreground="#FF6C6C75" TextWrapping="Wrap" Margin="0,6,0,0"
+                                           Text="Правило срабатывает, когда меняется автомобиль или тип сессии (только live iRacing, сценарии и записи — не витрина). Совпадение и по автомобилю, и по сессии важнее совпадения только по автомобилю, а оно — только по сессии. Профиль без правил выбирается только вручную или горячей клавишей." />
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+                </ScrollViewer>
+
+                <!-- PAGE: HOTKEYS -->
+                <ScrollViewer x:Name="PageHotkeys" Grid.Row="1" VerticalScrollBarVisibility="Auto" Padding="22,4,22,16" Visibility="Collapsed">
+                    <StackPanel>
+                        <TextBlock Text="ГОРЯЧИЕ КЛАВИШИ" Style="{StaticResource SectionTitle}" />
+                        <Border Background="#FF18181B" BorderBrush="#FF2A2A30" BorderThickness="1" CornerRadius="4" Padding="14,12" Margin="0,0,0,14">
+                            <StackPanel>
+                                <TextBlock FontSize="11.5" Foreground="#FF9B9BA4" TextWrapping="Wrap" Margin="0,0,0,10"
+                                           Text="Сочетания действуют в любой программе, пока запущен ApexHUD, — в том числе когда Hub свёрнут в трей. Щёлкни поле и нажми сочетание: Esc — отмена, Backspace — убрать. Нужен Ctrl или Alt; F13–F24 (кнопочные панели) — без них." />
+                                <StackPanel x:Name="HotkeyPanel" />
+                                <WrapPanel Margin="0,8,0,0">
+                                    <Button Style="{StaticResource ModernButton}" Content="Вернуть по умолчанию…" Padding="10,5" Margin="0,0,6,0" Click="HotkeysDefaults_Click"
+                                            ToolTip="Ctrl+Shift+L — закрепить / открепить, Ctrl+Shift+H — скрыть / показать; остальные действия без сочетаний" />
+                                </WrapPanel>
+                                <TextBlock x:Name="HotkeyActionText" FontSize="11" Foreground="#FF9B9BA4" TextWrapping="Wrap" Margin="0,8,0,0" Visibility="Collapsed" />
+                            </StackPanel>
+                        </Border>
+
+                        <Border Background="#12F0B90B" BorderBrush="#33F0B90B" BorderThickness="1" CornerRadius="4" Padding="12,9">
+                            <TextBlock FontSize="11.5" Foreground="#FFC9C9CF" TextWrapping="Wrap" LineHeight="18"
+                                       Text="• Сочетание, которое уже заняла другая программа, Windows не отдаёт — строка покажет это; выбери другое.&#x0a;• ApexHUD не перехватывает клавиатуру: сочетания регистрируются в Windows (RegisterHotKey) и освобождаются при выходе.&#x0a;• Пока поле ждёт нажатия, все сочетания ApexHUD временно отключены, чтобы их можно было назначить заново." />
+                        </Border>
+                    </StackPanel>
+                </ScrollViewer>
+
+                <!-- PAGE 5: DIAGNOSTICS -->
+                <ScrollViewer x:Name="PageDiagnostics" Grid.Row="1" VerticalScrollBarVisibility="Auto" Padding="22,4,22,16" Visibility="Collapsed">
+                    <StackPanel>
+                        <Grid Margin="0,0,0,10">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel VerticalAlignment="Center" Margin="0,0,12,0">
+                                <TextBlock Text="СОСТОЯНИЕ ПРИЛОЖЕНИЯ" Style="{StaticResource SectionTitle}" Margin="0" />
+                                <TextBlock Text="Обновляется 2 раза в секунду, пока открыта эта страница" FontSize="11" Foreground="#FF6C6C75" TextWrapping="Wrap" Margin="0,2,0,0" />
+                            </StackPanel>
+                            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Top">
+                                <Button Style="{StaticResource ModernPrimaryButton}" Content="Экспорт отчёта…" Padding="10,5" Margin="0,0,6,0" Click="DiagExport_Click"
+                                        ToolTip="Текстовый отчёт для сообщения об ошибке. Без имён и ID участников, SessionInfo, путей и имён файлов." />
+                                <Button Style="{StaticResource ModernButton}" Content="Открыть журнал" Padding="10,5" Click="DiagOpenLog_Click" />
+                            </StackPanel>
+                        </Grid>
+                        <TextBlock x:Name="DiagActionText" FontSize="11" Foreground="#FF9B9BA4" TextWrapping="Wrap" Margin="0,0,0,8" Visibility="Collapsed" />
+                        <StackPanel x:Name="DiagPanel" />
+                    </StackPanel>
+                </ScrollViewer>
+
                 <!-- Footer -->
-                <Border Grid.Row="2" Background="#FF0B0E14" BorderBrush="#FF1C2331" BorderThickness="0,1,0,0" Padding="22,0">
+                <Border Grid.Row="2" Background="#FF0C0C0E" BorderBrush="#FF222227" BorderThickness="0,1,0,0" Padding="22,0">
                     <Grid>
-                        <TextBlock Text="iRacing: Borderless Windowed • Lock/Unlock: Ctrl + Shift + L"
-                                   FontSize="11" Foreground="#FF64748B" VerticalAlignment="Center" />
-                        <TextBlock x:Name="FooterVersionText" Text="ApexHUD 1.3.0" FontFamily="{StaticResource HudMonoFont}" FontSize="10.5" Foreground="#FF475569" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                        <TextBlock x:Name="FooterHintText" Text="iRacing: Borderless Windowed"
+                                   FontSize="11" Foreground="#FF6C6C75" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Margin="0,0,120,0" />
+                        <TextBlock x:Name="FooterVersionText" Text="ApexHUD 1.4.0" FontFamily="{StaticResource HudMonoFont}" FontSize="10.5" Foreground="#FF56565E" HorizontalAlignment="Right" VerticalAlignment="Center" />
                     </Grid>
                 </Border>
             </Grid>

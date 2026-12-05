@@ -10,7 +10,7 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <AssemblyName>ApexHUD</AssemblyName>
     <RootNamespace>ApexHUD</RootNamespace>
-    <Version>1.3.0</Version>
+    <Version>1.4.0</Version>
     <Product>Z-Overlay (ApexHUD) for iRacing</Product>
     <ApplicationIcon>Assets\ApexHUD.ico</ApplicationIcon>
   </PropertyGroup>
@@ -21,10 +21,21 @@
   </ItemGroup>
 
   <ItemGroup>
-    <!-- Test project lives below the app folder: keep it out of the app compilation -->
+    <!-- Test project, release tool and agent worktrees live below the app folder: keep them out of the app build -->
     <Compile Remove="tests/**" />
     <None Remove="tests/**" />
     <Page Remove="tests/**" />
+    <Compile Remove="tools/**" />
+    <None Remove="tools/**" />
+    <Page Remove="tools/**" />
+    <Compile Remove=".claude/**" />
+    <None Remove=".claude/**" />
+    <Page Remove=".claude/**" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Test seams for the updater (injected HttpClient, trusted keys, staging folder) -->
+    <InternalsVisibleTo Include="ApexHUD.Tests" />
   </ItemGroup>
 
 </Project>

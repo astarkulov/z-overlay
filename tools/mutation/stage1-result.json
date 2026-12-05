@@ -1,0 +1,100 @@
+[
+    {
+        "id":  "sdk-signed-tick-compare",
+        "status":  "KILLED",
+        "detail":  "Latest buffer chosen with a plain signed compare (overflow bug)",
+        "tests":  26,
+        "failed":  1
+    },
+    {
+        "id":  "sdk-no-layout-memcmp",
+        "status":  "KILLED",
+        "detail":  "Layout only compared by numVars/offset/bufLen (schema change missed)",
+        "tests":  26,
+        "failed":  1
+    },
+    {
+        "id":  "sdk-no-torn-check",
+        "status":  "KILLED",
+        "detail":  "Copied frame accepted without the post-copy tick check",
+        "tests":  26,
+        "failed":  1
+    },
+    {
+        "id":  "sdk-wait-failure-spins",
+        "status":  "KILLED",
+        "detail":  "WAIT_FAILED returns immediately (busy loop)",
+        "tests":  26,
+        "failed":  1
+    },
+    {
+        "id":  "sdk-numbuf-clamped",
+        "status":  "KILLED",
+        "detail":  "numBuf clamped into range instead of rejected",
+        "tests":  26,
+        "failed":  2
+    },
+    {
+        "id":  "sdk-var-bounds-unchecked",
+        "status":  "KILLED",
+        "detail":  "Variable header accepted when offset+size exceeds bufLen",
+        "tests":  26,
+        "failed":  1
+    },
+    {
+        "id":  "sdk-yaml-version-not-rechecked",
+        "status":  "KILLED",
+        "detail":  "YAML returned even if the version changed while copying",
+        "tests":  26,
+        "failed":  1
+    },
+    {
+        "id":  "sdk-producer-never-checked",
+        "status":  "KILLED",
+        "detail":  "Stalled telemetry never checks whether the sim process exists",
+        "tests":  26,
+        "failed":  1
+    },
+    {
+        "id":  "svc-publish-after-stop",
+        "status":  "KILLED",
+        "detail":  "SnapshotReady raised after Dispose",
+        "tests":  13,
+        "failed":  1
+    },
+    {
+        "id":  "svc-plain-sleep-backoff",
+        "status":  "KILLED",
+        "detail":  "Backoff/idle waits ignore cancellation",
+        "tests":  13,
+        "failed":  1
+    },
+    {
+        "id":  "svc-generation-not-bumped",
+        "status":  "KILLED",
+        "detail":  "Source switch keeps the old generation",
+        "tests":  13,
+        "failed":  2
+    },
+    {
+        "id":  "svc-stall-reconnects",
+        "status":  "KILLED",
+        "detail":  "Stale data treated as a disconnect (old stall-timer behaviour)",
+        "tests":  13,
+        "failed":  2
+    },
+    {
+        "id":  "yaml-invalid-accepted",
+        "status":  "KILLED",
+        "detail":  "Truncated SessionInfo replaces good metadata",
+        "tests":  4,
+        "failed":  2
+    },
+    {
+        "id":  "yaml-failure-marked-processed",
+        "status":  "KILLED",
+        "detail":  "A failed parse marks the version as processed (no retry)",
+        "tests":  4,
+        "failed":  2
+    }
+]

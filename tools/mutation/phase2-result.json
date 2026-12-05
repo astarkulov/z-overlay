@@ -1,0 +1,156 @@
+[
+    {
+        "id":  "fg-no-burst-folding",
+        "status":  "KILLED",
+        "detail":  "Every window event of an Alt+Tab burst becomes its own visibility update",
+        "tests":  2,
+        "failed":  1
+    },
+    {
+        "id":  "fg-flush-after-dispose",
+        "status":  "KILLED",
+        "detail":  "An update queued before Dispose still runs after it",
+        "tests":  2,
+        "failed":  1
+    },
+    {
+        "id":  "fg-no-objid-filter",
+        "status":  "KILLED",
+        "detail":  "Events about carets/cursors (not windows) trigger updates",
+        "tests":  2,
+        "failed":  1
+    },
+    {
+        "id":  "hotkeys-suspend-keeps-registrations",
+        "status":  "KILLED",
+        "detail":  "A capture box waits while ApexHUD still holds its combinations (they never reach the box)",
+        "tests":  24,
+        "failed":  1
+    },
+    {
+        "id":  "profiles-duplicate-keeps-rules",
+        "status":  "KILLED",
+        "detail":  "A duplicated profile keeps the car/session rules (two profiles compete for the same car)",
+        "tests":  12,
+        "failed":  1
+    },
+    {
+        "id":  "report-names-profile",
+        "status":  "KILLED",
+        "detail":  "The diagnostic report carries the user\u0027s profile name",
+        "tests":  8,
+        "failed":  1
+    },
+    {
+        "id":  "report-hidden-row-always",
+        "status":  "KILLED",
+        "detail":  "The dashboard shows \u0027all widgets hidden\u0027 even when they may show",
+        "tests":  8,
+        "failed":  1
+    },
+    {
+        "id":  "graph-repeated-time-added",
+        "status":  "KILLED",
+        "detail":  "A paused sim\u0027s repeated frame is added to the pedal trace again and again",
+        "tests":  2,
+        "failed":  1
+    },
+    {
+        "id":  "graph-no-restart-on-rewind",
+        "status":  "KILLED",
+        "detail":  "After a seek back, old and new samples are mixed in one trace",
+        "tests":  2,
+        "failed":  1
+    },
+    {
+        "id":  "graph-x-by-count",
+        "status":  "KILLED",
+        "detail":  "Samples spread evenly by index instead of placed at their time",
+        "tests":  2,
+        "failed":  2
+    },
+    {
+        "id":  "graph-window-by-60hz-count",
+        "status":  "KILLED",
+        "detail":  "The old model: the window is 60 samples per second whatever the real rate",
+        "tests":  2,
+        "failed":  2
+    },
+    {
+        "id":  "overview-lap-total-invented",
+        "status":  "KILLED",
+        "detail":  "Overview shows \u0027lap 5 of 0\u0027 when iRacing gives no lap total (timed race)",
+        "tests":  8,
+        "failed":  1
+    },
+    {
+        "id":  "hub-refuel-floor",
+        "status":  "KILLED",
+        "detail":  "The \u0027-\u0027 button stops at 0.3 L/s and never returns to automatic",
+        "tests":  40,
+        "failed":  1
+    },
+    {
+        "id":  "config-refuel-unchecked",
+        "status":  "KILLED",
+        "detail":  "Any refuel rate reaches the fuel engine, out of range ones included",
+        "tests":  40,
+        "failed":  1
+    },
+    {
+        "id":  "seek-skips-session-info",
+        "status":  "KILLED",
+        "detail":  "A seek rebuilds frames without reading the recording\u0027s SessionInfo updates",
+        "tests":  3,
+        "failed":  1
+    },
+    {
+        "id":  "anonymizer-keeps-user-names",
+        "status":  "KILLED",
+        "detail":  "An anonymized export keeps the drivers\u0027 names",
+        "tests":  2,
+        "failed":  2
+    },
+    {
+        "id":  "gap-model-no-line-wrap",
+        "status":  "KILLED",
+        "detail":  "The time gap to a car across the start/finish line is not wrapped",
+        "tests":  34,
+        "failed":  2
+    },
+    {
+        "id":  "profiles-switch-loses-live-edits",
+        "status":  "KILLED",
+        "detail":  "Switching does not save the live edits into the profile being left",
+        "tests":  12,
+        "failed":  3
+    },
+    {
+        "id":  "profiles-apply-merges-widgets",
+        "status":  "KILLED",
+        "detail":  "A switch merges the target\u0027s widgets into the live ones: a widget the profile lacks keeps the previous profile\u0027s state",
+        "tests":  12,
+        "failed":  1
+    },
+    {
+        "id":  "feed-stale-inputs-fed",
+        "status":  "KILLED",
+        "detail":  "Data that is no longer fresh still reaches the pedal trace",
+        "tests":  1,
+        "failed":  1
+    },
+    {
+        "id":  "feed-stale-radar-keeps-cars",
+        "status":  "KILLED",
+        "detail":  "Radar gets stale data with its cars, as if they were where they were seconds ago",
+        "tests":  1,
+        "failed":  1
+    },
+    {
+        "id":  "feed-stale-map-keeps-cars",
+        "status":  "KILLED",
+        "detail":  "The track map keeps drawing car dots from stale data",
+        "tests":  1,
+        "failed":  1
+    }
+]

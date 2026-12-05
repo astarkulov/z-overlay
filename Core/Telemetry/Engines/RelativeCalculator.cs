@@ -3,22 +3,15 @@ using System;
 namespace ApexHUD.Core.Telemetry.Engines;
 
 /// <summary>
-/// Pure relative-gap maths (no state, no SDK access) so it can be unit tested.
-///
-/// Inputs per car come from irsdk: CarIdxLapDistPct (0..1 track position), CarIdxLap, CarIdxEstTime
-/// ("estimated time to reach current location on track", computed by iRacing from the reference lap of
-/// that car's CLASS) and CarClassEstLapTime from SessionInfo.
-///
-/// Algorithm
-///  1. Physical order: dPct = otherPct - focusPct wrapped into [-0.5, 0.5). Positive = ahead on track.
-///  2. Time gap: EstTime is in each car's own class time base, so it is first normalised into the focus
-///     car's class time base: tOther' = EstTime[other] * L_focus / L_other. Then g = tOther' - EstTime[focus],
-///     wrapped by L_focus so its sign agrees with dPct.
-///       ahead  : g  = time the focus car needs to reach the other car's position (focus pace)
-///       behind : g * L_other / L_focus = time the other car needs to reach the focus car (its own pace)
-///  3. If EstTime is missing or inconsistent with LapDistPct (e.g. a car reset to the pits), the gap falls
-///     back to dPct * class lap time and is flagged as estimated.
-/// The naive "distance / current speed" model is deliberately NOT used: it explodes for slow or stopped cars.
+/// Relative maths that needs no history (no state, no SDK access), so it can be unit tested:
+/// <list type="bullet">
+/// <item>physical order: CarIdxLapDistPct difference wrapped into [-0.5, 0.5), + = ahead on track;</item>
+/// <item>race lap relation (lapping / lapped) from CarIdxLap + LapDistPct, with a short hold at the S/F line.</item>
+/// </list>
+/// The predicted time interval is a separate concept with its own model and data: see <see cref="RelativeGapModel"/>.
+/// (Up to v1.3 the interval came from here: EstTime of the other car converted into the focus car's class time base
+/// by the ratio of the reference lap times. That conversion is wrong by seconds wherever two classes are fast in
+/// different places — two cars side by side could show a multi-second gap — so it was removed.)
 /// </summary>
 public static class RelativeCalculator
 {
@@ -30,50 +23,6 @@ public static class RelativeCalculator
         if (d >= 0.5f) d -= 1f;
         else if (d < -0.5f) d += 1f;
         return d;
-    }
-
-    public readonly struct GapResult
-    {
-        public readonly float Seconds;
-        public readonly bool FromEstTime;
-        public GapResult(float seconds, bool fromEstTime) { Seconds = seconds; FromEstTime = fromEstTime; }
-    }
-
-    /// <param name="focusClassLap">Reference lap of the focus car's class (s). Non-positive = unknown.</param>
-    /// <param name="otherClassLap">Reference lap of the other car's class (s). Non-positive = unknown.</param>
-    public static GapResult ComputeGap(
-        float focusPct, float focusEst, float focusClassLap,
-        float otherPct, float otherEst, float otherClassLap)
-    {
-        float lf = focusClassLap > 1f ? focusClassLap : (otherClassLap > 1f ? otherClassLap : 100f);
-        float lo = otherClassLap > 1f ? otherClassLap : lf;
-        float dPct = WrapPct(otherPct - focusPct);
-
-        bool estOk = IsEstConsistent(focusPct, focusEst, lf) && IsEstConsistent(otherPct, otherEst, lo);
-        if (!estOk)
-            return new GapResult(dPct >= 0f ? dPct * lf : dPct * lo, false);
-
-        float g = otherEst * (lf / lo) - focusEst;
-        g %= lf;
-        if (dPct >= 0f && g < 0f) g += lf;
-        else if (dPct < 0f && g > 0f) g -= lf;
-
-        // Guard: if wrapping disagrees badly with the physical gap, trust position
-        float physical = dPct * lf;
-        if (Math.Abs(g - physical) > lf * 0.25f) g = physical;
-
-        if (g < 0f) g *= lo / lf; // behind: time for them to reach us, at their pace
-        return new GapResult(g, true);
-    }
-
-    /// <summary>EstTime must roughly agree with position (iRacing reports 0 / stale values for cars being reset).</summary>
-    private static bool IsEstConsistent(float pct, float est, float classLap)
-    {
-        if (!(est > 0f) || float.IsInfinity(est) || pct < 0f) return false;
-        float expected = pct * classLap;
-        float diff = Math.Abs(est - expected);
-        diff = Math.Min(diff, Math.Abs(classLap - diff)); // across S/F
-        return diff <= classLap * 0.2f;
     }
 
     /// <summary>

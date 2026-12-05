@@ -4,7 +4,9 @@ using System.Collections.Generic;
 namespace ApexHUD.Core.Telemetry;
 
 /// <summary>
-/// Computes authentic iRacing Strength of Field (SOF) and live projected +/- iRating per class.
+/// Strength of Field and projected ± iRating per class with the widely used community approximation of iRacing's
+/// rating model. These are projections, not iRacing's own numbers: iRacing computes the real change after the race
+/// (and only for official races). Callers decide when a projection may be shown (see SnapshotBuilder).
 /// </summary>
 public static class IRatingEstimator
 {

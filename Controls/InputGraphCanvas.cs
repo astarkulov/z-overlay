@@ -5,18 +5,23 @@ using System.Windows.Media;
 namespace ApexHUD.Controls;
 
 /// <summary>
-/// High-performance 60 FPS rolling input trace (Throttle / Brake / Clutch / ABS pulse bands)
-/// with adjustable translucent backdrop and configurable time window (1.0 .. 12.0 seconds).
+/// Rolling input trace (Throttle / Brake / Clutch / ABS bands) over a time window of 1.0 .. 12.0 seconds, with an
+/// adjustable translucent backdrop. The x axis is time, not sample count: each sample is placed at its own time, so
+/// a source slower or faster than 60 Hz, or frames that never arrived, do not stretch or squeeze the window.
 /// </summary>
 public sealed class InputGraphCanvas : FrameworkElement
 {
-    private const int MaxCapacity = 720; // Up to 12 seconds at 60Hz
+    private const int MaxCapacity = 1024; // 12 s at 60 Hz, with headroom for faster sources
+    /// <summary>Samples further apart than this are not joined by a line (a drawn ramp would be invented data).</summary>
+    internal const double MaxJoinGapSeconds = 0.25;
 
     private readonly float[] _throttle = new float[MaxCapacity];
     private readonly float[] _brake = new float[MaxCapacity];
     private readonly float[] _clutch = new float[MaxCapacity];
     private readonly bool[] _abs = new bool[MaxCapacity];
+    private readonly double[] _time = new double[MaxCapacity];
     private int _head;
+    private int _count;
     private double _windowSeconds = 3.5;
 
     private SolidColorBrush _bgBrush;
@@ -96,25 +101,76 @@ public sealed class InputGraphCanvas : FrameworkElement
         return b;
     }
 
-    public void PushSample(float throttle, float brake, float clutch, bool absActive)
+    /// <summary>Samples held (tests).</summary>
+    internal int SampleCount => _count;
+
+    /// <summary>
+    /// Adds a sample taken at <paramref name="timeSeconds"/> (the sim's session time, or any clock that only moves
+    /// forward). The same time again adds nothing (a paused sim repeats its frame); an earlier time — a seek, a new
+    /// session, another source — starts a new trace.
+    /// </summary>
+    public void PushSample(float throttle, float brake, float clutch, bool absActive, double timeSeconds)
     {
+        if (!double.IsFinite(timeSeconds)) return;
+        if (_count > 0)
+        {
+            double last = _time[(_head - 1 + MaxCapacity) % MaxCapacity];
+            if (timeSeconds == last) return;
+            if (timeSeconds < last) ClearBuffers();
+        }
         _throttle[_head] = Math.Clamp(throttle, 0f, 1f);
         _brake[_head] = Math.Clamp(brake, 0f, 1f);
         _clutch[_head] = Math.Clamp(clutch, 0f, 1f);
         _abs[_head] = absActive;
+        _time[_head] = timeSeconds;
         _head = (_head + 1) % MaxCapacity;
+        if (_count < MaxCapacity) _count++;
         InvalidateVisual();
     }
 
     public void Clear()
     {
+        ClearBuffers();
+        InvalidateVisual();
+    }
+
+    private void ClearBuffers()
+    {
         Array.Clear(_throttle);
         Array.Clear(_brake);
         Array.Clear(_clutch);
         Array.Clear(_abs);
+        Array.Clear(_time);
         _head = 0;
-        InvalidateVisual();
+        _count = 0;
     }
+
+    /// <summary>
+    /// The samples on screen, oldest first: those within the window before the newest sample, plus the one just
+    /// before it (so the trace reaches the left edge). x = 0 is the window's start, x = 1 the newest sample.
+    /// </summary>
+    internal int VisibleSamples(Span<(int Index, double X)> into)
+    {
+        if (_count == 0) return 0;
+        int newest = (_head - 1 + MaxCapacity) % MaxCapacity;
+        double tNow = _time[newest];
+        double t0 = tNow - _windowSeconds;
+        int n = 0;
+        while (n < _count && n < into.Length)
+        {
+            int idx = (newest - n + MaxCapacity) % MaxCapacity;
+            n++;
+            if (_time[idx] < t0) break;
+        }
+        for (int i = 0; i < n; i++)
+        {
+            int idx = (newest - (n - 1 - i) + MaxCapacity) % MaxCapacity;
+            into[i] = (idx, (_time[idx] - t0) / _windowSeconds);
+        }
+        return n;
+    }
+
+    private readonly (int Index, double X)[] _visible = new (int, double)[MaxCapacity];
 
     protected override void OnRender(DrawingContext dc)
     {
@@ -130,47 +186,45 @@ public sealed class InputGraphCanvas : FrameworkElement
             dc.DrawLine(GridPen, new Point(0, gy), new Point(w, gy));
         }
 
-        int count = Math.Clamp((int)Math.Round(_windowSeconds * 60.0), 60, MaxCapacity);
-        int startOffset = (_head - count + MaxCapacity) % MaxCapacity;
+        int n = VisibleSamples(_visible);
+        if (n == 0) return;
+        var samples = _visible.AsSpan(0, n);
 
         double padY = 5.0;
         double usableH = Math.Max(4.0, h - padY * 2.0);
-        double stepX = w / (count - 1);
 
-        for (int i = 0; i < count; i++)
+        // ABS: a band from each flagged sample to the next one (a lone last sample gets a thin band)
+        for (int i = 0; i < n; i++)
         {
-            int idx = (startOffset + i) % MaxCapacity;
-            if (_abs[idx])
-            {
-                double x = i * stepX;
-                dc.DrawRectangle(AbsBandBrush, null, new Rect(x, 0, Math.Max(1.6, stepX + 0.5), h));
-            }
+            if (!_abs[samples[i].Index]) continue;
+            double x = samples[i].X * w;
+            double next = i + 1 < n && _time[samples[i + 1].Index] - _time[samples[i].Index] <= MaxJoinGapSeconds ? samples[i + 1].X * w : x;
+            dc.DrawRectangle(AbsBandBrush, null, new Rect(x, 0, Math.Max(1.6, next - x + 0.5), h));
         }
 
         if (ShowClutch)
-            DrawTrace(dc, _clutch, ClutchPen, startOffset, count, h, padY, usableH, stepX, skipIfAllZero: true);
-        DrawTrace(dc, _throttle, ThrottlePen, startOffset, count, h, padY, usableH, stepX, skipIfAllZero: false);
-        DrawTrace(dc, _brake, BrakePen, startOffset, count, h, padY, usableH, stepX, skipIfAllZero: false);
+            DrawTrace(dc, _clutch, ClutchPen, samples, w, h, padY, usableH, skipIfAllZero: true);
+        DrawTrace(dc, _throttle, ThrottlePen, samples, w, h, padY, usableH, skipIfAllZero: false);
+        DrawTrace(dc, _brake, BrakePen, samples, w, h, padY, usableH, skipIfAllZero: false);
     }
 
     private void DrawTrace(
         DrawingContext dc,
         float[] buffer,
         Pen pen,
-        int startOffset,
-        int count,
+        ReadOnlySpan<(int Index, double X)> samples,
+        double w,
         double h,
         double padY,
         double usableH,
-        double stepX,
         bool skipIfAllZero)
     {
         if (skipIfAllZero)
         {
             bool any = false;
-            for (int i = 0; i < count; i++)
+            foreach (var s in samples)
             {
-                if (buffer[(startOffset + i) % MaxCapacity] > 0.01f) { any = true; break; }
+                if (buffer[s.Index] > 0.01f) { any = true; break; }
             }
             if (!any) return;
         }
@@ -178,15 +232,15 @@ public sealed class InputGraphCanvas : FrameworkElement
         var geo = new StreamGeometry();
         using (var ctx = geo.Open())
         {
-            for (int i = 0; i < count; i++)
+            for (int i = 0; i < samples.Length; i++)
             {
-                int idx = (startOffset + i) % MaxCapacity;
-                double x = i * stepX;
-                double y = (h - padY) - buffer[idx] * usableH;
-                if (i == 0)
-                    ctx.BeginFigure(new Point(x, y), false, false);
+                int idx = samples[i].Index;
+                var p = new Point(samples[i].X * w, (h - padY) - buffer[idx] * usableH);
+                // A gap in the data starts a new line instead of a ramp across it
+                if (i == 0 || _time[idx] - _time[samples[i - 1].Index] > MaxJoinGapSeconds)
+                    ctx.BeginFigure(p, false, false);
                 else
-                    ctx.LineTo(new Point(x, y), true, false);
+                    ctx.LineTo(p, true, false);
             }
         }
         geo.Freeze();

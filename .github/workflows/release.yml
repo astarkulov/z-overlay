@@ -1,0 +1,181 @@
+name: Release
+
+# Builds a vX.Y.Z tag, signs what can be signed and creates a DRAFT GitHub release.
+# Publishing the draft is always a manual step. See docs/RELEASE_SIGNING.md.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing tag to build, for example v1.4.0
+        required: true
+        type: string
+
+permissions:
+  contents: write # needed to create the draft release
+
+concurrency:
+  group: release-${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    # Keep the signing secrets in this environment and give it a required reviewer (docs/RELEASE_SIGNING.md).
+    environment: release
+    env:
+      DOTNET_NOLOGO: 'true'
+      DOTNET_CLI_TELEMETRY_OPTOUT: 'true'
+      RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+      # Secrets cannot be used in `if:` directly; only these booleans are exposed to the job.
+      HAS_CODESIGN_CERT: ${{ secrets.SIGNING_CERT_PFX_BASE64 != '' }}
+      HAS_UPDATE_KEY: ${{ secrets.UPDATE_SIGNING_KEY != '' }}
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Check out the tag
+        uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ env.RELEASE_TAG }}
+          persist-credentials: false
+
+      - name: Check that the tag matches the project version
+        run: |
+          if (-not ($env:RELEASE_TAG -match '^v(\d+\.\d+\.\d+)$')) { throw "Tag '$env:RELEASE_TAG' must look like vX.Y.Z" }
+          $version = $Matches[1]
+          $projectVersion = @(([xml](Get-Content -Raw ApexHUD.csproj)).Project.PropertyGroup | ForEach-Object { $_.Version } | Where-Object { $_ })[0]
+          if ($projectVersion -ne $version) { throw "ApexHUD.csproj <Version> is '$projectVersion' but the tag is '$env:RELEASE_TAG'" }
+          $iss = Select-String -Path installer/Z-Overlay.iss -Pattern '^#define MyAppVersion "(.+)"' | Select-Object -First 1
+          if (-not $iss -or $iss.Matches[0].Groups[1].Value -ne $version) { throw "installer/Z-Overlay.iss MyAppVersion does not match $version" }
+          "VERSION=$version" >> $env:GITHUB_ENV
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Restore
+        run: dotnet restore ApexHUD.sln
+
+      - name: Build
+        run: dotnet build ApexHUD.sln -c Release --no-restore -warnaserror
+
+      - name: Test
+        run: dotnet test tests/ApexHUD.Tests -c Release --no-build --logger trx --results-directory TestResults
+
+      - name: Publish single-file ApexHUD.exe
+        run: dotnet publish ApexHUD.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -p:DebugType=None -o dist
+
+      - name: Authenticode-sign ApexHUD.exe (only when a certificate secret exists)
+        if: env.HAS_CODESIGN_CERT == 'true'
+        env:
+          SIGNING_CERT_PFX_BASE64: ${{ secrets.SIGNING_CERT_PFX_BASE64 }}
+          SIGNING_CERT_PASSWORD: ${{ secrets.SIGNING_CERT_PASSWORD }}
+        run: |
+          $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" |
+            Where-Object { $_.Directory.Parent.Name -match '^\d+(\.\d+)+$' } |
+            Sort-Object { [version]$_.Directory.Parent.Name } | Select-Object -Last 1
+          if (-not $signtool) { throw 'signtool.exe not found' }
+          "SIGNTOOL=$($signtool.FullName)" >> $env:GITHUB_ENV
+          # The .pfx exists on disk only while signtool runs.
+          $pfx = Join-Path $env:RUNNER_TEMP 'codesign.pfx'
+          try {
+            [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:SIGNING_CERT_PFX_BASE64))
+            & $signtool.FullName sign /fd SHA256 /td SHA256 /tr http://timestamp.digicert.com /f $pfx /p $env:SIGNING_CERT_PASSWORD dist\ApexHUD.exe
+            if ($LASTEXITCODE -ne 0) { throw "signtool failed ($LASTEXITCODE)" }
+          } finally { Remove-Item -LiteralPath $pfx -Force -ErrorAction SilentlyContinue }
+
+      - name: Build installer (Inno Setup)
+        run: |
+          $iscc = (Get-Command iscc.exe -ErrorAction SilentlyContinue).Source
+          if (-not $iscc) { $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" }
+          if (-not (Test-Path $iscc)) { throw 'ISCC.exe (Inno Setup 6) was not found on this runner' }
+          & $iscc installer\Z-Overlay.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed ($LASTEXITCODE)" }
+          if (-not (Test-Path "dist/Z-Overlay-Setup-v$env:VERSION.exe")) { throw 'The installer was not produced' }
+
+      - name: Authenticode-sign the installer and record the signer
+        if: env.HAS_CODESIGN_CERT == 'true'
+        env:
+          SIGNING_CERT_PFX_BASE64: ${{ secrets.SIGNING_CERT_PFX_BASE64 }}
+          SIGNING_CERT_PASSWORD: ${{ secrets.SIGNING_CERT_PASSWORD }}
+        run: |
+          $installer = "dist\Z-Overlay-Setup-v$env:VERSION.exe"
+          $pfx = Join-Path $env:RUNNER_TEMP 'codesign.pfx'
+          try {
+            [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:SIGNING_CERT_PFX_BASE64))
+            & $env:SIGNTOOL sign /fd SHA256 /td SHA256 /tr http://timestamp.digicert.com /f $pfx /p $env:SIGNING_CERT_PASSWORD $installer
+            if ($LASTEXITCODE -ne 0) { throw "signtool failed ($LASTEXITCODE)" }
+          } finally { Remove-Item -LiteralPath $pfx -Force -ErrorAction SilentlyContinue }
+          foreach ($file in @('dist/ApexHUD.exe', $installer)) {
+            $signature = Get-AuthenticodeSignature -FilePath $file
+            if ($signature.Status -ne 'Valid') { throw "$file signature is $($signature.Status): $($signature.StatusMessage)" }
+          }
+          # The app requires exactly this signer once it is listed in the manifest.
+          $certificate = (Get-AuthenticodeSignature -FilePath dist/ApexHUD.exe).SignerCertificate
+          "AUTHENTICODE_SUBJECT=$($certificate.Subject)" >> $env:GITHUB_ENV
+          "AUTHENTICODE_THUMBPRINT=$($certificate.Thumbprint)" >> $env:GITHUB_ENV
+
+      - name: Make sure the signing certificate is gone
+        if: always() && env.HAS_CODESIGN_CERT == 'true'
+        run: Remove-Item -LiteralPath (Join-Path $env:RUNNER_TEMP 'codesign.pfx') -Force -ErrorAction SilentlyContinue
+
+      - name: Write SHA256SUMS.txt and release-manifest.json
+        run: |
+          $installer = "Z-Overlay-Setup-v$env:VERSION.exe"
+          $sums = foreach ($name in @('ApexHUD.exe', $installer)) {
+            '{0}  {1}' -f (Get-FileHash -Algorithm SHA256 -LiteralPath "dist/$name").Hash.ToLowerInvariant(), $name
+          }
+          [IO.File]::WriteAllText("$PWD/dist/SHA256SUMS.txt", ($sums -join "`n") + "`n")
+          $toolArgs = @('manifest', '--version', $env:VERSION, '--tag', $env:RELEASE_TAG, '--out', 'dist/release-manifest.json',
+                        '--asset', 'ApexHUD.exe=dist/ApexHUD.exe', '--asset', "$installer=dist/$installer")
+          if ($env:AUTHENTICODE_THUMBPRINT) {
+            $toolArgs += @('--authenticode-subject', $env:AUTHENTICODE_SUBJECT, '--authenticode-thumbprint', $env:AUTHENTICODE_THUMBPRINT)
+          }
+          dotnet run --project tools/ApexHUD.ReleaseTool -c Release --no-build -- @toolArgs
+          if ($LASTEXITCODE -ne 0) { throw "release tool failed ($LASTEXITCODE)" }
+
+      - name: Sign release-manifest.json (only when UPDATE_SIGNING_KEY exists)
+        if: env.HAS_UPDATE_KEY == 'true'
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        run: |
+          dotnet run --project tools/ApexHUD.ReleaseTool -c Release --no-build -- sign --key UPDATE_SIGNING_KEY --in dist/release-manifest.json --out dist/release-manifest.json.sig
+          if ($LASTEXITCODE -ne 0) { throw "manifest signing failed ($LASTEXITCODE)" }
+
+      - name: Warn that the manifest is unsigned
+        if: env.HAS_UPDATE_KEY != 'true'
+        run: Write-Output "::warning title=Unsigned release manifest::UPDATE_SIGNING_KEY is not set, so no release-manifest.json.sig is published. Installed apps will only offer a manual download (docs/RELEASE_SIGNING.md)."
+
+      - name: Upload release files
+        uses: actions/upload-artifact@v4
+        with:
+          name: z-overlay-${{ env.RELEASE_TAG }}
+          path: |
+            dist/ApexHUD.exe
+            dist/Z-Overlay-Setup-v*.exe
+            dist/SHA256SUMS.txt
+            dist/release-manifest.json*
+          if-no-files-found: error
+
+      - name: Create the draft GitHub release (never published automatically)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          $files = @('dist/ApexHUD.exe', "dist/Z-Overlay-Setup-v$env:VERSION.exe", 'dist/SHA256SUMS.txt', 'dist/release-manifest.json')
+          if (Test-Path dist/release-manifest.json.sig) { $files += 'dist/release-manifest.json.sig' }
+          $existing = gh release list --limit 100 --json tagName,isDraft | ConvertFrom-Json | Where-Object { $_.tagName -eq $env:RELEASE_TAG }
+          if ($existing -and -not $existing.isDraft) {
+            # Published by hand (docs/DEV_AND_RELEASE.md, step 6): never touched, so this run stays a build-and-test check of the tag.
+            Write-Output "::notice title=Release already published::$env:RELEASE_TAG is already published and is left untouched. The files built here are in the run artifact z-overlay-$env:RELEASE_TAG."
+            exit 0
+          }
+          if ($existing) {
+            gh release upload $env:RELEASE_TAG @files --clobber
+          } else {
+            gh release create $env:RELEASE_TAG @files --draft --verify-tag --title "Z-Overlay (ApexHUD) $env:RELEASE_TAG" --generate-notes
+          }
+          if ($LASTEXITCODE -ne 0) { throw "gh failed ($LASTEXITCODE)" }

@@ -1,6 +1,6 @@
-# Отчёт: инженерный пересмотр ApexHUD (v1.3.0, не выпущено)
+# Отчёт: инженерный пересмотр ApexHUD (v1.3.0)
 
-Дата: 2026-12-05. Изменения лежат в рабочем дереве и **не закоммичены**.
+Дата: 2026-12-05. Выпущено в v1.3.0.
 
 Документы: [AUDIT](docs/AUDIT.md) · [ARCHITECTURE](docs/ARCHITECTURE.md) · [TELEMETRY](docs/TELEMETRY.md) · [TESTING](docs/TESTING.md) · [PERFORMANCE](docs/PERFORMANCE.md) · [KNOWN_LIMITATIONS](docs/KNOWN_LIMITATIONS.md) · [CHANGELOG](CHANGELOG.md)
 

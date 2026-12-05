@@ -38,8 +38,12 @@ public sealed class AppSettings
     public string DemoSource { get; set; } = "Showcase";
     public string DemoScenario { get; set; } = "multiclass";
     public string PlaybackFile { get; set; } = "";
-    /// <summary>Record live iRacing telemetry to %AppData%\ApexHUD\recordings (opt-in, ~100+ MB per hour).</summary>
+    /// <summary>FILE PLAYBACK starts over at the end (otherwise it stops on the last frame).</summary>
+    public bool PlaybackLoop { get; set; } = true;
+    /// <summary>Record live iRacing telemetry to %AppData%\ApexHUD\recordings (opt-in).</summary>
     public bool RecordLiveTelemetry { get; set; }
+    /// <summary>Recording stops when the recordings folder reaches this size; nothing is ever deleted automatically.</summary>
+    public int RecordingFolderLimitGb { get; set; } = 5;
 
     // Appearance & Typography
     public string UiSkin { get; set; } = "IRacingNative"; // IRacingNative | ApexCarbon
@@ -59,6 +63,10 @@ public sealed class AppSettings
     public bool UseImperialUnits { get; set; } = false;
     public double FuelSafetyMarginLaps { get; set; } = 0.5;
     public string FuelCalcMode { get; set; } = "Avg"; // Avg | Last | Max
+    /// <summary>Refuel flow of the user's car, L/s; 0 = automatic (measured in real pit stops, else no fill time).</summary>
+    public float FuelRefuelRateLps { get; set; }
+    /// <summary>Series rule: one more lap after the leader's first crossing past zero in timed races (iRacing default: no).</summary>
+    public bool FuelTimedRaceExtraLap { get; set; }
 
     // Relative toggles
     public bool ShowCarBrandIcons { get; set; } = true;
@@ -82,6 +90,10 @@ public sealed class AppSettings
     public bool ShowStandingsInterval { get; set; } = false;
     public bool ShowStandingsLastLap { get; set; } = true;
     public bool ShowStandingsPits { get; set; } = true;
+    /// <summary>Multiclass: only the player's class (when the player has a car in the session).</summary>
+    public bool StandingsOnlyMyClass { get; set; }
+    /// <summary>Rows slide and flash when positions change or a class-best lap is set.</summary>
+    public bool StandingsAnimations { get; set; } = true;
 
     // Inputs — 100% modular (every block can be toggled off)
     public bool ShowInputsShiftBar { get; set; } = true;
@@ -94,14 +106,30 @@ public sealed class AppSettings
     public bool ShowInputsClutch { get; set; } = true;
     public bool ShowInputsElectronics { get; set; } = true;
     public bool ShowInputsDeltaBar { get; set; } = true;
-    public bool ShowInputsCornerSpeed { get; set; } = true; // Racelab 4-corner min speed vs fastest
+    public bool ShowInputsCornerSpeed { get; set; } = true; // last 4 corners: own minimum speed vs own reference lap
 
     public bool RadarAutoHideWhenClear { get; set; } = true;
+
+    // Track map
+    /// <summary>Quarter turns applied to the map: 0, 90, 180 or 270 degrees clockwise.</summary>
+    public int TrackMapRotation { get; set; }
+    /// <summary>True: geographic north up. False: the track's long axis follows the widget's long side.</summary>
+    public bool TrackMapNorthUp { get; set; }
 
     // Allowed monitors by DeviceName (empty = Primary screen only)
     public List<string> AllowedMonitorDevices { get; set; } = new();
 
     public Dictionary<string, WidgetLayout> Widgets { get; set; } = CreateDefaultWidgets();
+
+    // Layout profiles (see LayoutProfiles): Widgets and the option properties above are the active profile's live
+    // state; the list holds every profile (the active one refreshed before each save)
+    public List<LayoutProfile> Profiles { get; set; } = new();
+    public string ActiveProfile { get; set; } = "";
+    /// <summary>Switch to a profile whose car / session rules match when the car or the session kind changes.</summary>
+    public bool AutoSwitchProfiles { get; set; } = true;
+
+    /// <summary>Global hotkeys: HotkeyAction name → "Ctrl+Shift+L" ("" = none). See HotkeyMap.</summary>
+    public Dictionary<string, string> Hotkeys { get; set; } = ApexHUD.Core.Input.HotkeyMap.Normalize(null);
 
     /// <summary>Playback / simulation speed multiplier for offline sources (0.25 .. 16).</summary>
     public double SimulationSpeed { get; set; } = 1.0;
@@ -121,7 +149,9 @@ public sealed class AppSettings
         HudFontScale = Math.Clamp(Fin(HudFontScale, 1.05), 0.75, 1.4);
         BackgroundOpacity = Math.Clamp(Fin(BackgroundOpacity, 0.82), 0.0, 1.0);
         FuelSafetyMarginLaps = Math.Clamp(Fin(FuelSafetyMarginLaps, 0.5), 0.0, 5.0);
+        FuelRefuelRateLps = float.IsFinite(FuelRefuelRateLps) && FuelRefuelRateLps >= 0.3f ? Math.Min(FuelRefuelRateLps, 15f) : 0f;
         SimulationSpeed = Math.Clamp(Fin(SimulationSpeed, 1.0), 0.25, 16.0);
+        RecordingFolderLimitGb = Math.Clamp(RecordingFolderLimitGb, 1, 500);
         RelativeCarsEachSide = Math.Clamp(RelativeCarsEachSide, 1, 6);
         StandingsMaxRows = Math.Clamp(StandingsMaxRows, 4, 40);
         if (FuelCalcMode is not ("Avg" or "Last" or "Max")) FuelCalcMode = "Avg";
@@ -134,13 +164,17 @@ public sealed class AppSettings
             PlaybackFile = "";
         InputsGraphSeconds = Math.Clamp(Fin(InputsGraphSeconds, 3.5), 1.0, 12.0);
         InputsGraphWidth = Math.Clamp(Fin(InputsGraphWidth, 240.0), 140.0, 460.0);
+        TrackMapRotation = ((TrackMapRotation % 360 + 360) % 360 + 45) / 90 % 4 * 90;
         AllowedMonitorDevices ??= new List<string>();
+        Hotkeys = ApexHUD.Core.Input.HotkeyMap.Normalize(Hotkeys);
         Widgets ??= CreateDefaultWidgets();
         foreach (var w in Widgets.Values)
         {
             if (w == null) continue;
-            w.Left = Fin(w.Left, 60);
-            w.Top = Fin(w.Top, 60);
+            // Far beyond any virtual screen (Windows coordinates stay within ±32k): a damaged or imported value must
+            // not reach Window.Left / Top; ClampToMonitorBounds then brings the widget on screen
+            w.Left = Math.Clamp(Fin(w.Left, 60), -50000, 50000);
+            w.Top = Math.Clamp(Fin(w.Top, 60), -50000, 50000);
             w.Scale = Math.Clamp(Fin(w.Scale, 1.0), 0.4, 3.0);
             w.Opacity = Math.Clamp(Fin(w.Opacity, 1.0), 0.25, 1.0);
             w.AnchorX = Math.Clamp(w.AnchorX, 0, 2);
@@ -208,6 +242,15 @@ public sealed class AppSettings
                 Top = Math.Max(24, (screenH - 185 * gs) / 2.0 + 30),
                 Scale = 1.0,
                 Opacity = 1.0
+            },
+            // New in Phase 2: off by default so existing layouts are not covered by a widget nobody placed
+            ["TrackMap"] = new()
+            {
+                Enabled = false,
+                Left = Math.Max(24, screenW - 250 * gs - 36),
+                Top = Math.Max(24, screenH - 260 * gs - 36),
+                Scale = 1.0,
+                Opacity = 1.0
             }
         };
     }
@@ -223,113 +266,50 @@ public sealed class AppSettings
         return layout;
     }
 
+    /// <summary>
+    /// Settings schema. 1 = files written before the schema field existed (≤ v1.3.0); 2 = Phase 2; 3 = layout
+    /// profiles. Migrations run on the JSON tree before deserialization (<see cref="SettingsPersistence"/>).
+    /// </summary>
+    public const int CurrentSchemaVersion = 3;
+    public int SchemaVersion { get; set; } = CurrentSchemaVersion;
+
+    /// <summary>Loads settings with migration, validation and recovery (see <see cref="SettingsPersistence.Load"/>).</summary>
     public static AppSettings Load()
     {
-        try
-        {
-            if (File.Exists(SettingsPath))
-            {
-                string json = File.ReadAllText(SettingsPath);
-                var loaded = JsonSerializer.Deserialize<AppSettings>(json);
-                if (loaded != null)
-                {
-                    if (string.IsNullOrWhiteSpace(loaded.UiSkin)) loaded.UiSkin = "IRacingNative";
-                    if (loaded.GlobalScale < 0.6) loaded.GlobalScale = DefaultGlobalScale();
-                    if (loaded.HudFontScale < 0.75 || loaded.HudFontScale > 1.4) loaded.HudFontScale = 1.05;
-                    if (loaded.BackgroundOpacity <= 0.0 && !json.Contains("BackgroundOpacity"))
-                        loaded.BackgroundOpacity = 0.62;
-                    if (!json.Contains("ShowOnlyWhenIRacingFocused")) loaded.ShowOnlyWhenIRacingFocused = true;
-                    if (!json.Contains("AutoCheckUpdates")) loaded.AutoCheckUpdates = true;
-                    if (!json.Contains("ShowCarBrandIcons")) loaded.ShowCarBrandIcons = true;
-                    if (!json.Contains("ShowRelativeHeader")) loaded.ShowRelativeHeader = true;
-                    if (!json.Contains("ShowRelativeCarNumber")) loaded.ShowRelativeCarNumber = true;
-                    if (!json.Contains("ShowRelativePaceDelta")) loaded.ShowRelativePaceDelta = true;
-                    if (!json.Contains("ShowStandingsHeader")) loaded.ShowStandingsHeader = true;
-                    if (!json.Contains("HideStandingsDuringQualify")) loaded.HideStandingsDuringQualify = true;
-                    if (!json.Contains("ShowStandingsCarNumber")) loaded.ShowStandingsCarNumber = true;
-                    if (!json.Contains("ShowStandingsIRating")) loaded.ShowStandingsIRating = true;
-                    if (!json.Contains("ShowStandingsPosDelta")) loaded.ShowStandingsPosDelta = true;
-                    if (!json.Contains("ShowStandingsTireCompound")) loaded.ShowStandingsTireCompound = true;
-                    if (!json.Contains("ShowInputsGraph")) loaded.ShowInputsGraph = true;
-                    if (!json.Contains("ShowInputsPedalBars")) loaded.ShowInputsPedalBars = true;
-                    if (!json.Contains("ShowInputsGearCluster")) loaded.ShowInputsGearCluster = true;
-                    if (!json.Contains("ShowInputsElectronics")) loaded.ShowInputsElectronics = true;
-                    if (!json.Contains("ShowInputsDeltaBar")) loaded.ShowInputsDeltaBar = true;
-                    if (!json.Contains("ShowInputsCornerSpeed")) loaded.ShowInputsCornerSpeed = true;
-                    if (string.IsNullOrWhiteSpace(loaded.UiFontFamily)) loaded.UiFontFamily = DefaultUiFont;
-                    if (string.IsNullOrWhiteSpace(loaded.MonoFontFamily)) loaded.MonoFontFamily = DefaultMonoFont;
-
-                    // One-time move to the Lab redesign: old default fonts (Segoe + Cascadia) -> Bahnschrift.
-                    if (!json.Contains("DesignVersion") || loaded.DesignVersion < CurrentDesignVersion)
-                    {
-                        if (loaded.UiFontFamily == "Segoe UI Variable Text") loaded.UiFontFamily = DefaultUiFont;
-                        if (loaded.MonoFontFamily == "Cascadia Mono") loaded.MonoFontFamily = DefaultMonoFont;
-                        loaded.DesignVersion = CurrentDesignVersion;
-                    }
-                    if (string.IsNullOrWhiteSpace(loaded.FuelCalcMode)) loaded.FuelCalcMode = "Avg";
-                    if (loaded.StandingsMaxRows < 4) loaded.StandingsMaxRows = 10;
-                    if (loaded.RelativeCarsEachSide < 1) loaded.RelativeCarsEachSide = 4;
-                    if (loaded.InputsGraphSeconds < 1.0 || loaded.InputsGraphSeconds > 12.0) loaded.InputsGraphSeconds = 3.5;
-                    if (loaded.InputsGraphWidth < 140.0 || loaded.InputsGraphWidth > 460.0) loaded.InputsGraphWidth = 240.0;
-
-                    loaded.Widgets ??= new Dictionary<string, WidgetLayout>();
-                    var defaults = CreateDefaultWidgets();
-                    foreach (var kv in defaults)
-                    {
-                        if (!loaded.Widgets.TryGetValue(kv.Key, out var existing) || existing == null)
-                            loaded.Widgets[kv.Key] = kv.Value;
-                    }
-                    if (!json.Contains("HideWhenNotDriving") && loaded.Widgets.TryGetValue("Inputs", out var inpLayout))
-                        inpLayout.HideWhenNotDriving = true;
-                    loaded.Sanitize();
-                    LastLoadProblem = null;
-                    return loaded;
-                }
-                BackupUnreadable("file contained JSON null");
-            }
-        }
-        catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException or NotSupportedException or InvalidOperationException)
-        {
-            // Never silently overwrite a damaged file: keep a copy for the user, then start from defaults
-            BackupUnreadable(ex.Message);
-        }
-        var fresh = new AppSettings();
-        fresh.Sanitize();
-        return fresh;
+        var result = SettingsPersistence.Load(SettingsPath);
+        LastLoadProblem = result.Problem;
+        return result.Settings;
     }
 
-    private static void BackupUnreadable(string reason)
-    {
-        LastLoadProblem = reason;
-        try
-        {
-            string backup = Path.Combine(Path.GetDirectoryName(SettingsPath)!, $"settings.corrupt-{DateTime.Now:yyyyMMdd-HHmmss}.json");
-            File.Copy(SettingsPath, backup, overwrite: true);
-            ApexHUD.Core.Diagnostics.Log.Error("Settings", $"settings.json unreadable ({reason}); backed up to {backup}, defaults loaded");
-        }
-        catch (Exception ex)
-        {
-            ApexHUD.Core.Diagnostics.Log.Error("Settings", $"settings.json unreadable ({reason}) and backup failed", ex);
-        }
-    }
-
+    /// <summary>Synchronous atomic save (shutdown, tests). Interactive changes go through <see cref="SettingsSaver"/>.</summary>
     public void Save()
     {
         try
         {
-            string? dir = Path.GetDirectoryName(SettingsPath);
-            if (!string.IsNullOrEmpty(dir))
-                Directory.CreateDirectory(dir);
-
-            string json = JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true });
-            // Atomic write: a crash mid-save must never leave truncated JSON (Load() would reset every layout)
-            string tmp = SettingsPath + ".tmp";
-            File.WriteAllText(tmp, json);
-            File.Move(tmp, SettingsPath, overwrite: true);
+            SettingsPersistence.WriteAtomic(SettingsPath, SettingsPersistence.Serialize(this));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             ApexHUD.Core.Diagnostics.Log.Warn("Settings", "Saving settings failed: " + ex.Message);
         }
+    }
+
+    /// <summary>Restores one setting (by property name) to its default value. False if the name is unknown.</summary>
+    public bool ResetToDefault(string propertyName)
+    {
+        if (propertyName is nameof(Widgets) or nameof(SchemaVersion) or nameof(Profiles) or nameof(ActiveProfile)) return false;
+        var p = typeof(AppSettings).GetProperty(propertyName);
+        if (p == null || !p.CanWrite || p.GetSetMethod() == null) return false;
+        p.SetValue(this, p.GetValue(new AppSettings()));
+        Sanitize();
+        return true;
+    }
+
+    /// <summary>Restores one widget's position/size/visibility to the defaults.</summary>
+    public void ResetWidget(string key)
+    {
+        var defaults = CreateDefaultWidgets();
+        if (defaults.TryGetValue(key, out var def)) Widgets[key] = def;
+        else Widgets.Remove(key);
     }
 }

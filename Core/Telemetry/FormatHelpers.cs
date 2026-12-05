@@ -22,8 +22,10 @@ public static class FormatHelpers
                 brush.Freeze();
                 return brush;
             }
-            catch
+            catch (Exception ex) when (ex is FormatException or NotSupportedException or ArgumentException)
             {
+                // Not a colour: the accent instead (cached, so this costs one log line per bad value)
+                ApexHUD.Core.Diagnostics.Log.Warn("Theme", "Not a colour: \"" + k + "\"");
                 var brush = new SolidColorBrush(Color.FromRgb(0xF2, 0xB8, 0x30));
                 brush.Freeze();
                 return brush;

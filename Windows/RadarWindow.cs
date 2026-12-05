@@ -9,8 +9,9 @@ using ApexHUD.Core.Theme;
 namespace ApexHUD.Windows;
 
 /// <summary>
-/// Racelab-grade minimalist proximity radar:
-/// Left/Right/3-Wide/Rear-closing arcs, live meter distance badge, dynamic fonts, and auto-hide when clear.
+/// Minimal proximity radar. The callout under it says where its information comes from: a solid red badge is the
+/// iRacing spotter (measured); an outlined badge with "≈" is an estimate from the change in along-track distance;
+/// REAR / AHEAD give the along-track distance to the nearest car in the same lane. Auto-hides when clear.
 /// </summary>
 public sealed class RadarWindow : OverlayWindowBase
 {
@@ -23,6 +24,7 @@ public sealed class RadarWindow : OverlayWindowBase
     private static readonly SolidColorBrush RedBg = FormatHelpers.GetFrozenBrush("#EBDC2626");
     private static readonly SolidColorBrush DarkText = FormatHelpers.GetFrozenBrush("#FF111318");
     private static readonly SolidColorBrush WhiteText = FormatHelpers.GetFrozenBrush("#FFF8FAFC");
+    private static readonly SolidColorBrush EstimateBg = FormatHelpers.GetFrozenBrush("#D0111318");
 
     public RadarWindow(AppSettings settings) : base("Radar", settings)
     {
@@ -94,7 +96,11 @@ public sealed class RadarWindow : OverlayWindowBase
                 SetCallout("2 RIGHT", RedBg, WhiteText);
                 break;
             default:
-                if (r.NearestBehindMeters < 12f)
+                if (r.Approach == RadarApproachKind.FastCarBehind)
+                    SetCallout($"FAST CAR BEHIND ≈{r.ApproachSeconds:0.0}s", EstimateBg, LabTheme.Gold, estimate: true);
+                else if (r.Approach == RadarApproachKind.SlowCarAhead)
+                    SetCallout($"SLOW CAR AHEAD ≈{r.ApproachSeconds:0.0}s", EstimateBg, LabTheme.Gold, estimate: true);
+                else if (r.NearestBehindMeters < 12f)
                     SetCallout($"REAR {r.NearestBehindMeters:0.0}m", GoldBg, DarkText);
                 else if (r.NearestAheadMeters < 10f)
                     SetCallout($"AHEAD {r.NearestAheadMeters:0.0}m", SlateBg, WhiteText);
@@ -110,11 +116,14 @@ public sealed class RadarWindow : OverlayWindowBase
             Opacity = layout.Opacity;
     }
 
-    private void SetCallout(string text, Brush bg, Brush fg)
+    private void SetCallout(string text, Brush bg, Brush fg, bool estimate = false)
     {
         _calloutText.Text = text;
         _calloutText.Foreground = fg;
         _calloutBadge.Background = bg;
+        // Estimates are outlined, never a solid block like a spotter call
+        _calloutBadge.BorderBrush = estimate ? fg : null;
+        _calloutBadge.BorderThickness = estimate ? new Thickness(1) : new Thickness(0);
         _calloutBadge.Visibility = Visibility.Visible;
     }
 }

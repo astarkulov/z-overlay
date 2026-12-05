@@ -1,0 +1,32 @@
+OK    recovery of the cut-off file — 1 file(s) recovered
+OK    playback starts — position 10.1 s
+OK    pause + seek to 75.5 s — position 75.500 s, seeks 1
+OK    the Hub opens on the overview — Обзор
+OK    overview: source, track, car and session from the snapshot — ФАЙЛ (пауза) • За рулём | воспроизведение на паузе | Simulated GP Circuit | Mercedes-AMG GT3 2020 | Гонка · круг 1 из 15 · официальная
+OK    overview: overlay, recording and health — Relative, Standings, Inputs, Fuel Strategy, Radar · на экране 0 из 5 | не закреплён — виджеты двигаются мышью · Ctrl+Shift+L | включена — ждёт live iRacing (сейчас выбран демо-источник) | ошибок нет · предупреждений: 1 (с запуска) | не работают: Скрыть / показать все виджеты: Ctrl+Shift+H уже занято другой программой — выбери другое сочетание | ЦП 0.1 % · память 225 МБ
+OK    overview: source switches and the profile list — 1 profile(s), selected Default
+OK    recordings list loads — 6 of 6 files
+OK    list shows parts, recovery and export — Simulated GP Circuit 01:59 1.5 МБ обезличена | Simulated GP Circuit 01:59 1.5 МБ завершена | Simulated Endurance Circuit 00:54 824 КБ восстановлена | Simulated Endurance Circuit · часть 3 00:29 470 КБ завершена | Simulated Endurance Circuit · часть 2 00:59 937 КБ завершена | Simulated Endurance Circuit 00:59 915 КБ завершена
+OK    panel shows the paused file — ПАУЗА · 01:15 / 01:59 · session-20261205-220803.ahtel
+OK    Hub ▶ plays — ВОСПРОИЗВЕДЕНИЕ, position 76.0 s
+OK    Hub ❚❚ pauses and holds — ПАУЗА, position 76.1 s
+OK    Hub seek bar seeks back to 30 s — position 30.000 s, seeks 2, 00:30 / 01:59
+OK    Hub ■ returns to the start — position 0.000 s, seeks 3
+OK    profile from a preset — 2 profiles, active Default, selected Multiclass
+OK    rule: race session + current car — sessions [Race], cars [mercedesamgevogt3], snapshot car mercedesamgevogt3
+OK    rename strips characters a file name cannot hold — Мультикласс гонка · Профиль «Multiclass» переименован в «Мультикласс гонка». Символы \ / : * ? " < > | и лишняя длина убраны.
+OK    duplicate — 3 profiles
+OK    activate makes the profile's layout live — active Мультикласс гонка; widgets on: Fuel,Radar,Relative,Standings,TrackMap (Default had Fuel,Inputs,Radar,Relative,Standings); Standings rows 8
+OK    diagnostics names no profile — 2 из 3 · пресет Multiclass · с правилами · автопереключение вкл.
+OK    a taken combination is shown — Ctrl+Shift+H уже занято другой программой — выбери другое сочетание
+OK    Ctrl+Alt+R assigned and registered — Ctrl+Alt+R · «Виджет Radar»: Ctrl+Alt+R — зарегистрировано в Windows.
+OK    a combination of another action is refused — «Открыть Hub»: Ctrl+Shift+L уже назначено на «Закрепить / открепить виджеты» — убери его там или выбери другое сочетание.
+OK    hotkeys are released while a box waits — 0 registered
+OK    Esc cancels and registers them again — 2 registered
+OK    a bare letter is refused — «Виджет Fuel»: F: нужен Ctrl или Alt (кроме F13–F24).
+OK    F13 needs no modifier — F13 · 3 registered
+OK    footer names the lock key — iRacing: Borderless Windowed • закрепить / открепить: Ctrl+Shift+L
+OK    overview switches the layout profile — active Default, 3 in the list
+OK    window-event hooks install — 3 of 3 hooks
+OK    a foreground change reaches the watcher — 1 events → 1 updates
+OK    diagnostics page filled — 5 sections

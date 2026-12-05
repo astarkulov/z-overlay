@@ -23,6 +23,13 @@
 
 > **Важное правило:** при каждом обновлении приложения всегда публикуем **новый версионированный релиз** на GitHub (`v1.1.12`, `v1.2.0` и т.д. с флагом `--latest`), прикрепляя **оба файла**: `dist\Z-Overlay-Setup-vX.Y.Z.exe` и `dist\ApexHUD.exe`. Старые теги не перезаписываем.
 
+> **CI и подписанные релизы:**
+> - `.github/workflows/ci.yml` собирает (Debug и Release, `-warnaserror`) и тестирует каждый push и PR в `main`.
+> - `.github/workflows/release.yml` по тегу `vX.Y.Z` делает шаги 2, 5 и 6 сам: собирает файлы, `SHA256SUMS.txt` и подписанный `release-manifest.json`, затем создаёт **черновик** релиза. Публикация остаётся ручной. Если релиз тега уже опубликован вручную (шаг 6), workflow только собирает и тестирует тег, а файлы оставляет в артефакте запуска.
+> - Релиз, созданный вручную командой `gh release create` из шага 6 без `release-manifest.json` и `.sig`, приложение покажет только как уведомление: автоустановки не будет.
+>
+> Подробности в [RELEASE_SIGNING.md](RELEASE_SIGNING.md).
+
 ### Шаг 1. Поднять версию в 4 файлах
 1. `ApexHUD.csproj` -> `<Version>X.Y.Z</Version>`
 2. `installer\Z-Overlay.iss` -> `#define MyAppVersion "X.Y.Z"`
@@ -100,7 +107,7 @@ gh release create vX.Y.Z "dist\Z-Overlay-Setup-vX.Y.Z.exe" "dist\ApexHUD.exe" --
    - Поэтому в `App.OnStartup` обязательно стоят **обе** пары: `Thread.CurrentThread.CurrentCulture/CurrentUICulture` и `DefaultThreadCurrentCulture/UICulture`.
 4. **Пустые круги в Practice / Qualifying (`CarIdxBestLapTime == -1`):**
    - iRacing сбрасывает `CarIdxBestLapTime` в `-1`, когда машина заезжает в боксы.
-   - Поэтому и `IRacingSdkReader.BuildStandings`, и `CornerSpeedTracker` подтягивают запасной `FastestTime` из YAML `SessionInfo -> Sessions -> ResultsPositions`.
+   - Поэтому `SnapshotBuilder.BuildStandings` подтягивает запасной `FastestTime` из YAML `SessionInfo -> Sessions -> ResultsPositions`. (`CornerSpeedTracker` с фазы 2 работает только по своим кругам и `FastestTime` не использует.)
 5. **Оффскрин-рендер WPF (`ScreenshotExporter`):**
    - `RenderTargetBitmap.Render(child)` учитывает смещение `child` внутри родителя (`WrapPanel` давал чёрные кадры для 2–5 виджетов). Всегда рендерить через `VisualBrush(host)` в `DrawingVisual` с `Rect(0, 0, w, h)`.
    - Для записи реальных `DoubleAnimation` (слайды/вспышки `Standings`) хост должен быть примонтирован в показанное offscreen-окно (`Left = -24000`, `ShowInTaskbar = false`, `ShowActivated = false`) с прокачкой `DispatcherFrame`.
@@ -111,11 +118,9 @@ gh release create vX.Y.Z "dist\Z-Overlay-Setup-vX.Y.Z.exe" "dist\ApexHUD.exe" --
 
 ## 4. Идеи для следующих сессий (бэклог)
 
-Если захочется развивать Z-Overlay дальше:
-- **Track Map (карта трассы)** — построение контура трассы по координатам/секторам + цветные точки машин по классам и жёлтые зоны флагов.
+Если захочется развивать Z-Overlay дальше. Уже сделано и убрано из списка: проверка обновлений, а в фазе 2 — карта трассы, профили раскладки с автосменой по машине и настраиваемые горячие клавиши (см. CHANGELOG.md).
+- **Per-monitor DPI** — `app.manifest` с PerMonitorV2 и обработка `WM_DPICHANGED`. Главный незакрытый P1 (KNOWN_LIMITATIONS.md); проверять нужно на мониторах с разным масштабом.
+- **Track Map: жёлтые зоны флагов** — подсветка участков под жёлтым поверх выученной карты.
 - **Tires & Brakes** — температуры и износ шин (`LF/RF/LR/RR`), давление, температура тормозов/воды/масла (где доступно в IRSDK).
 - **Pit Stop Helper** — отсчёт дистанции до своего бокса (полоса торможения в пит-боксе + таймер стоянки).
-- **Автопроверка обновлений** — лёгкий запрос к GitHub Releases API при запуске с ненавязчивым бейджем в Control Hub («Доступна версия vX.Y.Z»).
-- **Профили раскладки под машины** — автоматическое переключение раскладки виджетов в зависимости от текущей машины/класса (GT3 / Formula / Oval).
-- **Настраиваемый хоткей Lock/Unlock** — возможность выбрать свою комбинацию вместо фиксированного `Ctrl + Shift + L`.
 - **Head-to-Head / Battle Box** — компактный блок сравнения темпа с машиной прямо спереди и сзади.

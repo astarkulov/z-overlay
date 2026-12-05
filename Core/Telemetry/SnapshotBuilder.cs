@@ -5,6 +5,7 @@ using System.Linq;
 using ApexHUD.Core.Diagnostics;
 using ApexHUD.Core.Telemetry.Engines;
 using ApexHUD.Core.Telemetry.Sdk;
+using ApexHUD.Core.Telemetry.TrackMap;
 
 namespace ApexHUD.Core.Telemetry;
 
@@ -12,6 +13,12 @@ public sealed class BuildOptions
 {
     public double FuelMarginLaps { get; set; } = 0.5;
     public string FuelCalcMode { get; set; } = "Avg";
+    /// <summary>User refuel flow (L/s); 0 = use measured rates only.</summary>
+    public float FuelRefuelRateLps { get; set; }
+    /// <summary>The series adds a lap after the leader's first crossing past zero in timed races.</summary>
+    public bool FuelTimedRaceExtraLap { get; set; }
+    /// <summary>Remember refuel flow measured in pit service. Only for live iRacing (recordings and the simulator are not real stops).</summary>
+    public bool LearnRefuelRate { get; set; }
     public int RelativeCarsEachSide { get; set; } = 4;
     public int StandingsMaxRows { get; set; } = 10;
     /// <summary>
@@ -19,6 +26,11 @@ public sealed class BuildOptions
     /// Fast channels (inputs, fuel, radar) are processed every frame. Tests use 1.
     /// </summary>
     public int HeavyIntervalFrames { get; set; } = 4;
+    /// <summary>
+    /// Learn the track outline from the player's laps. Only for live iRacing: recordings may be edited or
+    /// synthetic, and the simulator does not produce real geometry. A stored map is still shown for any source.
+    /// </summary>
+    public bool LearnTrackMap { get; set; }
 }
 
 /// <summary>
@@ -36,14 +48,29 @@ public sealed class SnapshotBuilder
     private const int SessionStateCheckered = 5;
 
     private readonly FuelTracker _fuelTracker = new();
+    private readonly LapPaceTracker _paces = new();
+    private readonly RadarEngine _radar = new();
+    /// <summary>Refuel rates per car (null = none stored or learned).</summary>
+    public RefuelRateStore? RefuelRates { get; set; }
     private readonly CornerSpeedTracker _cornerTracker = new();
+    private readonly RaceTimingTracker _timing = new();
+    private readonly RelativeGapModel _gapModel;
+
+    public SnapshotBuilder() => _gapModel = new RelativeGapModel(_timing);
+
+    private readonly PitStateTracker _pits = new();
+
+    /// <summary>Track map learner owned by the telemetry service (null = no track map). Telemetry thread only.</summary>
+    public TrackMapLearner? MapLearner { get; set; }
+    private bool _mapLearning;
+    private List<TrackMapCar> _mapCars = new();
 
     // Per-session counters
-    private readonly int[] _pitStops = new int[MaxCars];
-    private readonly int[] _lastPitLap = new int[MaxCars];
     private readonly int[] _startClassPos = new int[MaxCars];
-    private readonly bool[] _prevOnPitRoad = new bool[MaxCars];
-    private bool _pitStateSeeded;
+
+    // Which entry each CarIdx belongs to (the team in team racing, otherwise the driver). iRacing reuses a CarIdx
+    // when someone leaves and another joins; the newcomer must not inherit the previous car's history. 0 = unknown.
+    private readonly long[] _carIdentity = new long[MaxCars];
 
     // Live race order
     private readonly int[] _liveClassPos = new int[MaxCars];
@@ -78,6 +105,7 @@ public sealed class SnapshotBuilder
     private List<StandingsClassGroup> _standings = new();
     private List<RelativeEntry> _relative = new();
     private int _overallSof;
+    private bool _overallSofPartial;
 
     // Diagnostics
     private readonly Stopwatch _sw = new();
@@ -87,22 +115,73 @@ public sealed class SnapshotBuilder
 
     public YamlSessionMeta Meta => _meta;
 
-    /// <summary>Feeds the SessionInfo YAML. Parsed only when <paramref name="version"/> changes.</summary>
+    // SessionInfo retry state: a version that could not be read or parsed is retried with a growing
+    // frame interval (1, 2, 4 … 64 frames) and given up after MaxYamlAttempts; a new version starts over.
+    private const int MaxYamlAttempts = 8;
+    private int _yamlPendingVersion = int.MinValue;
+    private int _yamlAttempts;
+    private int _yamlWaitFrames;
+
+    /// <summary>
+    /// Feeds the SessionInfo YAML. Parsed only when <paramref name="version"/> changes. Tracks three versions
+    /// (see <see cref="PipelineDiagnostics"/>): observed (latest seen), parsed (last parsed OK) and active (in use).
+    /// An unreadable or invalid YAML never replaces good metadata and is never marked as processed.
+    /// </summary>
     public void UpdateSessionInfo(int version, Func<string> getYaml)
     {
+        Diagnostics.YamlObservedVersion = version;
         if (version == _metaVersion) return;
-        string yaml = getYaml();
-        if (string.IsNullOrWhiteSpace(yaml)) return; // keep previous, retry next frame
-        try
+
+        if (version != _yamlPendingVersion)
         {
-            _meta = IRacingYamlParser.Parse(yaml);
-            _metaVersion = version;
+            _yamlPendingVersion = version;
+            _yamlAttempts = 0;
+            _yamlWaitFrames = 0;
         }
-        catch (Exception ex)
+        else if (_yamlAttempts >= MaxYamlAttempts) return; // gave up on this version; a new one starts over
+        if (_yamlWaitFrames > 0) { _yamlWaitFrames--; return; }
+
+        string yaml = getYaml();
+        string? problem = null;
+        YamlSessionMeta? parsed = null;
+        if (string.IsNullOrWhiteSpace(yaml))
         {
-            // Malformed SessionInfo: keep the previous metadata instead of dropping the connection
-            Log.Error("YAML", "SessionInfo parse failed (keeping previous metadata)", ex);
+            Diagnostics.YamlTornReads++;
+            problem = "SessionInfo unavailable or changed while reading";
+        }
+        else
+        {
+            try
+            {
+                parsed = IRacingYamlParser.Parse(yaml);
+                problem = IRacingYamlParser.Validate(yaml, parsed);
+            }
+            catch (Exception ex)
+            {
+                problem = "parse error: " + ex.Message;
+            }
+        }
+
+        if (problem == null && parsed != null)
+        {
+            ApplyIdentityChanges(parsed);
+            _meta = parsed;
             _metaVersion = version;
+            Diagnostics.YamlParsedVersion = version;
+            Diagnostics.YamlActiveVersion = version;
+            _yamlAttempts = 0;
+            _yamlWaitFrames = 0;
+            return;
+        }
+
+        _yamlAttempts++;
+        _yamlWaitFrames = Math.Min(64, 1 << Math.Min(6, _yamlAttempts - 1));
+        if (parsed != null || _yamlAttempts >= 3)
+        {
+            Diagnostics.YamlParseFailures++;
+            Diagnostics.YamlLastError = $"v{version}: {problem}";
+            if (_yamlAttempts == 1 || _yamlAttempts >= MaxYamlAttempts)
+                Log.Warn("YAML", $"SessionInfo v{version} rejected ({problem}); attempt {_yamlAttempts}/{MaxYamlAttempts}, keeping v{Diagnostics.YamlActiveVersion}");
         }
     }
 
@@ -132,28 +211,38 @@ public sealed class SnapshotBuilder
         _sessionKey = (int.MinValue, int.MinValue, int.MinValue);
         _lastTick = int.MinValue;
         _lastFocusIdx = -2;
+        Array.Clear(_carIdentity);
+        _fuelTracker.Reset();
+        _cornerTracker.Reset();
         ResetSessionState();
     }
 
+    /// <summary>
+    /// Per-session state. Fuel statistics are NOT part of it: burn per lap belongs to the car and track, so it
+    /// survives practice → qualifying → race of one event (reset on a new event or source).
+    /// </summary>
     private void ResetSessionState()
     {
-        _fuelTracker.Reset();
-        _cornerTracker.Reset();
-        Array.Clear(_pitStops);
-        Array.Clear(_lastPitLap);
+        _paces.Reset();
+        _radar.Reset();
+        _timing.Reset();
+        _gapModel.Reset();
+        _pits.Reset();
         Array.Clear(_startClassPos);
-        Array.Clear(_prevOnPitRoad);
         Array.Clear(_hasPrevLapRel);
         Array.Clear(_lapRelHeld);
         Array.Clear(_irDelta);
         Array.Clear(_hasIrDelta);
-        _pitStateSeeded = false;
         Array.Clear(_liveClassPos);
         Array.Clear(_lastProgress);
         Array.Clear(_progressHold);
         _standings = new List<StandingsClassGroup>();
         _relative = new List<RelativeEntry>();
+        _mapCars = new List<TrackMapCar>();
+        if (_mapLearning) MapLearner?.ResetLap();
+        _mapLearning = false;
         _overallSof = 0;
+        _overallSofPartial = false;
         _frameIndex = 0;
     }
 
@@ -189,6 +278,12 @@ public sealed class SnapshotBuilder
         var key = (_meta.SubSessionId, _meta.SessionId, sessionNum);
         if (key != _sessionKey)
         {
+            bool newEvent = key.Item1 != _sessionKey.Sub || key.Item2 != _sessionKey.Sess;
+            if (newEvent)
+            {
+                _fuelTracker.Reset();
+                _cornerTracker.Reset(); // the reference lap belongs to the car and track of one event
+            }
             if (_sessionKey.Num != int.MinValue)
                 Log.Info("Session", $"Session changed {_sessionKey} -> {key}: per-session state reset");
             _sessionKey = key;
@@ -214,10 +309,17 @@ public sealed class SnapshotBuilder
         f.ReadFloatArray("CarIdxEstTime", _carEstTime);
         f.ReadFloatArray("CarIdxF2Time", _carF2Time);
         f.ReadFloatArray("CarIdxLastLapTime", _carLastLap);
+        _paces.Update(_carLastLap);
         f.ReadFloatArray("CarIdxBestLapTime", _carBestLap);
         f.ReadBoolArray("CarIdxOnPitRoad", _carOnPitRoad);
         f.ReadIntArray("CarIdxTrackSurface", _carTrackSurface, -1);
         f.ReadIntArray("CarIdxTireCompound", _carTireCompound, -1);
+        double sessionTime = f.ReadDouble("SessionTime");
+        _timing.Update(sessionTime, _carLap, _carLapDistPct, _carTrackSurface);
+        LearnClassProfiles();
+        _pits.Update(sessionTime, _carTrackSurface, _carOnPitRoad, _carLap, _carLapDistPct, _meta.TrackLengthMeters,
+            new PlayerPitInputs(playerIdx, isInGarage, f.ReadBool("PitstopActive"), f.ReadFloat("PlayerCarTowTime"),
+                f.Has("PlayerCarInPitStall") ? f.ReadBool("PlayerCarInPitStall") : null));
 
         bool playerIsSpectator = playerIdx < 0 || playerIdx >= MaxCars
             || (_meta.DriversByIdx.TryGetValue(playerIdx, out var pmeta) && pmeta.IsSpectator == 1);
@@ -230,7 +332,7 @@ public sealed class SnapshotBuilder
             heavy = true; // camera switched: rebuild relative immediately
         }
 
-        TrackPitStops();
+        SeedStartPositions();
 
         // Inputs + in-car electronics (BB / TC / ABS) + live lap delta
         float rawClutch = f.ReadFloat("Clutch", 1f);
@@ -239,19 +341,20 @@ public sealed class SnapshotBuilder
         float absSet = f.ReadFloat("dcABS", -1f);
         bool deltaOk = f.ReadBool("LapDeltaToBestLap_OK");
         float lapDelta = deltaOk ? f.ReadFloat("LapDeltaToBestLap") : 0f;
-        double sessionTime = f.ReadDouble("SessionTime");
         float playerSpeedMs = Finite0(f.ReadFloat("Speed"));
         float playerThrottle = Math.Clamp(f.ReadFloat("Throttle"), 0f, 1f);
         float playerBrake = Math.Clamp(f.ReadFloat("Brake"), 0f, 1f);
         float playerSteerRad = f.ReadFloat("SteeringWheelAngle");
-        int playerClassId = _meta.DriversByIdx.TryGetValue(playerIdx, out var plMeta) ? plMeta.CarClassId : 0;
 
-        _meta.SessionResultsByNum.TryGetValue(sessionNum, out var yamlResults);
-        var recentCorners = isDriving
-            ? _cornerTracker.Update(sessionTime, playerIdx, playerClassId, playerSpeedMs, playerBrake, playerThrottle,
-                playerSteerRad, lapDistPct, isOnTrack && !onPitRoad, _meta.TrackLengthMeters, _carLapDistPct,
-                _carBestLap, _carTrackSurface, _carOnPitRoad, _meta.DriversByIdx, yamlResults)
-            : new List<CornerSpeedRecord>();
+        // Corner minimum speeds: own laps only, real Speed channel. A pass counts as comparable on the racing
+        // surface only — not off track, not on pit road, not under a yellow or a caution.
+        const SessionFlagMask yellowMask = SessionFlagMask.Yellow | SessionFlagMask.YellowWaving | SessionFlagMask.Caution | SessionFlagMask.CautionWaving;
+        int playerSurface = f.ReadInt("PlayerTrackSurface", int.MinValue);
+        if (playerSurface == int.MinValue) playerSurface = playerIdx is >= 0 and < MaxCars ? _carTrackSurface[playerIdx] : -1;
+        bool cornerClean = playerSurface == 3 && !onPitRoad
+            && ((SessionFlagMask)f.ReadUInt("SessionFlags") & yellowMask) == 0;
+        var recentCorners = _cornerTracker.Update(sessionTime, lapDistPct, f.ReadFloat("Speed", float.NaN), isDriving, cornerClean,
+            _meta.TrackLengthMeters);
 
         var inputs = new InputTelemetry
         {
@@ -283,6 +386,7 @@ public sealed class SnapshotBuilder
 
         // Fuel (player car only — iRacing does not expose opponents' fuel)
         double timeRemain = f.ReadDouble("SessionTimeRemain", double.NaN);
+        // Allowed tank = physical × series restriction; verified on 319 real recordings (never exceeded, reached in 165)
         float tank = _meta.DriverCarFuelMaxLtr * _meta.DriverCarMaxFuelPct;
         var fuelSample = new FuelSample
         {
@@ -292,26 +396,40 @@ public sealed class SnapshotBuilder
             LapDistPct = lapDistPct,
             IsOnTrack = isDriving,
             IsOnPitRoad = onPitRoad,
+            PitServiceActive = f.ReadBool("PitstopActive"),
             SessionTime = sessionTime,
+            SessionNum = sessionNum,
             SessionState = sessionState,
             Flags = flags,
             SessionLapsRemain = f.ReadInt("SessionLapsRemainEx", 32767),
             SessionTimeRemain = timeRemain,
-            ReferenceLapSec = _meta.DriverCarEstLapTime,
+            ReferenceLapSec = ClassLap(playerIdx),
             IsRaceSession = isRaceSession
         };
-        var fuel = _fuelTracker.Update(fuelSample, opt.FuelMarginLaps, opt.FuelCalcMode);
+        if (isRaceSession && !playerIsSpectator) FillRaceLeader(ref fuelSample, playerIdx);
+        if (!isRaceSession && !playerIsSpectator) FillRacePlan(ref fuelSample, sessionNum, playerIdx);
+        string carPath = playerIdx >= 0 && _meta.DriversByIdx.TryGetValue(playerIdx, out var carMeta) ? carMeta.CarPath : "";
+        var fuel = _fuelTracker.Update(fuelSample, new FuelOptions(opt.FuelMarginLaps, opt.FuelCalcMode, opt.FuelRefuelRateLps,
+            StoredRefuelRate(carPath), opt.FuelTimedRaceExtraLap));
+        fuel.PhysicalTankLiters = _meta.DriverCarFuelMaxLtr;
+        if (_fuelTracker.TakeNewRefuelMeasurement(out float measuredRate))
+        {
+            Log.Info("Fuel", $"Refuel flow measured: {measuredRate:0.00} L/s");
+            if (opt.LearnRefuelRate) RefuelRates?.Record(carPath, measuredRate);
+        }
 
         if (heavy)
         {
             if (isRaceSession) ComputeRaceClassPositions(sessionState, sessionNum);
             else Array.Clear(_liveClassPos);
 
-            _standings = BuildStandings(focusIdx, sessionNum, opt.StandingsMaxRows, isRaceSession, sessionState, out _overallSof);
+            _standings = BuildStandings(focusIdx, sessionNum, opt.StandingsMaxRows, isRaceSession, sessionState, out _overallSof, out _overallSofPartial);
             _relative = BuildRelative(focusIdx, opt.RelativeCarsEachSide, isRaceSession);
+            if (MapLearner != null) _mapCars = BuildTrackMapCars(focusIdx, isRaceSession);
         }
+        UpdateTrackMap(f, opt, sessionTime, lapDistPct, currentLap, isOnTrack, isDriving, onPitRoad);
 
-        var radar = BuildRadar(f, playerIdx, isDriving);
+        var radar = BuildRadar(f, playerIdx, isDriving, onPitRoad, sessionTime);
 
         int totalLaps = f.ReadInt("SessionLapsTotal");
         if (totalLaps >= 30000 || totalLaps < 0) totalLaps = 0;
@@ -329,6 +447,7 @@ public sealed class SnapshotBuilder
             FocusCarIdx = focusIdx,
             PlayerCarIdx = playerIdx,
             TimestampUtc = DateTime.UtcNow,
+            SessionTimeSeconds = sessionTime,
             Session = new SessionHeaderTelemetry
             {
                 TrackName = string.IsNullOrWhiteSpace(_meta.TrackDisplayName) ? "iRacing" : _meta.TrackDisplayName,
@@ -344,9 +463,13 @@ public sealed class SnapshotBuilder
                 Incidents = f.ReadInt("PlayerCarMyIncidentCount"),
                 IncidentLimit = _meta.IncidentLimit,
                 OverallSof = _overallSof,
+                OverallSofIsPartial = _overallSofPartial,
+                IsOfficial = _meta.IsOfficial,
                 TrackTempC = f.Has("TrackTempCrew") ? f.ReadFloat("TrackTempCrew") : f.ReadFloat("TrackTemp", float.NaN),
                 AirTempC = f.ReadFloat("AirTemp", float.NaN),
                 IsWetTrack = wetness >= 2,
+                PlayerCarPath = carPath,
+                PlayerCarName = playerIdx >= 0 && _meta.DriversByIdx.TryGetValue(playerIdx, out var carName) ? carName.CarScreenName : "",
                 Flags = flags
             },
             Inputs = inputs,
@@ -354,8 +477,79 @@ public sealed class SnapshotBuilder
             Relative = _relative,
             Standings = _standings,
             Radar = radar,
+            TrackMap = MapLearner?.Map,
+            TrackMapStatus = MapLearner == null ? ""
+                : MapLearner.Map != null ? ""
+                : opt.LearnTrackMap ? MapLearner.StatusText
+                : "No map for this track yet. It is learned from your own clean laps in live iRacing.",
+            TrackMapCars = _mapCars,
             Diagnostics = Diagnostics
         };
+    }
+
+    /// <summary>
+    /// Feeds the player's own samples to the map learner while driving live (never other cars, replays or
+    /// spectating: only the player's car has speed and heading channels). A stored map is shown for any source.
+    /// </summary>
+    private void UpdateTrackMap(TelemetryFrame f, BuildOptions opt, double sessionTime, float lapDistPct, int lap,
+        bool isOnTrack, bool isDriving, bool onPitRoad)
+    {
+        var learner = MapLearner;
+        if (learner == null) return;
+        learner.SetTrack(_meta.TrackId, _meta.TrackConfigName, _meta.TrackLengthMeters);
+        if (opt.LearnTrackMap && isDriving)
+        {
+            learner.Add(new TrackMapSample
+            {
+                SessionTime = sessionTime,
+                LapDistPct = lapDistPct,
+                Lap = lap,
+                Speed = f.ReadFloat("Speed"),
+                YawNorth = f.ReadFloat("YawNorth"),
+                VelocityX = f.Has("VelocityX") ? f.ReadFloat("VelocityX") : float.NaN,
+                VelocityY = f.Has("VelocityY") ? f.ReadFloat("VelocityY") : float.NaN,
+                Pitch = f.Has("Pitch") ? f.ReadFloat("Pitch") : float.NaN,
+                OnPitRoad = onPitRoad,
+                TrackSurface = f.ReadInt("PlayerTrackSurface", -1),
+                IsOnTrack = isOnTrack,
+                TowTime = f.ReadFloat("PlayerCarTowTime")
+            });
+            _mapLearning = true;
+        }
+        else if (_mapLearning)
+        {
+            learner.ResetLap(); // left the car / replay / source changed: the lap in progress is not usable
+            _mapLearning = false;
+        }
+    }
+
+    /// <summary>Cars in the world for the track map, placed by lap fraction (pace car and spectators excluded).</summary>
+    private List<TrackMapCar> BuildTrackMapCars(int focusIdx, bool isRaceSession)
+    {
+        var list = new List<TrackMapCar>(MaxCars);
+        bool focusValid = focusIdx >= 0 && focusIdx < MaxCars && _carLapDistPct[focusIdx] >= 0f;
+        foreach (var meta in _meta.DriversByIdx.Values)
+        {
+            int idx = meta.CarIdx;
+            if (idx < 0 || idx >= MaxCars || meta.CarIsPaceCar == 1 || meta.IsSpectator == 1) continue;
+            float pct = _carLapDistPct[idx];
+            if (pct < 0f || _carTrackSurface[idx] == -1) continue;
+            int classPos = isRaceSession && _liveClassPos[idx] > 0 ? _liveClassPos[idx] : _carClassPosition[idx];
+            int rel = 0;
+            if (isRaceSession && focusValid && idx != focusIdx)
+                rel = (int)RelativeCalculator.ComputeLapRelation(_carLap[focusIdx], _carLapDistPct[focusIdx], _carLap[idx], pct);
+            list.Add(new TrackMapCar
+            {
+                CarIdx = idx,
+                LapDistPct = pct,
+                ClassColorHex = meta.CarClassColorHex,
+                IsPlayer = idx == focusIdx,
+                IsLeader = classPos == 1,
+                IsOnPitRoad = _carOnPitRoad[idx],
+                LapRelation = Math.Sign(rel)
+            });
+        }
+        return list;
     }
 
     /// <summary>Relative follows the player while driving, otherwise the camera car (spectating, replay, garage TV).</summary>
@@ -379,26 +573,61 @@ public sealed class SnapshotBuilder
         return ConnectionState.InSession;
     }
 
-    private void TrackPitStops()
+    /// <summary>Starting-position fallback (no grid in SessionInfo): the first class position iRacing reports.</summary>
+    private void SeedStartPositions()
     {
-        // Pit entries, stint start (lap at pit EXIT) and starting class position baseline. The first frame after
-        // connect / session change only seeds the pit-road state so cars already in their stall are not counted.
         for (int i = 0; i < MaxCars; i++)
-        {
             if (_startClassPos[i] == 0 && _carClassPosition[i] > 0)
                 _startClassPos[i] = _carClassPosition[i];
+    }
 
-            if (_pitStateSeeded)
-            {
-                if (_carOnPitRoad[i] && !_prevOnPitRoad[i] && _carLap[i] > 0)
-                    _pitStops[i]++;
-                // On most tracks S/F is inside the pit lane, so the lap at entry != out-lap: use the lap at exit
-                if (!_carOnPitRoad[i] && _prevOnPitRoad[i] && _carLap[i] > 0)
-                    _lastPitLap[i] = _carLap[i];
-            }
-            _prevOnPitRoad[i] = _carOnPitRoad[i];
+    /// <summary>
+    /// Entry identity of a SessionInfo driver row: the team in team racing (a driver swap keeps the car's history),
+    /// otherwise the driver. AI and rows without IDs fall back to name + car number (only compared, never logged).
+    /// </summary>
+    private static long IdentityOf(YamlDriverMeta d, bool teamRacing)
+    {
+        if (teamRacing && d.TeamId > 0) return (1L << 40) | (uint)d.TeamId;
+        if (d.UserId > 0 && !d.IsAi) return (2L << 40) | (uint)d.UserId;
+        return (3L << 40) | (uint)StringComparer.Ordinal.GetHashCode(d.UserName + "\u0001" + d.CarNumber);
+    }
+
+    /// <summary>
+    /// Called with every accepted SessionInfo before it replaces the current one: a CarIdx that now belongs to a
+    /// different entry loses everything accumulated for the previous one (timing, pit history, start position).
+    /// A different event (subsession / session id) is not compared: its state is reset by the session key anyway.
+    /// </summary>
+    private void ApplyIdentityChanges(YamlSessionMeta next)
+    {
+        bool sameEvent = _meta.SubSessionId == next.SubSessionId && _meta.SessionId == next.SessionId;
+        foreach (var d in next.DriversByIdx.Values)
+        {
+            int i = d.CarIdx;
+            if ((uint)i >= MaxCars) continue;
+            long id = IdentityOf(d, next.IsTeamRacing);
+            long old = _carIdentity[i];
+            _carIdentity[i] = id;
+            if (!sameEvent || old == 0 || old == id) continue;
+            ResetCarState(i);
+            Diagnostics.CarIdxReassignments++;
+            Log.Info("Session", $"CarIdx {i} now belongs to another entry: its timing, pit and position history was reset");
         }
-        _pitStateSeeded = true;
+    }
+
+    /// <summary>Forgets everything accumulated about one car.</summary>
+    private void ResetCarState(int i)
+    {
+        _timing.ResetCar(i);
+        _pits.ResetCar(i);
+        _paces.ResetCar(i);
+        _startClassPos[i] = 0;
+        _liveClassPos[i] = 0;
+        _lastProgress[i] = 0;
+        _progressHold[i] = 0;
+        _irDelta[i] = 0;
+        _hasIrDelta[i] = false;
+        _hasPrevLapRel[i] = false;
+        _lapRelHeld[i] = 0;
     }
 
     /// <summary>1-based starting class position: QualifyResultsInfo grid, else results of the last qualifying session.</summary>
@@ -426,6 +655,14 @@ public sealed class SnapshotBuilder
     /// </summary>
     private double GetRaceProgress(int idx)
     {
+        // Cars moving in the world: the timing tracker's continuous progress (S/F glitches already bridged), so the
+        // order and the measured gaps use exactly the same positions.
+        if (_timing.TryProgress(idx, out double tracked, out _))
+        {
+            _progressHold[idx] = 0;
+            _lastProgress[idx] = tracked;
+            return tracked;
+        }
         float pct = _carLapDistPct[idx];
         double raw = pct >= 0f && _carLap[idx] >= 0
             ? _carLap[idx] + pct
@@ -484,10 +721,11 @@ public sealed class SnapshotBuilder
             : $"Car #{meta.CarNumber}";
 
     private List<StandingsClassGroup> BuildStandings(int focusIdx, int sessionNum, int maxRows, bool isRaceSession,
-        int sessionState, out int overallSof)
+        int sessionState, out int overallSof, out bool overallSofPartial)
     {
         var activeDrivers = new List<StandingsEntry>(MaxCars);
         var knownIRatings = new List<int>(MaxCars);
+        var aiCars = new HashSet<int>();
         Array.Clear(_hasIrDelta);
         _meta.SessionResultsByNum.TryGetValue(sessionNum, out var yamlResults);
 
@@ -498,15 +736,19 @@ public sealed class SnapshotBuilder
                 continue;
 
             if (meta.IRating > 0) knownIRatings.Add(meta.IRating);
+            if (meta.IsAi) aiCars.Add(idx);
 
             YamlSessionResult? yRes = null;
             yamlResults?.TryGetValue(idx, out yRes);
 
+            int officialClassPos = _carClassPosition[idx] > 0
+                ? _carClassPosition[idx]
+                : (yRes != null && yRes.ClassPosition >= 0 ? yRes.ClassPosition + 1 : 0);
+            bool positionIsLive = isRaceSession && _liveClassPos[idx] > 0
+                && sessionState >= SessionStateRacing && sessionState < SessionStateCheckered;
             int classPos = isRaceSession && _liveClassPos[idx] > 0
                 ? _liveClassPos[idx]
-                : _carClassPosition[idx] > 0
-                    ? _carClassPosition[idx]
-                    : (yRes != null && yRes.ClassPosition >= 0 ? yRes.ClassPosition + 1 : 99);
+                : officialClassPos > 0 ? officialClassPos : 99;
             int overallPos = _carPosition[idx] > 0
                 ? _carPosition[idx]
                 : (yRes != null && yRes.Position > 0 ? yRes.Position : 99);
@@ -519,7 +761,7 @@ public sealed class SnapshotBuilder
                 : (yRes != null && yRes.LastTime > 10f ? yRes.LastTime : 0f);
 
             var (tireCode, tireColor) = MapTireCompound(_carTireCompound[idx]);
-            int stintLaps = _carOnPitRoad[idx] ? 0 : Math.Max(0, _carLap[idx] - _lastPitLap[idx]);
+            int stintLaps = _pits.InPits(idx) ? 0 : Math.Max(0, _carLap[idx] - _pits.StintStartLap(idx));
             int startPos = isRaceSession ? GetGridClassPos(idx, sessionNum) : 0;
             if (startPos <= 0) startPos = _startClassPos[idx];
             int posDelta = (startPos > 0 && classPos > 0 && classPos < 99) ? (startPos - classPos) : 0;
@@ -528,6 +770,8 @@ public sealed class SnapshotBuilder
             {
                 CarIdx = idx,
                 ClassPosition = classPos,
+                OfficialClassPosition = officialClassPos,
+                PositionIsLive = positionIsLive,
                 OverallPosition = overallPos,
                 PosDelta = posDelta,
                 CarNumber = meta.CarNumber,
@@ -539,7 +783,6 @@ public sealed class SnapshotBuilder
                 LicenseText = meta.LicString,
                 LicenseColorHex = meta.LicColorHex,
                 IRating = meta.IRating,
-                GapToLeaderSeconds = float.IsFinite(_carF2Time[idx]) ? Math.Max(0f, _carF2Time[idx]) : 0f, // NaN never reaches the UI
                 LapsCompleted = Math.Max(0, _carLapCompleted[idx]),
                 LastLapSeconds = lastLap,
                 BestLapSeconds = bestLap,
@@ -548,11 +791,17 @@ public sealed class SnapshotBuilder
                 StintLaps = stintLaps,
                 IsPlayer = idx == focusIdx,
                 IsOnPitRoad = _carOnPitRoad[idx],
-                PitStops = _pitStops[idx]
+                PitStops = _pits.Stops(idx),
+                DriveThroughs = _pits.DriveThroughs(idx),
+                TowsOrResets = _pits.TowsOrResets(idx),
+                PitPhase = _pits.Phase(idx),
+                LastPitVisit = _pits.LastVisit(idx),
+                LastStopSeconds = (float)_pits.LastStopSeconds(idx)
             });
         }
 
         overallSof = IRatingEstimator.CalculateSof(knownIRatings);
+        overallSofPartial = knownIRatings.Count > 0 && knownIRatings.Count < activeDrivers.Count;
 
         var groups = new List<StandingsClassGroup>();
         int focusClassId = _meta.DriversByIdx.TryGetValue(focusIdx, out var pm) ? pm.CarClassId : -1;
@@ -585,18 +834,24 @@ public sealed class SnapshotBuilder
                     ordered[i].ClassPosition = i + 1;
             }
 
-            // SOF and projected ±iR only over drivers with a known rating
+            // SOF over the drivers with a known rating (flagged partial when some are unknown). The projected ±iR
+            // needs the whole field: dropping unknown drivers would change everyone's expected score, so it is shown
+            // only when iRacing will actually rate this race and every rating is known.
             var known = ordered.Where(x => x.IRating > 0).ToList();
             int classSof = IRatingEstimator.CalculateSof(known.Select(x => x.IRating).ToList());
-            int[] deltas = IRatingEstimator.EstimateDeltas(known.Select(x => x.IRating).ToList());
-            for (int k = 0; k < known.Count; k++)
+            string? irNote = IRatingProjectionBlocker(isRaceSession, ordered, known.Count, aiCars);
+            if (irNote == null)
             {
-                known[k].ProjectedIRDelta = deltas[k];
-                known[k].HasIRDelta = isRaceSession && known.Count > 1;
-                if (isRaceSession) { _irDelta[known[k].CarIdx] = deltas[k]; _hasIrDelta[known[k].CarIdx] = known.Count > 1; }
+                int[] deltas = IRatingEstimator.EstimateDeltas(ordered.Select(x => x.IRating).ToList());
+                for (int k = 0; k < ordered.Count; k++)
+                {
+                    ordered[k].ProjectedIRDelta = deltas[k];
+                    ordered[k].HasIRDelta = true;
+                    _irDelta[ordered[k].CarIdx] = deltas[k];
+                    _hasIrDelta[ordered[k].CarIdx] = true;
+                }
             }
 
-            float leaderF2 = ordered[0].GapToLeaderSeconds;
             float leaderBest = ordered[0].BestLapSeconds;
 
             int bestClassIdx = -1;
@@ -619,26 +874,34 @@ public sealed class SnapshotBuilder
                     e.GapToLeaderSeconds = 0f;
                     e.IntervalSeconds = 0f;
                     e.LapsDown = 0;
+                    e.IntervalLaps = 0;
                     e.HasGap = isRaceSession ? timingStarted : e.BestLapSeconds > 10f;
+                    e.GapQuality = e.IntervalQuality = e.HasGap ? TimingQuality.Measured : TimingQuality.Unavailable;
                 }
                 else if (isRaceSession)
                 {
-                    // Distance-based: a car on the leader's lap is never "+1L" just because the leader crossed S/F first
-                    int lapDiff = (int)Math.Floor(_lastProgress[ordered[0].CarIdx] - _lastProgress[e.CarIdx] + 1e-6);
-                    e.LapsDown = Math.Max(0, lapDiff);
-                    float raw = e.GapToLeaderSeconds;
-                    e.HasGap = timingStarted && (raw > 0f || e.LapsDown > 0);
-                    e.GapToLeaderSeconds = e.HasGap ? Math.Max(0f, raw - leaderF2) : 0f;
+                    var leader = ordered[0];
                     var prev = ordered[i - 1];
-                    // CarIdxF2Time is only refreshed at timing lines, while the order is live; a car that just lost a
-                    // place (e.g. in the pits) can briefly carry a smaller gap than the car now ahead. Never show that.
-                    if (e.HasGap && prev.HasGap && e.LapsDown == prev.LapsDown && e.GapToLeaderSeconds < prev.GapToLeaderSeconds)
-                        e.GapToLeaderSeconds = prev.GapToLeaderSeconds;
-                    e.IntervalSeconds = e.HasGap && prev.HasGap ? Math.Max(0f, e.GapToLeaderSeconds - prev.GapToLeaderSeconds) : 0f;
+                    // Distance-based: a car on the leader's lap is never "+1L" just because the leader crossed S/F first
+                    e.LapsDown = LapsBehind(leader.CarIdx, e.CarIdx);
+                    e.IntervalLaps = LapsBehind(prev.CarIdx, e.CarIdx);
+                    if (timingStarted)
+                    {
+                        (e.GapToLeaderSeconds, e.GapQuality) = TimeBehind(leader.CarIdx, e.CarIdx);
+                        (e.IntervalSeconds, e.IntervalQuality) = TimeBehind(prev.CarIdx, e.CarIdx);
+                    }
+                    else
+                    {
+                        e.GapToLeaderSeconds = e.IntervalSeconds = 0f;
+                        e.GapQuality = e.IntervalQuality = TimingQuality.Unavailable;
+                    }
+                    e.HasGap = e.GapQuality != TimingQuality.Unavailable || (timingStarted && e.LapsDown > 0);
                 }
                 else
                 {
+                    // Practice / qualifying: difference of best laps — both are completed, timed laps
                     e.LapsDown = 0;
+                    e.IntervalLaps = 0;
                     e.HasGap = e.BestLapSeconds > 10f && leaderBest > 10f;
                     if (e.HasGap)
                     {
@@ -651,6 +914,7 @@ public sealed class SnapshotBuilder
                         e.GapToLeaderSeconds = 0f;
                         e.IntervalSeconds = 0f;
                     }
+                    e.GapQuality = e.IntervalQuality = e.HasGap ? TimingQuality.Measured : TimingQuality.Unavailable;
                 }
             }
 
@@ -660,12 +924,49 @@ public sealed class SnapshotBuilder
                 ClassName = ordered[0].ClassName,
                 ClassColorHex = ordered[0].ClassColorHex,
                 Sof = classSof,
+                SofIsPartial = known.Count > 0 && known.Count < ordered.Count,
+                IRatingNote = irNote,
                 TotalDrivers = ordered.Count,
                 Drivers = SelectStandingsSlice(ordered, maxRows)
             });
         }
 
         return groups;
+    }
+
+    /// <summary>
+    /// Why a projected iRating change must not be shown for a class (null = it may be shown, as a projection).
+    /// iRacing rates only official race events; a field with unknown ratings or AI cannot be projected.
+    /// </summary>
+    private string? IRatingProjectionBlocker(bool isRaceSession, List<StandingsEntry> classField, int knownRatings, HashSet<int> aiCars)
+    {
+        if (!isRaceSession) return "not a race session";
+        if (!_meta.IsOfficial) return "unofficial session: iRating does not change";
+        if (!string.Equals(_meta.EventType, "Race", StringComparison.OrdinalIgnoreCase)) return $"event type '{_meta.EventType}' is not rated";
+        if (classField.Count < 2) return "only one driver in the class";
+        if (classField.Exists(d => aiCars.Contains(d.CarIdx))) return "AI drivers in the class";
+        if (knownRatings < classField.Count) return $"iRating unknown for {classField.Count - knownRatings} of {classField.Count} drivers";
+        return null;
+    }
+
+    /// <summary>Whole laps <paramref name="behind"/> is behind <paramref name="ahead"/> by race progress (distance).</summary>
+    private int LapsBehind(int ahead, int behind)
+        => Math.Max(0, (int)Math.Floor(_lastProgress[ahead] - _lastProgress[behind] + 1e-6));
+
+    /// <summary>
+    /// Race gap of <paramref name="behind"/> to <paramref name="ahead"/>. Measured: seconds since the car ahead was
+    /// where the car behind is now (timing tracker). Otherwise iRacing's CarIdxF2Time difference — each value is
+    /// refreshed when that car crosses a timing line, so the two may describe different moments: Estimated.
+    /// A difference that contradicts the order is not shown at all (the old code clamped it, which hid the problem).
+    /// </summary>
+    private (float Seconds, TimingQuality Quality) TimeBehind(int ahead, int behind)
+    {
+        if (_timing.TryTimeBehind(ahead, behind, out double seconds))
+            return ((float)seconds, TimingQuality.Measured);
+        float fa = _carF2Time[ahead], fb = _carF2Time[behind];
+        if (float.IsFinite(fa) && float.IsFinite(fb) && fb > 0f && fb >= fa)
+            return (fb - fa, TimingQuality.Estimated);
+        return (0f, TimingQuality.Unavailable);
     }
 
     public static List<StandingsEntry> SelectStandingsSlice(List<StandingsEntry> ordered, int maxRows)
@@ -699,7 +1000,7 @@ public sealed class SnapshotBuilder
         float focusPct = _carLapDistPct[focusIdx];
         if (focusPct < 0f) return result;
 
-        float focusClassLap = ClassLap(focusIdx);
+        var focusCar = GapCarOf(focusIdx);
         float focusLast = _carLastLap[focusIdx];
         var candidates = new List<RelativeEntry>(MaxCars);
 
@@ -713,14 +1014,16 @@ public sealed class SnapshotBuilder
             if (pct < 0f || _carTrackSurface[idx] == -1) continue; // not in world
 
             bool isFocus = idx == focusIdx;
-            float gapSec = 0f;
-            bool fromEst = true;
+            // Physical order: wrapped distance along the lap, + = ahead of the focus car on track. The interval is a
+            // separate prediction: how long the trailing car needs to reach where the leading car is now.
+            float offset = isFocus ? 0f : RelativeCalculator.WrapPct(pct - focusPct);
+            var gap = default(RelativeGap);
             if (!isFocus)
             {
-                var gap = RelativeCalculator.ComputeGap(focusPct, _carEstTime[focusIdx], focusClassLap,
-                    pct, _carEstTime[idx], ClassLap(idx));
-                gapSec = gap.Seconds;
-                fromEst = gap.FromEstTime;
+                var other = GapCarOf(idx);
+                gap = offset >= 0f
+                    ? _gapModel.Predict(focusCar, other, offset)   // the focus car trails the car ahead
+                    : _gapModel.Predict(other, focusCar, -offset); // the car behind trails the focus car
             }
 
             LapRelation lapRel = LapRelation.SameLap;
@@ -736,7 +1039,7 @@ public sealed class SnapshotBuilder
 
             float carLast = _carLastLap[idx] > 10f ? _carLastLap[idx] : 0f;
             bool hasPace = !isFocus && carLast > 10f && focusLast > 10f;
-            bool isOutLap = !_carOnPitRoad[idx] && _lastPitLap[idx] > 0 && _carLap[idx] == _lastPitLap[idx];
+            bool isOutLap = _pits.StintFromPit(idx) && !_pits.InPits(idx) && _carLap[idx] == _pits.StintStartLap(idx);
 
             candidates.Add(new RelativeEntry
             {
@@ -752,8 +1055,10 @@ public sealed class SnapshotBuilder
                 IRating = meta.IRating,
                 ProjectedIRDelta = _irDelta[idx],
                 HasIRDelta = _hasIrDelta[idx],
-                GapSeconds = gapSec,
-                GapFromEstTime = fromEst,
+                GapSeconds = offset >= 0f ? gap.Seconds : -gap.Seconds,
+                GapSource = gap.Source,
+                GapRough = gap.Rough,
+                TrackOffsetPct = offset,
                 LastLapSeconds = carLast,
                 PaceDeltaVsPlayerSec = hasPace ? carLast - focusLast : 0f, // + slower than focus car
                 HasPaceDelta = hasPace,
@@ -761,20 +1066,108 @@ public sealed class SnapshotBuilder
                 IsOnPitRoad = _carOnPitRoad[idx],
                 IsOutLap = isOutLap,
                 IsOffTrack = _carTrackSurface[idx] == 0,
+                PitPhase = _pits.Phase(idx),
                 LapRelation = lapRel
             });
         }
 
-        var ahead = candidates.Where(c => !c.IsPlayer && c.GapSeconds >= 0f)
-            .OrderBy(c => c.GapSeconds).ThenBy(c => c.CarIdx).Take(eachSide).Reverse().ToList();
+        // Rows in physical order (nearest cars on each side by distance), not by the predicted interval: in multiclass
+        // traffic a faster car further behind can need less time to reach the focus car than a slower one closer to it.
+        var ahead = candidates.Where(c => !c.IsPlayer && c.TrackOffsetPct >= 0f)
+            .OrderBy(c => c.TrackOffsetPct).ThenBy(c => c.CarIdx).Take(eachSide).Reverse().ToList();
         var focus = candidates.FirstOrDefault(c => c.IsPlayer);
-        var behind = candidates.Where(c => !c.IsPlayer && c.GapSeconds < 0f)
-            .OrderByDescending(c => c.GapSeconds).ThenBy(c => c.CarIdx).Take(eachSide).ToList();
+        var behind = candidates.Where(c => !c.IsPlayer && c.TrackOffsetPct < 0f)
+            .OrderByDescending(c => c.TrackOffsetPct).ThenBy(c => c.CarIdx).Take(eachSide).ToList();
 
         result.AddRange(ahead);
         if (focus != null) result.Add(focus);
         result.AddRange(behind);
         return result;
+    }
+
+    private string _storedRateCar = "\u0000";
+    private float _storedRate;
+
+    /// <summary>Stored refuel rate of the player's car (looked up once per car, not per frame).</summary>
+    private float StoredRefuelRate(string carPath)
+    {
+        if (RefuelRates == null) return 0f;
+        if (!string.Equals(carPath, _storedRateCar, StringComparison.Ordinal))
+        {
+            _storedRateCar = carPath;
+            _storedRate = RefuelRates.Get(carPath);
+        }
+        return _storedRate;
+    }
+
+    /// <summary>
+    /// The overall race leader for the race-end prediction: the car with the most race progress (laps completed +
+    /// lap fraction) among cars in the world — every class, because the overall leader's finish ends the race for
+    /// all of them. Its pace: its recent timed laps, else its class reference lap ±3 %.
+    /// </summary>
+    private void FillRaceLeader(ref FuelSample s, int playerIdx)
+    {
+        int leader = -1;
+        double best = double.MinValue;
+        foreach (var d in _meta.DriversByIdx.Values)
+        {
+            int i = d.CarIdx;
+            if ((uint)i >= MaxCars || d.CarIsPaceCar == 1 || d.IsSpectator == 1) continue;
+            float pct = _carLapDistPct[i];
+            if (pct < 0f || _carTrackSurface[i] < 0) continue;
+            int done = _carLapCompleted[i] >= 0 ? _carLapCompleted[i] : _carLap[i] - 1;
+            if (done < 0) continue;
+            double progress = done + (double)pct;
+            if (progress > best) { best = progress; leader = i; }
+        }
+        if (leader < 0) return;
+        s.HasLeader = true;
+        s.LeaderIsPlayer = leader == playerIdx;
+        s.LeaderLapDistPct = _carLapDistPct[leader];
+        if (_paces.TryGetPace(leader, out float lo, out _, out float hi))
+        {
+            s.LeaderLapSecLo = lo;
+            s.LeaderLapSecHi = hi;
+        }
+        else
+        {
+            float est = ClassLap(leader);
+            if (est > 10f) { s.LeaderLapSecLo = est * 0.97f; s.LeaderLapSecHi = est * 1.03f; }
+        }
+    }
+
+    /// <summary>The event's race session after this one, for the practice planner.</summary>
+    private void FillRacePlan(ref FuelSample s, int sessionNum, int playerIdx)
+    {
+        int race = int.MaxValue;
+        foreach (var kv in _meta.SessionTypesByNum)
+            if (kv.Key > sessionNum && kv.Key < race && kv.Value.Contains("RACE", StringComparison.OrdinalIgnoreCase)) race = kv.Key;
+        if (race == int.MaxValue) return;
+        s.PlanRaceLaps = _meta.SessionLapsByNum.TryGetValue(race, out int laps) ? laps : 0;
+        s.PlanRaceSeconds = s.PlanRaceLaps > 0 ? 0 : _meta.SessionTimeSecByNum.TryGetValue(race, out double sec) ? sec : 0;
+        // The overall leader may be a faster class: its reference lap against ours
+        float own = ClassLap(playerIdx), fastest = own;
+        foreach (var d in _meta.DriversByIdx.Values)
+            if (d.CarIsPaceCar != 1 && d.IsSpectator != 1 && d.CarClassEstLapTime > 10f) fastest = Math.Min(fastest, d.CarClassEstLapTime);
+        s.PlanLeaderLapRatio = own > 10f && fastest > 10f ? Math.Clamp(fastest / own, 0.3f, 1f) : 1f;
+    }
+
+    private GapCar GapCarOf(int idx)
+    {
+        int cls = _meta.DriversByIdx.TryGetValue(idx, out var m) ? m.CarClassId : -1;
+        return new GapCar(idx, cls, ClassLap(idx), _carLapDistPct[idx], _carOnPitRoad[idx]);
+    }
+
+    /// <summary>Every frame: each car's CarIdxEstTime at its position, into its class's reference profile.</summary>
+    private void LearnClassProfiles()
+    {
+        foreach (var meta in _meta.DriversByIdx.Values)
+        {
+            int i = meta.CarIdx;
+            if ((uint)i >= MaxCars || meta.CarIsPaceCar == 1 || meta.IsSpectator == 1 || _carTrackSurface[i] == -1) continue;
+            float lap = meta.CarClassEstLapTime > 1f ? meta.CarClassEstLapTime : _meta.DriverCarEstLapTime;
+            _gapModel.Learn(meta.CarClassId, lap, _carLapDistPct[i], _carEstTime[i]);
+        }
     }
 
     private float ClassLap(int idx)
@@ -786,51 +1179,22 @@ public sealed class SnapshotBuilder
     /// <summary>Clamps to >= 0 and maps NaN / infinity (possible in SDK data) to 0. Math.Max(0, NaN) is NaN.</summary>
     private static float Finite0(float v) => float.IsFinite(v) && v > 0f ? v : 0f;
 
-    private RadarTelemetry BuildRadar(TelemetryFrame f, int playerIdx, bool isDriving)
+    private RadarTelemetry BuildRadar(TelemetryFrame f, int playerIdx, bool isDriving, bool playerOnPitRoad, double sessionTime)
     {
-        var radar = new RadarTelemetry
-        {
-            Proximity = isDriving ? (CarProximityState)f.ReadInt("CarLeftRight", 1) : CarProximityState.Off
-        };
-
-        if (!isDriving || playerIdx < 0 || playerIdx >= MaxCars) return radar;
-        float playerPct = _carLapDistPct[playerIdx];
-        float trackLen = _meta.TrackLengthMeters;
-        if (playerPct < 0f || trackLen < 400f) return radar; // no reliable distance scale -> side warnings only
-
-        float nearestAhead = 999f;
-        float nearestBehind = 999f;
-
+        // CarLeftRight: 0 off, 1 clear, 2 left, 3 right, 4 both, 5 two left, 6 two right. Missing or unknown = off,
+        // never "clear": that would claim nothing is alongside.
+        int lr = f.ReadInt("CarLeftRight", -1);
+        var spotter = lr is >= 0 and <= 6 ? (CarProximityState)lr : CarProximityState.Off;
+        int player = playerIdx is >= 0 and < MaxCars ? playerIdx : -1;
+        _radar.Begin(sessionTime, player, isDriving && player >= 0, playerOnPitRoad, spotter, _meta.TrackLengthMeters);
         foreach (var meta in _meta.DriversByIdx.Values)
         {
             int idx = meta.CarIdx;
-            if (idx == playerIdx || idx < 0 || idx >= MaxCars || meta.CarIsPaceCar == 1) continue;
-            if (_carTrackSurface[idx] <= 0 || _carOnPitRoad[idx]) continue;
-
-            float pct = _carLapDistPct[idx];
-            if (pct < 0f) continue;
-
-            float distMeters = RelativeCalculator.WrapPct(pct - playerPct) * trackLen;
-            if (distMeters >= 0f && distMeters < nearestAhead) nearestAhead = distMeters;
-            if (distMeters < 0f && -distMeters < nearestBehind) nearestBehind = -distMeters;
-
-            if (Math.Abs(distMeters) <= 18f)
-            {
-                // Lateral position is NOT available from the SDK: only CarLeftRight tells which side is occupied.
-                float lat = 0f;
-                if (Math.Abs(distMeters) <= 6.5f)
-                {
-                    if (radar.Proximity is CarProximityState.CarLeft or CarProximityState.TwoCarsLeft) lat = -2.6f;
-                    else if (radar.Proximity is CarProximityState.CarRight or CarProximityState.TwoCarsRight) lat = 2.6f;
-                    else if (radar.Proximity == CarProximityState.CarLeftRight) lat = (idx % 2 == 0) ? -2.6f : 2.6f;
-                }
-                radar.Blips.Add(new RadarBlip { OffsetX = lat, OffsetY = distMeters, ColorHex = meta.CarClassColorHex });
-            }
+            if (idx < 0 || idx >= MaxCars) continue;
+            bool eligible = meta.CarIsPaceCar != 1 && meta.IsSpectator != 1;
+            _radar.AddCar(idx, _carLapDistPct[idx], _carTrackSurface[idx], _carOnPitRoad[idx], eligible, meta.CarClassColorHex);
         }
-
-        radar.NearestAheadMeters = nearestAhead;
-        radar.NearestBehindMeters = nearestBehind;
-        return radar;
+        return _radar.End();
     }
 
     private static (string Code, string ColorHex) MapTireCompound(int compound) => compound switch

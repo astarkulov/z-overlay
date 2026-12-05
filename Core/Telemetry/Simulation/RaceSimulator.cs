@@ -24,9 +24,18 @@ public sealed class SimCar
     public string Name = "";
     public string Number = "";
     public string CarScreenName = "";
+    /// <summary>DriverInfo CarPath (iRacing's car folder id, what layout-profile car rules match); "" = not written.</summary>
+    public string CarPath = "";
     public SimClass Class = null!;
     /// <summary>Actual lap time = Class.EstLap × Pace.</summary>
     public float Pace = 1.0f;
+    /// <summary>
+    /// The driver's own speed profile differs from the class reference: the car drives with shape
+    /// Class.Shape + ShapeDelta (CarIdxEstTime keeps reporting the class reference profile, as in iRacing).
+    /// </summary>
+    public float ShapeDelta;
+    /// <summary>Lap-to-lap variation of the profile: each lap's shape gets a uniform random offset within ±this.</summary>
+    public float LapShapeNoise;
     public int IRating;
     public string Lic = "A 3.50";
     public string LicColor = "0x0153db";
@@ -39,6 +48,7 @@ public sealed class SimCar
     // Dynamic state
     internal double Tau;              // seconds into the current lap (in the car's own time base)
     internal double LapLen;           // duration of the current lap
+    internal double LapShape;         // speed-profile shape the car drives this lap
     public int Lap;
     public int LapCompleted;
     public float Pct;
@@ -54,6 +64,11 @@ public sealed class SimCar
     internal float F2;
     internal bool Finished;
     internal bool PittedThisLap;
+    /// <summary>Lateral offset from the racing line, metres (+ right). Simulator truth for the radar tests.</summary>
+    public float Lateral;
+    /// <summary>Along-track speed, m/s (simulator truth).</summary>
+    public float SpeedMps;
+    internal float PrevPct = -1f;
 }
 
 public sealed class SimSession
@@ -86,6 +101,8 @@ public enum SimEventKind
     Freeze,
     /// <summary>Camera switches to CarIdx.</summary>
     Camera,
+    /// <summary>Car CarIdx stops dead on the track between At and Until (spin, stall), then drives on.</summary>
+    Stall,
     /// <summary>Player enters/leaves the car: Value 1 = in car, 0 = garage.</summary>
     PlayerInCar
 }
@@ -116,12 +133,17 @@ public sealed class RaceSimulator
     public float TankLiters = 100f;
     public float TankRestrictionPct = 1f;
     public float RefuelTo = 100f;
+    /// <summary>Refuel flow while the player is in the pit stall, L/s (real iRacing fills measured 2.50–2.75 L/s).</summary>
+    public float RefuelRateLps = 2.6f;
     public int Seed = 7;
     /// <summary>Variables deliberately not published (telemetry-loss scenarios).</summary>
     public HashSet<string> MissingVars = new(StringComparer.Ordinal);
     /// <summary>Cars whose CarIdxEstTime is reported as 0 (partial data).</summary>
     public HashSet<int> ZeroEstTimeCars = new();
     public double PreRaceSeconds = 2.0;
+    /// <summary>WeekendInfo Official / EventType written to SessionInfo (an official race weekend by default).</summary>
+    public bool Official = true;
+    public string EventType = "Race";
 
     private Random _rng = new(7);
     private VarLayout? _layout;
@@ -189,7 +211,9 @@ public sealed class RaceSimulator
         Add("LapDeltaToBestLap", IrVarType.Float);
         Add("LapDeltaToBestLap_OK", IrVarType.Bool);
         Add("FuelLevel", IrVarType.Float);
+        Add("PitstopActive", IrVarType.Bool);
         Add("Speed", IrVarType.Float);
+        Add("PlayerTrackSurface", IrVarType.Int);
         Add("RPM", IrVarType.Float);
         Add("Gear", IrVarType.Int);
         Add("Throttle", IrVarType.Float);
@@ -221,12 +245,22 @@ public sealed class RaceSimulator
     }
 
     // ---------- speed-profile maths: EstTime(pct) = L * h(pct), h monotonic, h(0)=0, h(1)=1 ----------
-    public static double H(double p, double a) => p + a * Math.Sin(2 * Math.PI * p) / (2 * Math.PI);
-    private static double Hp(double p, double a) => 1 + a * Math.Cos(2 * Math.PI * p);
+    // Speed ∝ 1 / h'(p) with h'(p) = 1 + a·cos 2πp + a·cos 4πp: a slow corner at the line (p = 0), a medium corner
+    // at half distance (p = ½) and a fast stretch in between on each side. h' ≥ 1 − 1.125·a > 0 for a < 0.89.
+    public static double H(double p, double a) => p + a * Math.Sin(2 * Math.PI * p) / (2 * Math.PI) + a * Math.Sin(4 * Math.PI * p) / (4 * Math.PI);
+    private static double Hp(double p, double a) => 1 + a * Math.Cos(2 * Math.PI * p) + a * Math.Cos(4 * Math.PI * p);
     public static double HInv(double x, double a)
     {
-        double p = x;
-        for (int i = 0; i < 6; i++) p -= (H(p, a) - x) / Hp(p, a);
+        // Newton from the bisection-safe start; h is monotonic, so the bracket [0, 1] always holds the answer
+        double p = x, lo = 0, hi = 1;
+        for (int i = 0; i < 40; i++)
+        {
+            double f = H(p, a) - x;
+            if (Math.Abs(f) < 1e-12) break;
+            if (f > 0) hi = p; else lo = p;
+            double next = p - f / Hp(p, a);
+            p = next > lo && next < hi ? next : 0.5 * (lo + hi);
+        }
         return Math.Clamp(p, 0, 0.999999);
     }
 
@@ -260,12 +294,12 @@ public sealed class RaceSimulator
                 // Rolling grid just behind the line, in qualifying order
                 int slot = gridOrder.IndexOf(c);
                 c.Pct = slot < 0 ? 0.9f : 0.995f - 0.004f * (slot < 0 ? gridSlot++ : slot);
-                c.Tau = H(c.Pct, c.Class.Shape) * c.LapLen;
+                c.Tau = H(c.Pct, c.LapShape) * c.LapLen;
             }
             else
             {
                 c.Pct = c.StartPct;
-                c.Tau = H(c.Pct, c.Class.Shape) * c.LapLen;
+                c.Tau = H(c.Pct, c.LapShape) * c.LapLen;
                 c.Lap = 1;
                 c.LapCompleted = 0;
             }
@@ -290,6 +324,9 @@ public sealed class RaceSimulator
     {
         double noise = 1.0 + (_rng.NextDouble() - 0.5) * 0.006;
         c.LapLen = c.Class.EstLap * c.Pace * noise;
+        // Only scenarios that ask for a lap-to-lap profile variation draw from the generator (others keep their sequence)
+        double shapeNoise = c.LapShapeNoise > 0 ? (_rng.NextDouble() - 0.5) * 2 * c.LapShapeNoise : 0;
+        c.LapShape = Math.Clamp(c.Class.Shape + c.ShapeDelta + shapeNoise, 0.0, 0.6);
         c.PittedThisLap = false;
     }
 
@@ -327,11 +364,12 @@ public sealed class RaceSimulator
                 double rate = 1.0;
                 if (caution) rate /= 1.5;
                 if (c.OnPitRoad) rate /= 1.6;
+                if (Active(SimEventKind.Stall, c.Idx)) rate = 0;
                 if (c.StopRemaining > 0)
                 {
                     c.StopRemaining -= dt;
                     rate = 0;
-                    if (c.Idx == PlayerIdx) _fuel = Math.Min(Math.Min(RefuelTo, TankLiters * TankRestrictionPct), _fuel + (float)(2.4 * dt));
+                    if (c.Idx == PlayerIdx) _fuel = Math.Min(Math.Min(RefuelTo, TankLiters * TankRestrictionPct), _fuel + (float)(RefuelRateLps * dt));
                 }
 
                 double prevTau = c.Tau;
@@ -375,7 +413,7 @@ public sealed class RaceSimulator
                     }
                 }
 
-                c.Pct = (float)HInv(c.Tau / c.LapLen, c.Class.Shape);
+                c.Pct = (float)HInv(c.Tau / c.LapLen, c.LapShape);
 
                 // Pit stops: pit road from 0.94 of the planned lap to 0.06 of the next
                 if (!c.OnPitRoad && c.PitOnLaps.Contains(c.Lap) && c.Pct >= 0.94f && !c.PittedThisLap)
@@ -409,8 +447,85 @@ public sealed class RaceSimulator
             }
         }
 
+        UpdateLateral(dt);
         UpdateOrder(force: false);
         WriteFrame();
+    }
+
+    /// <summary>Car length used by the simulated spotter: overlapping cars side by side are "alongside".</summary>
+    public const float SpotterCarLength = 4.8f;
+    /// <summary>Lateral separation from which two overlapping cars are side by side.</summary>
+    public const float SpotterMinLateral = 1.4f;
+
+    /// <summary>
+    /// A simple passing model so that cars really go side by side: a car closing on the car ahead in the same lane
+    /// (within 12 m, or 2 s at the closing speed) moves 2.6 m to one side (away from where the car ahead is), and
+    /// drifts back to the racing line when nobody is near. Only on the track, never on pit road.
+    /// </summary>
+    private void UpdateLateral(double dt)
+    {
+        double len = TrackLengthKm * 1000.0;
+        foreach (var c in Cars)
+        {
+            if (!c.InWorld || c.IsSpectator) { c.PrevPct = -1f; c.SpeedMps = 0f; c.Lateral = 0f; continue; }
+            if (c.OnPitRoad) c.Lateral = 0f;
+            if (c.PrevPct >= 0f)
+            {
+                double d = c.Pct - c.PrevPct;
+                if (d < -0.5) d += 1; else if (d > 0.5) d -= 1;
+                // A jump (new grid, session change) is not driving: keep the last speed
+                if (Math.Abs(d) <= 0.01) c.SpeedMps = (float)(d * len / dt);
+            }
+            c.PrevPct = c.Pct;
+        }
+        foreach (var c in Cars)
+        {
+            if (!c.InWorld || c.IsSpectator || c.OnPitRoad) continue;
+            SimCar? ahead = null;
+            double best = double.MaxValue, near = double.MaxValue;
+            foreach (var o in Cars)
+            {
+                if (o == c || !o.InWorld || o.IsSpectator || o.OnPitRoad) continue;
+                double g = o.Pct - c.Pct;
+                if (g < -0.5) g += 1; else if (g > 0.5) g -= 1;
+                g *= len;
+                near = Math.Min(near, Math.Abs(g));
+                // Pull out in time: at least 12 m before, or 2 s at the closing speed
+                float closing = c.SpeedMps - o.SpeedMps;
+                if (g > 0 && g < best && closing > 0.2f && g < Math.Max(12.0, 2.0 * closing) && Math.Abs(o.Lateral - c.Lateral) < 1.8f) { best = g; ahead = o; }
+            }
+            // Pass on the side away from the car ahead; on the racing line, alternate between passes (both sides occur)
+            float side = ahead == null ? 0f : ahead.Lateral > 0.3f ? -1f : ahead.Lateral < -0.3f ? 1f : (c.Idx + c.Lap + ahead.Idx) % 2 == 0 ? -1f : 1f;
+            float target = ahead != null ? ahead.Lateral + side * 2.6f : near > 15 ? 0f : c.Lateral;
+            float step = (float)((ahead != null ? 1.5 : 0.7) * dt);
+            c.Lateral = Math.Clamp(c.Lateral + Math.Clamp(target - c.Lateral, -step, step), -3.5f, 3.5f);
+        }
+    }
+
+    /// <summary>The spotter as iRacing reports it for the player: cars overlapping lengthwise and side by side.</summary>
+    private int SpotterState(SimCar p)
+    {
+        double len = TrackLengthKm * 1000.0;
+        int left = 0, right = 0;
+        foreach (var o in Cars)
+        {
+            if (o == p || !o.InWorld || o.IsSpectator || o.OnPitRoad) continue;
+            double g = o.Pct - p.Pct;
+            if (g < -0.5) g += 1; else if (g > 0.5) g -= 1;
+            if (Math.Abs(g * len) >= SpotterCarLength) continue;
+            float lat = o.Lateral - p.Lateral;
+            if (lat <= -SpotterMinLateral) left++;
+            else if (lat >= SpotterMinLateral) right++;
+        }
+        return (left, right) switch
+        {
+            (0, 0) => 1,
+            (1, 0) => 2,
+            (0, 1) => 3,
+            ( >= 2, 0) => 5,
+            (0, >= 2) => 6,
+            _ => 4
+        };
     }
 
     private void EndSessionResults()
@@ -508,10 +623,14 @@ public sealed class RaceSimulator
         f.Write("LapDeltaToBestLap_OK", deltaOk);
         f.Write("LapDeltaToBestLap", deltaOk ? (float)((_sessionTime - p.LapStartTime) - p.BestLap * p.Tau / p.LapLen) : 0f);
         f.Write("FuelLevel", _fuel);
+        // Pit service runs while the car stands in the stall (iRacing: PitstopActive)
+        f.Write("PitstopActive", playerOnTrack && p.StopRemaining > 0 && p.Surface == 1);
 
         // Player inputs from the speed profile (corner where the profile is slow)
         double slow = Math.Cos(2 * Math.PI * p.Pct); // 1 = slowest point of the lap
-        float speed = playerOnTrack ? (float)((p.OnPitRoad ? 22 : 62 - 30 * Math.Max(0, slow)) * (caution ? 0.65 : 1)) : 0f;
+        // Speed is how fast the car really moves along the track in the simulation (consistent with LapDistPct)
+        float speed = playerOnTrack ? Math.Max(0f, p.SpeedMps) : 0f;
+        f.Write("PlayerTrackSurface", playerOnTrack ? p.Surface : -1);
         float brake = playerOnTrack && slow > 0.85 ? (float)((slow - 0.85) / 0.15) : 0f;
         f.Write("Speed", speed);
         f.Write("RPM", playerOnTrack ? 4500f + speed * 55f : 0f);
@@ -528,7 +647,7 @@ public sealed class RaceSimulator
         f.Write("TrackTempCrew", 31.5f);
         f.Write("AirTemp", 22.0f);
         f.Write("TrackWetness", 1);
-        f.Write("CarLeftRight", playerOnTrack ? 1 : 0);
+        f.Write("CarLeftRight", playerOnTrack && !p.OnPitRoad ? SpotterState(p) : 0);
 
         foreach (var c in Cars)
         {
@@ -585,6 +704,8 @@ public sealed class RaceSimulator
         sb.Append(" TrackConfigName: Grand Prix\n");
         sb.Append(" SessionID: 4242\n");
         sb.Append(" SubSessionID: 9001\n");
+        sb.Append(" Official: ").Append(Official ? 1 : 0).Append('\n');
+        sb.Append(" EventType: ").Append(EventType).Append('\n');
         sb.Append(" TeamRacing: 0\n");
         sb.Append(" WeekendOptions:\n  IncidentLimit: 17\n");
         sb.Append("\nSessionInfo:\n Sessions:\n");
@@ -649,6 +770,7 @@ public sealed class RaceSimulator
             sb.Append("   UserID: ").Append(100000 + c.Idx).Append('\n');
             sb.Append("   CarNumber: \"").Append(c.Number).Append("\"\n");
             sb.Append("   CarScreenName: ").Append(c.CarScreenName).Append('\n');
+            if (c.CarPath.Length > 0) sb.Append("   CarPath: ").Append(c.CarPath).Append('\n');
             sb.Append("   CarIsPaceCar: 0\n");
             sb.Append("   IsSpectator: ").Append(c.IsSpectator ? 1 : 0).Append('\n');
             sb.Append("   CarClassID: ").Append(c.Class.Id).Append('\n');

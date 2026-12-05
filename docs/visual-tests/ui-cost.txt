@@ -1,0 +1,17 @@
+UI-thread cost per snapshot (measured): multiclass scenario, 60 s at 60 Hz after a 10 s warm-up, six overlays, WPF measure/arrange included
+all snapshots:                       n=3600 mean=171 p50=77 p95=572 p99=787 max=8167 µs
+with Relative/Fuel/Standings/Map:    n=900 mean=476 p50=432 p95=748 p99=1551 max=8167 µs
+badges + Inputs + Radar only:        n=2700 mean=70 p50=54 p95=140 p99=186 max=1774 µs
+UI allocations: 55726 bytes per snapshot (mean)
+p99 = 4.7 % of the 16.7 ms frame at 60 Hz
+not included: WPF render thread, GPU, DWM composition, effect on iRacing FPS
+build Release, 16 logical CPUs, Microsoft Windows 10.0.26300, .NET 10.0.15
+per step (mean per call):
+  WPF measure/arrange/OnRender      139.9 µs     51871 B   (3600 calls)
+  Fuel                               55.6 µs      7626 B   (900 calls)
+  Relative                           25.3 µs      3615 B   (900 calls)
+  Standings                          12.9 µs      2073 B   (900 calls)
+  Inputs                              6.6 µs       502 B   (3600 calls)
+  Radar                               0.8 µs        24 B   (3600 calls)
+  source badges (6)                   0.2 µs         0 B   (3600 calls)
+  Track Map                           0.6 µs         0 B   (900 calls)

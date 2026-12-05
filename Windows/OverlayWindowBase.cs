@@ -239,7 +239,7 @@ public abstract class OverlayWindowBase : Window
     public void UpdateSourceBadge(ApexHUD.Core.Telemetry.TelemetrySnapshot snap)
     {
         if (_modeBadge == null || _modeBadgeText == null) return;
-        string label = LabTheme.ModeLabel(snap);
+        string label = LabTheme.ModeBadge(snap);
         if (label == _modeBadgeLabel) return;
         _modeBadgeLabel = label;
         _modeBadgeText.Text = label;
@@ -835,12 +835,15 @@ public abstract class OverlayWindowBase : Window
             try
             {
                 DragMove();
-                _suspendEdgeAnchor = false;
-                MagneticSnapToEdgesOrCenter();
-                LayoutChangedByUser?.Invoke();
             }
-            catch { /* Ignore drag cancel */ }
+            catch (InvalidOperationException)
+            {
+                return; // the button was released before the drag began (DragMove needs it down): nothing moved
+            }
             finally { _suspendEdgeAnchor = false; }
+            // Outside the try: a failure here is a bug to see in the log, not a cancelled drag
+            MagneticSnapToEdgesOrCenter();
+            LayoutChangedByUser?.Invoke();
         }
     }
 

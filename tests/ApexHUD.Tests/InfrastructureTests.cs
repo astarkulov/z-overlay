@@ -241,7 +241,7 @@ public class RecordingTests
             // Record 90 s of the multiclass scenario and collect the direct pipeline output
             var direct = new List<string>();
             var h = new PipelineHarness("multiclass");
-            using (var rec = TelemetryRecorder.CreateAt(path))
+            using (var rec = TelemetryRecorder.CreateAt(path, new RecordingLimits { BlockWhenFull = true }))
             {
                 int frame = 0;
                 h.Run(90, s =>
@@ -257,7 +257,8 @@ public class RecordingTests
             var opt = new BuildOptions { HeavyIntervalFrames = 1, StandingsMaxRows = 40 };
             using var src = new TelemetryPlaybackSource(path) { Unpaced = true };
             Assert.True(src.TryConnect());
-            while (src.ReadNext(10, out var f) != FrameReadResult.Disconnected)
+            // A finished playback (no loop) holds its last frame: Ended, not Disconnected
+            while (!src.Ended && src.ReadNext(10, out var f) != FrameReadResult.Disconnected)
             {
                 if (f == null) continue;
                 builder.UpdateSessionInfo(src.SessionInfoVersion, src.GetSessionInfoYaml);
@@ -267,10 +268,12 @@ public class RecordingTests
 
             Assert.Equal(direct.Count, replayed.Count);
             Assert.Equal(direct, replayed);
+            Assert.Null(src.Problem); // played to the end marker
         }
         finally
         {
             File.Delete(path);
+            File.Delete(RecordingMeta.PathFor(path));
         }
     }
 
@@ -282,7 +285,7 @@ public class RecordingTests
         try
         {
             var h = new PipelineHarness("gt3-race");
-            using (var rec = TelemetryRecorder.CreateAt(path))
+            using (var rec = TelemetryRecorder.CreateAt(path, new RecordingLimits { BlockWhenFull = true }))
             {
                 int frame = 0;
                 h.Run(20, _ => rec.Write(h.Sim.Frame, h.Sim.SessionInfoVersion, () => h.Sim.Yaml, frame++ / 60.0));
@@ -294,12 +297,14 @@ public class RecordingTests
             Assert.True(src.TryConnect());
             int n = 0;
             // No exception may escape: a cut-off file (app crashed while recording) plays up to the cut and ends
-            while (src.ReadNext(10, out var f) != FrameReadResult.Disconnected) if (f != null) n++;
+            while (!src.Ended && src.ReadNext(10, out var f) != FrameReadResult.Disconnected) if (f != null) n++;
             Assert.InRange(n, 1, 20 * 60 - 1);
+            Assert.NotNull(src.Problem); // says why it stopped early
         }
         finally
         {
             File.Delete(path);
+            File.Delete(RecordingMeta.PathFor(path));
         }
     }
 
@@ -367,12 +372,22 @@ public class RecordingTests
             int calls = 0;
             FrameReadResult r;
             do { r = src.ReadNext(5, out _); calls++; }
-            while (r != FrameReadResult.Disconnected && sw.Elapsed < TimeSpan.FromSeconds(3) && calls < 10_000);
+            while (r != FrameReadResult.Disconnected && !src.Ended && sw.Elapsed < TimeSpan.FromSeconds(3) && calls < 10_000);
 
             if (kind == "nan-and-huge-time")
-                Assert.True(src.FramesRead >= 2, "valid frames before the bad timestamps must play"); // loops, never throws
+            {
+                // Bad timestamps are placed one 60 Hz tick after the previous frame: all four frames play, then it loops
+                Assert.True(src.FramesRead >= 2 || src.LoopCount > 0, "valid frames before the bad timestamps must play");
+                Assert.True(src.LoopCount <= 4, $"looped {src.LoopCount} times in 3 s: a short recording must not re-open in a tight loop");
+            }
             else
-                Assert.Equal(FrameReadResult.Disconnected, r); // ends instead of spinning on re-open
+            {
+                // Nothing playable: the playback ends (holds) with the reason instead of spinning on re-open
+                Assert.True(src.Ended, $"{kind}: playback did not end ({r}, {calls} calls)");
+                Assert.NotNull(src.Problem);
+                Assert.Equal(0, src.LoopCount);
+                Assert.True(calls < 50, $"{kind}: {calls} reads before the end was detected");
+            }
         }
         finally { File.Delete(path); }
     }

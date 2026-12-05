@@ -9,6 +9,10 @@ Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "tests", "tests", "{0AB3BF05
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "ApexHUD.Tests", "tests\ApexHUD.Tests\ApexHUD.Tests.csproj", "{EE368B83-5EAD-4941-8945-ED708C8415D8}"
 EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "tools", "tools", "{07C2787E-EAC7-C090-1BA3-A61EC2A24D84}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "ApexHUD.ReleaseTool", "tools\ApexHUD.ReleaseTool\ApexHUD.ReleaseTool.csproj", "{F70CC59B-6AAB-4B9E-A419-21EDF2C93A40}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -43,11 +47,24 @@ Global
 		{EE368B83-5EAD-4941-8945-ED708C8415D8}.Release|x64.Build.0 = Release|Any CPU
 		{EE368B83-5EAD-4941-8945-ED708C8415D8}.Release|x86.ActiveCfg = Release|Any CPU
 		{EE368B83-5EAD-4941-8945-ED708C8415D8}.Release|x86.Build.0 = Release|Any CPU
+		{F70CC59B-6AAB-4B9E-A419-21EDF2C93A40}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{F70CC59B-6AAB-4B9E-A419-21EDF2C93A40}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{F70CC59B-6AAB-4B9E-A419-21EDF2C93A40}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{F70CC59B-6AAB-4B9E-A419-21EDF2C93A40}.Debug|x64.Build.0 = Debug|Any CPU
+		{F70CC59B-6AAB-4B9E-A419-21EDF2C93A40}.Debug|x86.ActiveCfg = Debug|Any CPU
+		{F70CC59B-6AAB-4B9E-A419-21EDF2C93A40}.Debug|x86.Build.0 = Debug|Any CPU
+		{F70CC59B-6AAB-4B9E-A419-21EDF2C93A40}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{F70CC59B-6AAB-4B9E-A419-21EDF2C93A40}.Release|Any CPU.Build.0 = Release|Any CPU
+		{F70CC59B-6AAB-4B9E-A419-21EDF2C93A40}.Release|x64.ActiveCfg = Release|Any CPU
+		{F70CC59B-6AAB-4B9E-A419-21EDF2C93A40}.Release|x64.Build.0 = Release|Any CPU
+		{F70CC59B-6AAB-4B9E-A419-21EDF2C93A40}.Release|x86.ActiveCfg = Release|Any CPU
+		{F70CC59B-6AAB-4B9E-A419-21EDF2C93A40}.Release|x86.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
 	EndGlobalSection
 	GlobalSection(NestedProjects) = preSolution
 		{EE368B83-5EAD-4941-8945-ED708C8415D8} = {0AB3BF05-4346-4AA6-1389-037BE0695223}
+		{F70CC59B-6AAB-4B9E-A419-21EDF2C93A40} = {07C2787E-EAC7-C090-1BA3-A61EC2A24D84}
 	EndGlobalSection
 EndGlobal

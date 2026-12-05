@@ -10,3 +10,9 @@ obj/
 publish/
 dist/
 TestResults/
+.claude/worktrees/
+
+# Release signing keys and certificates must never be committed (docs/RELEASE_SIGNING.md)
+*.pem
+*.pfx
+apexhud-update-signing*

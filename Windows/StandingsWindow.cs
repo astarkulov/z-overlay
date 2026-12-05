@@ -7,6 +7,7 @@ using System.Windows.Media.Animation;
 using ApexHUD.Controls;
 using ApexHUD.Core.Settings;
 using ApexHUD.Core.Telemetry;
+using ApexHUD.Core.Telemetry.Engines;
 using ApexHUD.Core.Theme;
 
 namespace ApexHUD.Windows;
@@ -324,6 +325,11 @@ public sealed class StandingsWindow : OverlayWindowBase
             classOrder[^1] = playerClassIdx;
             classOrder.Sort();
         }
+        if (Settings.StandingsOnlyMyClass && playerClassIdx >= 0)
+        {
+            classOrder.Clear();
+            classOrder.Add(playerClassIdx);
+        }
         int mainClassIdx = playerClassIdx >= 0 ? playerClassIdx : classOrder[0];
 
         int visualSlot = 0;
@@ -360,7 +366,7 @@ public sealed class StandingsWindow : OverlayWindowBase
                 if (d.IsClassBestLap && d.BestLapSeconds > 10f)
                     newClassFastest[group.ClassId] = (d.CarIdx, d.BestLapSeconds);
 
-                if (_hasAnimatedBaseline)
+                if (_hasAnimatedBaseline && Settings.StandingsAnimations)
                 {
                     bool triggeredPurple = false;
                     if (d.IsClassBestLap && d.BestLapSeconds > 10f)
@@ -550,7 +556,8 @@ public sealed class StandingsWindow : OverlayWindowBase
         v.Stripe.Background = colorBrush;
         v.NameText.Text = string.IsNullOrWhiteSpace(group.ClassName) ? "CLASS" : group.ClassName.ToUpperInvariant();
         v.NameText.Foreground = colorBrush;
-        string sof = group.Sof > 0 ? $"SOF {FormatHelpers.FormatIRating(group.Sof)}  ·  " : "";
+        // "~": some ratings unknown, the SOF covers only the known ones
+        string sof = group.Sof > 0 ? $"SOF {(group.SofIsPartial ? "~" : "")}{FormatHelpers.FormatIRating(group.Sof)}  ·  " : "";
         v.MetaText.Text = $"{sof}{group.TotalDrivers} {(group.TotalDrivers == 1 ? "CAR" : "CARS")}";
     }
 
@@ -779,31 +786,41 @@ public sealed class StandingsWindow : OverlayWindowBase
 
         bool interval = Settings.ShowStandingsInterval;
         float gapVal = interval ? d.IntervalSeconds : d.GapToLeaderSeconds;
-        if (!d.HasGap && d.ClassPosition != 1)
+        var quality = interval ? d.IntervalQuality : d.GapQuality;
+        int lapsBehind = interval ? d.IntervalLaps : d.LapsDown;
+        rv.GapText.FontStyle = FontStyles.Normal;
+        if (d.ClassPosition == 1)
+        {
+            rv.GapText.Text = isRace ? "LEADER" : (d.BestLapSeconds > 10f ? "P1" : "--");
+            rv.GapText.Foreground = d.IsPlayer ? LabTheme.Text : LabTheme.Gold;
+        }
+        else if (!d.HasGap)
         {
             // No timing yet (pre-start / no lap): an honest "--", never a fake +0.0
             rv.GapText.Text = "--";
             rv.GapText.Foreground = LabTheme.Muted;
-        }
-        else if (d.ClassPosition == 1)
-        {
-            rv.GapText.Text = isRace ? "LEADER" : (d.BestLapSeconds > 10f ? "P1" : "--");
-            rv.GapText.Foreground = d.IsPlayer ? LabTheme.Text : LabTheme.Gold;
         }
         else if (!isRace)
         {
             rv.GapText.Text = d.BestLapSeconds <= 10f ? "--" : FormatHelpers.FormatQualiGap(gapVal);
             rv.GapText.Foreground = LabTheme.Text;
         }
-        else if (d.LapsDown > 0 && !interval)
+        else if (lapsBehind > 0)
         {
-            rv.GapText.Text = $"+{d.LapsDown}L";
+            rv.GapText.Text = $"+{lapsBehind}L";
             rv.GapText.Foreground = d.IsPlayer ? LabTheme.Text : LabTheme.BehindLap;
+        }
+        else if (quality == TimingQuality.Unavailable)
+        {
+            rv.GapText.Text = "--";
+            rv.GapText.Foreground = LabTheme.Muted;
         }
         else
         {
+            // Measured: normal. Estimated (iRacing F2Time from different moments): dimmed. Stale: dimmed italic.
             rv.GapText.Text = FormatHelpers.FormatGap(gapVal);
-            rv.GapText.Foreground = LabTheme.Text;
+            rv.GapText.Foreground = quality == TimingQuality.Measured ? LabTheme.Text : LabTheme.Muted;
+            if (quality == TimingQuality.Stale) rv.GapText.FontStyle = FontStyles.Italic;
         }
 
         rv.LapPanel.Visibility = Settings.ShowStandingsLastLap ? Visibility.Visible : Visibility.Collapsed;

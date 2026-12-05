@@ -17,6 +17,8 @@ namespace ApexHUD;
 public partial class App : Application
 {
     private AppSettings _settings = null!;
+    /// <summary>Debounced atomic persistence; settings are owned by the UI thread, the saver writes snapshots.</summary>
+    private SettingsSaver? _settingsSaver;
     private TelemetryService _telemetry = null!;
     private HubWindow _hub = null!;
 
@@ -25,18 +27,27 @@ public partial class App : Application
     private InputsWindow _inputsWin = null!;
     private FuelWindow _fuelWin = null!;
     private RadarWindow _radarWin = null!;
+    private TrackMapWindow _trackMapWin = null!;
     private List<OverlayWindowBase> _overlays = new();
 
     private Forms.NotifyIcon? _trayIcon;
     private Forms.ToolStripMenuItem? _trayUpdateItem;
-    private DispatcherTimer? _topmostTimer;
-    private DispatcherTimer? _focusPollTimer;
+    private Forms.ToolStripMenuItem? _trayLockItem;
+    private ApexHUD.Core.Native.HotkeyWindow? _hotkeyWindow;
+    /// <summary>"Show / hide all" hotkey: hides every widget until pressed again (not saved).</summary>
+    private bool _overlaysHiddenByUser;
+    private (string Car, string Session) _lastAutoProfileKey = ("", "");
+    private ApexHUD.Core.Native.ForegroundWatcher? _foregroundWatcher;
+    private DispatcherTimer? _visibilityFallbackTimer;
+    private IntPtr _lastForeground;
     private Mutex? _instanceMutex;
     private bool _errorBoxOpen;
     private DateTime _lastErrorBoxUtc = DateTime.MinValue;
     private EventWaitHandle? _showHubEvent;
     private EventWaitHandle? _quitEvent;
     private volatile bool _shuttingDown;
+    private Thread? _listenerThread;
+    private IntPtr _trayIconHandle;
 
     private const string InstanceMutexName = "Local\\ApexHUD_SingleInstance_Mutex_v1";
     private const string ShowHubEventName = "Local\\ApexHUD_ShowHub_Event_v1";
@@ -49,9 +60,17 @@ public partial class App : Application
     private bool _lastIsDriving;
     private bool _lastQualifyRunning;
     private ApexHUD.Core.Telemetry.Sdk.DataSourceKind? _lastSource;
+    private long _lastSeekCount = -1;
+
+    // Diagnostics page / report
+    private TelemetrySnapshot? _lastSnapshot;
+    private readonly ApexHUD.Core.Diagnostics.ProcessSampler _processSampler = new();
+    private readonly ApexHUD.Core.Diagnostics.LatencyWindow _uiLatency = new(240);
+    private DateTime _startedUtc = DateTime.UtcNow;
 
     protected override void OnStartup(StartupEventArgs e)
     {
+        _startedUtc = DateTime.UtcNow;
         // Always format telemetry numbers with crisp motorsport dots (e.g. 54.4%, 36.7 L, +0.26)
         Thread.CurrentThread.CurrentCulture = System.Globalization.CultureInfo.InvariantCulture;
         Thread.CurrentThread.CurrentUICulture = System.Globalization.CultureInfo.InvariantCulture;
@@ -79,7 +98,11 @@ public partial class App : Application
         AppDomain.CurrentDomain.UnhandledException += (_, exArgs) =>
         {
             if (exArgs.ExceptionObject is Exception ex) LogCrash(ex);
+            // The process is going down: do not lose a debounced settings change
+            try { _settingsSaver?.Flush(); } catch (Exception flushEx) { LogCrash(flushEx); }
         };
+        // Windows sign-out / shutdown ends the process without CleanShutdown: write pending settings now
+        SessionEnding += (_, _) => _settingsSaver?.Flush();
 
         base.OnStartup(e);
 
@@ -94,8 +117,7 @@ public partial class App : Application
         // Visual test mode: render all overlays from the race simulator through the production pipeline
         if (e.Args.Length >= 2 && string.Equals(e.Args[0], "--capture-scenarios", StringComparison.OrdinalIgnoreCase))
         {
-            ApexHUD.Core.Diagnostics.ScenarioScreenshots.CaptureAll(e.Args[1]);
-            Shutdown(0);
+            Shutdown(ApexHUD.Core.Diagnostics.ScenarioScreenshots.CaptureAll(e.Args[1]));
             return;
         }
 
@@ -106,12 +128,14 @@ public partial class App : Application
         }
 
         _settings = AppSettings.Load();
+        _settingsSaver = new SettingsSaver(AppSettings.SettingsPath);
 
         _relativeWin = new RelativeWindow(_settings);
         _standingsWin = new StandingsWindow(_settings);
         _inputsWin = new InputsWindow(_settings);
         _fuelWin = new FuelWindow(_settings);
         _radarWin = new RadarWindow(_settings);
+        _trackMapWin = new TrackMapWindow(_settings);
 
         _overlays = new List<OverlayWindowBase>
         {
@@ -119,7 +143,8 @@ public partial class App : Application
             _standingsWin,
             _inputsWin,
             _fuelWin,
-            _radarWin
+            _radarWin,
+            _trackMapWin
         };
 
         foreach (var ov in _overlays)
@@ -127,7 +152,7 @@ public partial class App : Application
             ov.LayoutChangedByUser += () =>
             {
                 _hub?.SyncUiFromSettings();
-                _settings.Save();
+                _settingsSaver?.RequestSave(_settings);
             };
             ov.WidgetSelected += key =>
             {
@@ -152,7 +177,24 @@ public partial class App : Application
             },
             onSelectWidget: HighlightSelectedWidget,
             onMinimizeToTray: MinimizeHubToTray,
-            onExitApp: CleanShutdown);
+            onExitApp: CleanShutdown,
+            onPlaybackCommand: cmd => _telemetry?.SendPlaybackCommand(cmd),
+            diagnostics: BuildDiagnosticContext,
+            onSwitchProfile: SwitchProfile);
+
+        // Global hotkeys on their own message-only window (RegisterHotKey, no keyboard hook)
+        try
+        {
+            _hotkeyWindow = new ApexHUD.Core.Native.HotkeyWindow();
+            _hotkeyWindow.Hotkeys.Pressed += OnHotkey;
+            _hotkeyWindow.Hotkeys.Apply(_settings.Hotkeys);
+            _hub.Hotkeys = _hotkeyWindow.Hotkeys;
+        }
+        catch (System.ComponentModel.Win32Exception ex)
+        {
+            // Without the window there are no hotkeys; everything they do is also in the Hub and the tray menu
+            ApexHUD.Core.Diagnostics.Log.Error("Hotkey", "Could not create the hotkey window", ex);
+        }
 
         MainWindow = _hub;
         SetupTrayIcon();
@@ -160,36 +202,102 @@ public partial class App : Application
         _hub.Activate();
         ApplyAllSettingsAndSave();
 
-        // Fast foreground check (150ms) so Alt-Tabbing out of iRacing hides overlays instantaneously
-        _focusPollTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(150) };
-        _focusPollTimer.Tick += (_, _) => UpdateOverlayVisibility(ShouldHideOverlays(_lastConnected));
-        _focusPollTimer.Start();
-
-        // Keep overlays reliably above borderless full-screen iRacing
-        _topmostTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
-        _topmostTimer.Tick += (_, _) =>
+        // Window events instead of polling: Alt+Tab, minimize / restore and moves update "only while iRacing is in
+        // front" at once, and the overlays go back to the top of the always-on-top band when iRacing comes to the
+        // front (without being activated). No timer re-asserts "topmost".
+        _foregroundWatcher = ApexHUD.Core.Native.ForegroundWatcher.TryStart(OnWindowEvent);
+        if (_foregroundWatcher == null)
         {
-            foreach (var ov in _overlays)
-                ov.EnsureTopmost();
-        };
-        _topmostTimer.Start();
+            ApexHUD.Core.Diagnostics.Log.Warn("Visibility", "WinEvent hooks unavailable: checking the foreground window every 250 ms instead");
+            _visibilityFallbackTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
+            _visibilityFallbackTimer.Tick += (_, _) => OnWindowEvent();
+            _visibilityFallbackTimer.Start();
+        }
 
         // Monitor unplugged / resolution or DPI changed / resumed from sleep: bring every widget back on screen
         Microsoft.Win32.SystemEvents.DisplaySettingsChanged += OnDisplayOrPowerChanged;
         Microsoft.Win32.SystemEvents.PowerModeChanged += OnPowerModeChanged;
 
         if (AppSettings.LastLoadProblem != null)
-            MessageBox.Show("Settings file could not be read and was backed up next to settings.json.\nDefault settings are in use.\n\n" + AppSettings.LastLoadProblem,
+            MessageBox.Show(AppSettings.LastLoadProblem + "\n\nThe damaged file was kept next to settings.json (nothing was deleted).",
                 "ApexHUD", MessageBoxButton.OK, MessageBoxImage.Warning);
 
-        _telemetry = new TelemetryService(_settings);
+        _telemetry = new TelemetryService(TelemetryConfig.FromSettings(_settings));
         _telemetry.SnapshotReady += OnTelemetrySnapshot;
         _telemetry.Start();
+        StartRecordingRecovery();
+
+        // Started by the portable updater ("--post-update <token>"): report a healthy start once the first frame has
+        // rendered, otherwise the updater restores the previous version after 30 s.
+        string[] startArgs = e.Args;
+        Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.ApplicationIdle,
+            () => UpdateService.ReportHealthyStartup(startArgs));
 
         if (_settings.AutoCheckUpdates)
         {
             _ = RunStartupUpdateCheckAsync();
         }
+    }
+
+    /// <summary>
+    /// Recordings a crash or power loss left as ".part" are finished in the background (renamed, marked incomplete).
+    /// Only files last written before this run started: a file this run's recorder is finishing is never touched.
+    /// </summary>
+    private void StartRecordingRecovery()
+    {
+        DateTime before = _startedUtc;
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                int n = ApexHUD.Core.Telemetry.Replay.RecordingCatalog.RecoverIncomplete(
+                    ApexHUD.Core.Telemetry.Replay.TelemetryRecorder.DefaultDirectory, CancellationToken.None, before);
+                if (n > 0) ApexHUD.Core.Diagnostics.Log.Info("Recorder", $"Recovered {n} unfinished recording(s) at startup");
+            }
+            catch (Exception ex)
+            {
+                ApexHUD.Core.Diagnostics.Log.Error("Recorder", "Recovering unfinished recordings failed", ex);
+            }
+        });
+    }
+
+    /// <summary>What the diagnostics page and the exported report show besides the snapshot (UI thread).</summary>
+    private ApexHUD.Core.Diagnostics.DiagnosticContext BuildDiagnosticContext()
+    {
+        _processSampler.Sample();
+        var (avg, max) = _uiLatency.Stats();
+        int enabled = 0, visible = 0, open = 0;
+        foreach (var ov in _overlays)
+        {
+            if (_settings.GetWidget(ov.WidgetKey).Enabled) enabled++;
+            if (ov.IsVisible) visible++;
+        }
+        foreach (Window w in Windows)
+            if (w.IsVisible) open++;
+        return new ApexHUD.Core.Diagnostics.DiagnosticContext
+        {
+            Snapshot = _lastSnapshot,
+            UiLatencyMsAvg = avg,
+            UiLatencyMsMax = max,
+            OpenWindows = open,
+            VisibleWidgets = visible,
+            EnabledWidgets = enabled,
+            OverlaysHiddenReason = OverlayHideReason(_lastConnected),
+            Monitors = Forms.Screen.AllScreens.Length,
+            ActiveProfile = ApexHUD.Core.Diagnostics.DiagnosticReport.ProfileSummary(_settings),
+            RecordLiveEnabled = _settings.RecordLiveTelemetry,
+            HotkeyProblem = _hotkeyWindow == null ? "горячие клавиши недоступны (см. журнал)" : _hotkeyWindow.Hotkeys.Summary(),
+            Process = _processSampler,
+            Settings = SettingsSummary()
+        };
+    }
+
+    /// <summary>Settings that explain overlay behaviour. No paths, monitor names or anything personal.</summary>
+    private List<KeyValuePair<string, string>> SettingsSummary()
+    {
+        var keys = new List<string>(_overlays.Count);
+        foreach (var ov in _overlays) keys.Add(ov.WidgetKey);
+        return ApexHUD.Core.Diagnostics.DiagnosticReport.SettingsSummary(_settings, keys);
     }
 
     private async Task RunStartupUpdateCheckAsync()
@@ -212,7 +320,7 @@ public partial class App : Application
                 }
             });
         }
-        catch { }
+        catch (Exception ex) { ApexHUD.Core.Diagnostics.Log.Warn("Update", "Startup update check failed: " + ex.Message); }
     }
 
     private void OnTelemetrySnapshot(TelemetrySnapshot snapshot)
@@ -225,23 +333,28 @@ public partial class App : Application
         }
     }
 
-    private bool ShouldHideOverlays(bool simConnected)
+    private bool ShouldHideOverlays(bool simConnected) => OverlayHideReason(simConnected) != null;
+
+    /// <summary>Why every widget is hidden right now, or null when they may show (the Hub's overview and the
+    /// diagnostics say it, so hidden widgets are never a mystery).</summary>
+    private string? OverlayHideReason(bool simConnected)
     {
-        if (_settings.DemoMode) return false;
+        if (_overlaysHiddenByUser) return "скрыты сочетанием «Скрыть / показать все виджеты» — нажми его снова"; // the hotkey
+        if (_settings.DemoMode) return null;
 
         if (_settings.AutoHideOutOfSim && !simConnected)
-            return true;
+            return "сессия iRacing не загружена (так настроено в «Настройки HUD»)";
 
         if (_settings.ShowOnlyWhenIRacingFocused)
         {
             var (isIRacing, isSelf) = Win32.GetForegroundAppState();
-            if (isIRacing) return false;
+            if (isIRacing) return null;
             // Allow seeing overlays while user is actively editing/dragging in unlocked mode
-            if (!_settings.Locked && isSelf) return false;
-            return true;
+            if (!_settings.Locked && isSelf) return null;
+            return "окно iRacing не видно (так настроено в «Настройки HUD»)";
         }
 
-        return false;
+        return null;
     }
 
     private bool ShouldShowWidget(string widgetKey, bool hideAll)
@@ -268,9 +381,13 @@ public partial class App : Application
     {
         Interlocked.Exchange(ref _uiDispatchScheduled, 0);
         var snap = Interlocked.Exchange(ref _pendingSnapshot, null);
-        if (snap == null) return;
+        if (snap == null || _shuttingDown) return; // windows may already be closing
+        // A snapshot of a source the user already switched away from must never be drawn
+        if (_telemetry == null || snap.Generation < _telemetry.Generation) return;
 
         bool wasDriving = _lastIsDriving;
+        _lastSnapshot = snap;
+        Guarded("Profiles", () => MaybeAutoSwitchProfile(snap));
         _lastConnected = snap.IsConnected;
         _lastIsDriving = snap.IsDriving;
         _lastQualifyRunning = snap.IsConnected && !snap.IsDemo
@@ -278,6 +395,11 @@ public partial class App : Application
 
         if (!wasDriving && snap.IsDriving && !snap.IsDemo)
             _inputsWin.ResetLiveTrace();
+        // A seek in a recording jumps to another moment: the pedal trace before it belongs to a different time
+        long seekCount = snap.Playback?.SeekCount ?? -1;
+        if (seekCount != _lastSeekCount && _lastSeekCount >= 0 && seekCount >= 0)
+            _inputsWin.ResetLiveTrace();
+        _lastSeekCount = seekCount;
 
         bool hideAll = ShouldHideOverlays(snap.IsConnected);
 
@@ -285,15 +407,22 @@ public partial class App : Application
 
         if (!hideAll)
         {
-            if (snap.Source != _lastSource || _frameCounter % 30 == 0)
-            {
-                _lastSource = snap.Source;
-                foreach (var ov in _overlays) SafeUpdate(ov, () => ov.UpdateSourceBadge(snap));
-            }
+            // Cheap: each overlay only touches its badge when the label text changes (source, STALE, replay)
+            _lastSource = snap.Source;
+            foreach (var ov in _overlays) SafeUpdate(ov, () => ov.UpdateSourceBadge(snap));
 
-            // Inputs & Radar run at full 60Hz
-            SafeUpdate(_inputsWin, () => _inputsWin.UpdateData(snap));
-            SafeUpdate(_radarWin, () => _radarWin.UpdateData(snap));
+            // Inputs & Radar run at full 60Hz. They show the present moment only (OverlayFeed): stale data is never
+            // drawn (the input trace freezes, the radar shows no cars) — the badge says STALE.
+            if (snap.Freshness == DataFreshness.Fresh)
+            {
+                if (OverlayFeed.FeedsInputs(snap)) SafeUpdate(_inputsWin, () => _inputsWin.UpdateData(snap));
+                SafeUpdate(_radarWin, () => _radarWin.UpdateData(snap));
+            }
+            else if (_frameCounter % 4 == 0)
+            {
+                var blank = OverlayFeed.ForRadar(snap);
+                SafeUpdate(_radarWin, () => _radarWin.UpdateData(blank));
+            }
 
             // Relative, Fuel & Standings update cleanly at ~15Hz (still instant to human eye, tiny CPU)
             _frameCounter++;
@@ -302,6 +431,8 @@ public partial class App : Application
                 SafeUpdate(_relativeWin, () => _relativeWin.UpdateData(snap));
                 SafeUpdate(_fuelWin, () => _fuelWin.UpdateData(snap));
                 SafeUpdate(_standingsWin, () => _standingsWin.UpdateData(snap));
+                // Car dots are the present moment: stale data keeps the outline but shows no cars
+                SafeUpdate(_trackMapWin, () => _trackMapWin.UpdateData(OverlayFeed.ForTrackMap(snap)));
                 Guarded("Hub", () => _hub.UpdateConnectionStatus(snap));
             }
         }
@@ -309,6 +440,10 @@ public partial class App : Application
         {
             Guarded("Hub", () => _hub.UpdateConnectionStatus(snap));
         }
+
+        // Snapshot built on the telemetry thread → widgets updated here (WPF's own render pass is not included)
+        double latencyMs = (DateTime.UtcNow - snap.TimestampUtc).TotalMilliseconds;
+        if (latencyMs >= 0 && latencyMs < 60_000) _uiLatency.Add(latencyMs);
     }
 
     private readonly Dictionary<string, DateTime> _overlayFaultUntil = new();
@@ -365,9 +500,33 @@ public partial class App : Application
 
     private void ApplyAllSettingsAndSave()
     {
+        // The telemetry worker never reads the mutable settings: it gets an immutable copy
+        _telemetry?.Configure(TelemetryConfig.FromSettings(_settings));
+        _hotkeyWindow?.Hotkeys.Apply(_settings.Hotkeys); // re-registers only when a binding changed
+        UpdateTrayLockText();
         bool hideAll = ShouldHideOverlays(_lastConnected);
         UpdateOverlayVisibility(hideAll, applyLayout: true);
-        _settings.Save();
+        _settingsSaver?.RequestSave(_settings);
+    }
+
+    /// <summary>
+    /// The foreground window changed, or a window was moved, minimized or restored (or, without WinEvent hooks, the
+    /// 250 ms fallback tick). Overlays are raised only when iRacing has just come to the front: never activated,
+    /// never on a timer, and an always-on-top window the user brings to the front over iRacing is left alone.
+    /// </summary>
+    private void OnWindowEvent()
+    {
+        if (_shuttingDown || _settings == null) return;
+        Guarded("Visibility", () =>
+        {
+            UpdateOverlayVisibility(ShouldHideOverlays(_lastConnected));
+            IntPtr fg = ApexHUD.Core.Native.Win32.GetForegroundWindow();
+            if (fg == _lastForeground) return;
+            _lastForeground = fg;
+            if (!ApexHUD.Core.Native.Win32.IsIRacingForeground()) return;
+            foreach (var ov in _overlays)
+                ov.EnsureTopmost();
+        });
     }
 
     private void OnPowerModeChanged(object? sender, Microsoft.Win32.PowerModeChangedEventArgs e)
@@ -404,7 +563,7 @@ public partial class App : Application
         ApplyAllSettingsAndSave();
         foreach (var ov in _overlays)
             ov.UpdateEdgeAnchorFromPosition();
-        _settings.Save();
+        _settingsSaver?.RequestSave(_settings);
     }
 
     private void HighlightSelectedWidget(string key)
@@ -429,7 +588,9 @@ public partial class App : Application
     {
         var menu = new Forms.ContextMenuStrip();
         menu.Items.Add("Открыть ApexHUD", null, (_, _) => Dispatcher.Invoke(ShowHubFromTray));
-        menu.Items.Add("Lock / Unlock Overlays (Ctrl+Shift+L)", null, (_, _) => Dispatcher.Invoke(() => _hub.ToggleLock()));
+        _trayLockItem = new Forms.ToolStripMenuItem("Закрепить / открепить виджеты", null, (_, _) => Dispatcher.Invoke(() => _hub.ToggleLock()));
+        menu.Items.Add(_trayLockItem);
+        UpdateTrayLockText();
         menu.Items.Add("Переключить Demo / Live iRacing", null, (_, _) => Dispatcher.Invoke(() =>
         {
             _settings.DemoMode = !_settings.DemoMode;
@@ -455,17 +616,95 @@ public partial class App : Application
         _trayIcon.DoubleClick += (_, _) => Dispatcher.Invoke(ShowHubFromTray);
     }
 
-    private static Drawing.Icon CreateCrispTrayIcon()
+    /// <summary>The tray item names the lock hotkey actually bound (or none).</summary>
+    private void UpdateTrayLockText()
+    {
+        if (_trayLockItem == null || _settings == null) return;
+        string key = _settings.Hotkeys.TryGetValue(nameof(ApexHUD.Core.Input.HotkeyAction.ToggleLock), out var k) ? k : "";
+        bool works = key.Length > 0 && _hotkeyWindow?.Hotkeys.Problems.ContainsKey(ApexHUD.Core.Input.HotkeyAction.ToggleLock) == false;
+        _trayLockItem.Text = "Закрепить / открепить виджеты" + (works ? " (" + key + ")" : "");
+    }
+
+    private void OnHotkey(ApexHUD.Core.Input.HotkeyAction action)
+    {
+        if (_shuttingDown || _settings == null || _hub == null) return;
+        ApexHUD.Core.Diagnostics.Log.Info("Hotkey", action.ToString());
+        switch (action)
+        {
+            case ApexHUD.Core.Input.HotkeyAction.ToggleLock:
+                _hub.ToggleLock();
+                return;
+            case ApexHUD.Core.Input.HotkeyAction.ToggleOverlays:
+                _overlaysHiddenByUser = !_overlaysHiddenByUser;
+                Guarded("Visibility", () => UpdateOverlayVisibility(ShouldHideOverlays(_lastConnected)));
+                return;
+            case ApexHUD.Core.Input.HotkeyAction.OpenHub:
+                ShowHubFromTray();
+                return;
+            case ApexHUD.Core.Input.HotkeyAction.NextProfile:
+            {
+                var list = _settings.Profiles;
+                if (list.Count < 2) return;
+                int i = list.FindIndex(p => string.Equals(p.Name, _settings.ActiveProfile, StringComparison.OrdinalIgnoreCase));
+                SwitchProfile(list[(i + 1) % list.Count].Name, "hotkey");
+                return;
+            }
+            case ApexHUD.Core.Input.HotkeyAction.ToggleRecording:
+                _settings.RecordLiveTelemetry = !_settings.RecordLiveTelemetry;
+                break;
+            case ApexHUD.Core.Input.HotkeyAction.ToggleStandingsInterval:
+                _settings.ShowStandingsInterval = !_settings.ShowStandingsInterval;
+                break;
+            default:
+                string? key = ApexHUD.Core.Input.HotkeyMap.WidgetOf(action);
+                if (key == null) return;
+                var w = _settings.GetWidget(key);
+                w.Enabled = !w.Enabled;
+                break;
+        }
+        _hub.SyncUiFromSettings();
+        ApplyAllSettingsAndSave();
+    }
+
+    /// <summary>
+    /// Profile rules act when the car or the session kind changes — not on every frame, so a profile picked by hand
+    /// stays until the next change. The showcase demo has no real car or session and never switches.
+    /// </summary>
+    private void MaybeAutoSwitchProfile(TelemetrySnapshot snap)
+    {
+        if (!snap.IsConnected || snap.Source == ApexHUD.Core.Telemetry.Sdk.DataSourceKind.Demo) return;
+        var key = (snap.Session.PlayerCarPath ?? "",
+            LayoutProfiles.SessionKind(snap.Session.SessionType, snap.Session.IsRaceSession, snap.Session.IsQualifySession));
+        if (key == _lastAutoProfileKey) return;
+        _lastAutoProfileKey = key;
+        if (!_settings.AutoSwitchProfiles) return;
+        var target = LayoutProfiles.FindAuto(_settings, key.Item1, key.Item2);
+        if (target != null && !string.Equals(target.Name, _settings.ActiveProfile, StringComparison.OrdinalIgnoreCase))
+            SwitchProfile(target.Name, "rule: " + (key.Item2.Length > 0 ? key.Item2 : "any session") + (key.Item1.Length > 0 ? ", car " + key.Item1 : ""));
+    }
+
+    /// <summary>Makes a layout profile live (hotkey, automatic rule or the Hub) and re-applies every window.</summary>
+    internal void SwitchProfile(string name, string why)
+    {
+        if (_settings == null || !LayoutProfiles.Switch(_settings, name)) return;
+        ApexHUD.Core.Diagnostics.Log.Info("Profiles", $"Layout profile switched ({why})");
+        _hub?.SyncUiFromSettings();
+        ApplyAllSettingsAndSave();
+    }
+
+    private Drawing.Icon CreateCrispTrayIcon()
     {
         using var bmp = new Drawing.Bitmap(16, 16);
         using var g = Drawing.Graphics.FromImage(bmp);
-        g.Clear(Drawing.Color.FromArgb(0x0B, 0x0E, 0x14));
-        using var blue = new Drawing.SolidBrush(Drawing.Color.FromArgb(0x3B, 0x82, 0xF6));
+        g.Clear(Drawing.Color.FromArgb(0x0C, 0x0C, 0x0E));
+        using var gold = new Drawing.SolidBrush(Drawing.Color.FromArgb(0xF0, 0xB9, 0x0B)); // the Hub's gold accent
         using var white = new Drawing.SolidBrush(Drawing.Color.FromArgb(0xF8, 0xFA, 0xFC));
-        g.FillRectangle(blue, 0, 0, 16, 3);
-        g.FillPolygon(blue, new[] { new Drawing.Point(8, 4), new Drawing.Point(14, 14), new Drawing.Point(11, 14), new Drawing.Point(8, 8), new Drawing.Point(5, 14), new Drawing.Point(2, 14) });
+        g.FillRectangle(gold, 0, 0, 16, 3);
+        g.FillPolygon(gold, new[] { new Drawing.Point(8, 4), new Drawing.Point(14, 14), new Drawing.Point(11, 14), new Drawing.Point(8, 8), new Drawing.Point(5, 14), new Drawing.Point(2, 14) });
         g.FillRectangle(white, 6, 11, 4, 2);
-        return Drawing.Icon.FromHandle(bmp.GetHicon());
+        // GetHicon creates a GDI handle that Icon.FromHandle does not own: keep it and destroy it at shutdown
+        _trayIconHandle = bmp.GetHicon();
+        return Drawing.Icon.FromHandle(_trayIconHandle);
     }
 
     private bool EnsureSingleInstance()
@@ -483,7 +722,7 @@ public partial class App : Application
                     using var showEv = EventWaitHandle.OpenExisting(ShowHubEventName);
                     showEv.Set();
                 }
-                catch { }
+                catch (Exception ex) { ApexHUD.Core.Diagnostics.Log.Warn("SingleInstance", "Could not signal the running instance: " + ex.Message); }
 
                 _instanceMutex.Dispose();
                 _instanceMutex = null;
@@ -496,7 +735,7 @@ public partial class App : Application
                 using var quitEv = EventWaitHandle.OpenExisting(QuitEventName);
                 quitEv.Set();
             }
-            catch { }
+            catch (Exception ex) { ApexHUD.Core.Diagnostics.Log.Warn("SingleInstance", "Could not ask the old instance to quit: " + ex.Message); }
 
             try
             {
@@ -504,7 +743,7 @@ public partial class App : Application
                 {
                     foreach (var proc in otherProcs)
                     {
-                        try { if (!proc.HasExited) proc.Kill(); } catch { }
+                        try { if (!proc.HasExited) proc.Kill(); } catch (Exception ex) { ApexHUD.Core.Diagnostics.Log.Warn("SingleInstance", $"Could not end old instance {proc.Id}: {ex.Message}"); }
                     }
                     if (!_instanceMutex.WaitOne(1500))
                     {
@@ -550,13 +789,14 @@ public partial class App : Application
                     if (otherPath != null && Math.Abs((System.IO.File.GetLastWriteTimeUtc(otherPath) - selfWrite).TotalSeconds) > 1.0)
                         return true;
                 }
-                catch
+                catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException
+                                               or System.IO.IOException or UnauthorizedAccessException or NotSupportedException)
                 {
-                    // Can't inspect it (e.g. elevated): assume same build rather than killing it
+                    // Can't inspect it (e.g. elevated, or it exited): assume same build rather than killing it
                 }
             }
         }
-        catch { }
+        catch (Exception ex) { ApexHUD.Core.Diagnostics.Log.Warn("SingleInstance", "Instance scan failed: " + ex.Message); }
 
         return false;
     }
@@ -582,8 +822,9 @@ public partial class App : Application
                         else if (idx == 1)
                             Dispatcher.BeginInvoke(CleanShutdown);
                     }
-                    catch
+                    catch (Exception ex)
                     {
+                        ApexHUD.Core.Diagnostics.Log.Warn("SingleInstance", "Listener stopped: " + ex.Message);
                         break;
                     }
                 }
@@ -592,44 +833,95 @@ public partial class App : Application
                 IsBackground = true,
                 Name = "ApexHUD-SingleInstance"
             };
+            _listenerThread = t;
             t.Start();
         }
-        catch { }
+        catch (Exception ex) when (ex is System.IO.IOException or UnauthorizedAccessException or WaitHandleCannotBeOpenedException)
+        {
+            // Without the listener a second launch cannot bring this Hub to front; everything else works
+            ApexHUD.Core.Diagnostics.Log.Warn("SingleInstance", "Listener not started: " + ex.Message);
+        }
     }
 
+    /// <summary>
+    /// Ordered shutdown: stop the producer first (no snapshot can arrive afterwards), then timers and system
+    /// hooks, persist settings, release UI resources, stop and join the single-instance listener, and only then
+    /// release the handles it waits on.
+    /// </summary>
     private void CleanShutdown()
     {
         if (_shuttingDown) return;
         _shuttingDown = true;
 
-        _settings?.Save();
+        Step("telemetry", () => _telemetry?.Dispose()); // returns once SnapshotReady can no longer fire
+        Step("track map", () => _telemetry?.FlushTrackMap(TimeSpan.FromSeconds(2))); // a map learned just before exit
+        _visibilityFallbackTimer?.Stop();
+        _foregroundWatcher?.Dispose();
         Microsoft.Win32.SystemEvents.DisplaySettingsChanged -= OnDisplayOrPowerChanged;
         Microsoft.Win32.SystemEvents.PowerModeChanged -= OnPowerModeChanged;
-        _focusPollTimer?.Stop();
-        _topmostTimer?.Stop();
-        _telemetry?.Dispose();
-        _hub?.UnregisterGlobalHotkey();
-
-        if (_trayIcon != null)
+        Step("hotkey", () =>
         {
-            _trayIcon.Visible = false;
-            _trayIcon.Dispose();
-            _trayIcon = null;
-        }
+            _hotkeyWindow?.Dispose(); // unregisters every hotkey
+            _hotkeyWindow = null;
+        });
+
+        // Final snapshot, written synchronously: Dispose flushes the pending save before the process exits
+        Step("settings", () =>
+        {
+            if (_settings != null) _settingsSaver?.RequestSave(_settings);
+            _settingsSaver?.Dispose();
+        });
+
+        Step("tray", () =>
+        {
+            if (_trayIcon != null)
+            {
+                _trayIcon.Visible = false;
+                _trayIcon.Dispose();
+                _trayIcon = null;
+            }
+            if (_trayIconHandle != IntPtr.Zero)
+            {
+                Win32.DestroyIcon(_trayIconHandle); // Icon.FromHandle does not own the HICON
+                _trayIconHandle = IntPtr.Zero;
+            }
+        });
 
         foreach (var ov in _overlays)
-            ov.Close();
+            Step("close " + ov.WidgetKey, ov.Close);
 
-        try { _showHubEvent?.Set(); } catch { }
-        try { _showHubEvent?.Dispose(); } catch { }
-        try { _quitEvent?.Dispose(); } catch { }
-        try { _instanceMutex?.ReleaseMutex(); } catch { }
-        try { _instanceMutex?.Dispose(); } catch { }
-        _showHubEvent = null;
-        _quitEvent = null;
-        _instanceMutex = null;
+        // Wake the listener, wait for it to leave WaitAny, then release what it waited on
+        Step("listener", () =>
+        {
+            _showHubEvent?.Set();
+            if (_listenerThread != null && !_listenerThread.Join(1000))
+                ApexHUD.Core.Diagnostics.Log.Warn("Shutdown", "Single-instance listener did not stop within 1 s");
+        });
+        Step("handles", () =>
+        {
+            _showHubEvent?.Dispose();
+            _quitEvent?.Dispose();
+            _showHubEvent = null;
+            _quitEvent = null;
+        });
+        Step("mutex", () =>
+        {
+            if (_instanceMutex != null)
+            {
+                try { _instanceMutex.ReleaseMutex(); }
+                catch (ApplicationException) { } // not owned (e.g. acquired as abandoned on another thread)
+                _instanceMutex.Dispose();
+                _instanceMutex = null;
+            }
+        });
 
         Shutdown();
+
+        static void Step(string what, Action action)
+        {
+            try { action(); }
+            catch (Exception ex) { ApexHUD.Core.Diagnostics.Log.Warn("Shutdown", $"{what}: {ex.Message}"); }
+        }
     }
 
     private static void LogCrash(Exception ex)
@@ -642,6 +934,6 @@ public partial class App : Application
                 System.IO.Path.Combine(dir, "crash.log"),
                 $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] {ex}\n\n");
         }
-        catch { }
+        catch { /* crash logging must never throw from the crash handler */ }
     }
 }
