@@ -27,8 +27,8 @@
 | Волна | Задачи | Агентов (реализация + проверка) | Запусков по ≤ 10 |
 |---|---|---|---|
 | M0 | CORE-01, COMP-01, COMP-03, QA-02, QA-03, PIT-02, MATH-06 | 14 | 2 |
-| M1 | TEL-01, TEL-02, PIT-01, HIST-01, MATH-01, UI-01, INT-02, STOR-01 | 16 | 2 |
-| M2 | TEL-03, HIST-02, HIST-03, PIT-03, UI-02, UI-03, VIZ-01, STOR-05 | 16 | 2 |
+| M1 | TEL-01, TEL-02, PIT-01, HIST-01, MATH-01, UI-01, INT-02, STOR-01, MATH-07, PERF-06 | 20 | 2 |
+| M2 | TEL-03, HIST-02, HIST-03, PIT-03, UI-02, UI-03, VIZ-01, STOR-05, MATH-08 | 18 | 2 |
 | M3 | TEL-04, MATH-02, UI-04, HIST-06 | 8 | 1 |
 | M4 | INT-01, QA-04 | 4 | 1 |
 | M5 | UI-05, INT-03, QA-05, QA-07M, PERF-01, INT-08, UI-09 | 14 | 2 |
@@ -55,11 +55,11 @@
 
 | Стадия | Длина | Путь |
 |---|---|---|
-| MVP | 18 | CORE-01 → HIST-01 → HIST-03 → INT-01 → INT-08 → QA-11 → QA-08M → ACC-M |
+| MVP | 20 | CORE-01 → MATH-01 → MATH-08 → MATH-02 → INT-01 → INT-08 → QA-11 → QA-08M → ACC-M |
 | Advanced | 12 | CORE-02 → MATH-03 → MATH-04 → PERF-05 → QA-08A → ACC-A |
 | Hardening | 18 | CORE-03 → RPL-01 → RPL-02 → RPL-03 → INT-04 → QA-10 → QA-07H → QA-08H → ACC-H |
 
-В MVP есть путь той же длины через MATH-01 → MATH-02 → INT-01; пути через UI-01 → UI-02 → UI-04 и через QA-05 короче на 1. Хранение в MVP (поправка A, [06 §14](06-DATA-MODEL-AND-STORAGE.md)) удлинило путь MVP на 1 и укоротило Hardening на 2. Задержка задачи на любом из этих путей сдвигает приёмку MVP.
+Путь MVP идёт через математику: решения пользователя по 07 §13 добавили MATH-07 и MATH-08 (DL-017). Путь через HIST-01 → HIST-03 короче на 2, через UI-01 → UI-02 → UI-04 и QA-05 — на 3. Хранение в MVP (поправка A, [06 §14](06-DATA-MODEL-AND-STORAGE.md)) удлинило путь MVP на 1 и укоротило Hardening на 2. Задержка задачи на любом из этих путей сдвигает приёмку MVP.
 
 Стадии идут строго по очереди: Advanced начинается после приёмки MVP, Hardening — после приёмки Advanced ([16](16-RISKS-AND-LIMITATIONS.md), R-10).
 
