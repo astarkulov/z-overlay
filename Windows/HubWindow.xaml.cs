@@ -665,7 +665,7 @@ public partial class HubWindow : Window
     private void PopulateSourceCombo()
     {
         if (DemoSourceCombo.Items.Count > 0) return;
-        DemoSourceCombo.Items.Add(new ComboBoxItem { Content = "Витрина (статичная)", Tag = "Showcase" });
+        DemoSourceCombo.Items.Add(new ComboBoxItem { Content = "Витрина (анимация для превью)", Tag = "Showcase" });
         foreach (var def in Core.Telemetry.Simulation.ScenarioLibrary.All)
             DemoSourceCombo.Items.Add(new ComboBoxItem { Content = "Сценарий: " + def.Title, Tag = "Scenario:" + def.Id, ToolTip = def.Description });
         DemoSourceCombo.Items.Add(new ComboBoxItem { Content = "Воспроизвести запись…", Tag = "Playback" });

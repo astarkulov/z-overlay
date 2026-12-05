@@ -223,6 +223,8 @@ public sealed class DemoTelemetryProvider
             FocusCarIdx = 7,
             PlayerCarIdx = 7,
             IsDemo = true,
+            Source = ApexHUD.Core.Telemetry.Sdk.DataSourceKind.Demo, // never labelled as iRacing, even outside TelemetryService
+            SourceLabel = "DEMO",
             IsOnTrack = true,
             IsDriving = true,
             TimestampUtc = DateTime.UtcNow,
