@@ -13,6 +13,7 @@ namespace ApexHUD.Tests.RaceControl.Pit;
 /// phases, counters and the visit record are identical (12 §3 (в)): the buffer does not change behaviour.
 /// Surfaces: -1 not in world, 1 in pit stall, 2 approaching pits / pit road, 3 on track.
 /// </summary>
+[Collection("AllocationSensitive")] // DL-020, QA-12: zero-allocation assertions run without parallel tests
 public class PitVisitEventsTests
 {
     private const int Car = 5;
