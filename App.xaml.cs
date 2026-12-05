@@ -48,6 +48,7 @@ public partial class App : Application
     private bool _lastConnected;
     private bool _lastIsDriving;
     private bool _lastQualifyRunning;
+    private ApexHUD.Core.Telemetry.Sdk.DataSourceKind? _lastSource;
 
     protected override void OnStartup(StartupEventArgs e)
     {
@@ -86,6 +87,14 @@ public partial class App : Application
         if (e.Args.Length >= 2 && string.Equals(e.Args[0], "--capture-screenshots", StringComparison.OrdinalIgnoreCase))
         {
             ApexHUD.Core.Diagnostics.ScreenshotExporter.CaptureAll(e.Args[1]);
+            Shutdown(0);
+            return;
+        }
+
+        // Visual test mode: render all overlays from the race simulator through the production pipeline
+        if (e.Args.Length >= 2 && string.Equals(e.Args[0], "--capture-scenarios", StringComparison.OrdinalIgnoreCase))
+        {
+            ApexHUD.Core.Diagnostics.ScenarioScreenshots.CaptureAll(e.Args[1]);
             Shutdown(0);
             return;
         }
@@ -164,6 +173,14 @@ public partial class App : Application
                 ov.EnsureTopmost();
         };
         _topmostTimer.Start();
+
+        // Monitor unplugged / resolution or DPI changed / resumed from sleep: bring every widget back on screen
+        Microsoft.Win32.SystemEvents.DisplaySettingsChanged += OnDisplayOrPowerChanged;
+        Microsoft.Win32.SystemEvents.PowerModeChanged += OnPowerModeChanged;
+
+        if (AppSettings.LastLoadProblem != null)
+            MessageBox.Show("Settings file could not be read and was backed up next to settings.json.\nDefault settings are in use.\n\n" + AppSettings.LastLoadProblem,
+                "ApexHUD", MessageBoxButton.OK, MessageBoxImage.Warning);
 
         _telemetry = new TelemetryService(_settings);
         _telemetry.SnapshotReady += OnTelemetrySnapshot;
@@ -264,28 +281,62 @@ public partial class App : Application
 
         bool hideAll = ShouldHideOverlays(snap.IsConnected);
 
-        UpdateOverlayVisibility(hideAll);
+        Guarded("Visibility", () => UpdateOverlayVisibility(hideAll));
 
         if (!hideAll)
         {
+            if (snap.Source != _lastSource || _frameCounter % 30 == 0)
+            {
+                _lastSource = snap.Source;
+                foreach (var ov in _overlays) SafeUpdate(ov, () => ov.UpdateSourceBadge(snap));
+            }
+
             // Inputs & Radar run at full 60Hz
-            if (_inputsWin.IsVisible) _inputsWin.UpdateData(snap);
-            if (_radarWin.IsVisible) _radarWin.UpdateData(snap);
+            SafeUpdate(_inputsWin, () => _inputsWin.UpdateData(snap));
+            SafeUpdate(_radarWin, () => _radarWin.UpdateData(snap));
 
             // Relative, Fuel & Standings update cleanly at ~15Hz (still instant to human eye, tiny CPU)
             _frameCounter++;
             if (_frameCounter % 4 == 0)
             {
-                if (_relativeWin.IsVisible) _relativeWin.UpdateData(snap);
-                if (_fuelWin.IsVisible) _fuelWin.UpdateData(snap);
-                if (_standingsWin.IsVisible) _standingsWin.UpdateData(snap);
-                _hub.UpdateConnectionStatus(snap);
+                SafeUpdate(_relativeWin, () => _relativeWin.UpdateData(snap));
+                SafeUpdate(_fuelWin, () => _fuelWin.UpdateData(snap));
+                SafeUpdate(_standingsWin, () => _standingsWin.UpdateData(snap));
+                Guarded("Hub", () => _hub.UpdateConnectionStatus(snap));
             }
         }
         else if (_frameCounter++ % 15 == 0)
         {
-            _hub.UpdateConnectionStatus(snap);
+            Guarded("Hub", () => _hub.UpdateConnectionStatus(snap));
         }
+    }
+
+    private readonly Dictionary<string, DateTime> _overlayFaultUntil = new();
+
+    /// <summary>
+    /// One faulty widget must not take the others (or the race) down: the exception is logged, that widget
+    /// skips updates for 5 s, and no modal dialog is shown over the sim.
+    /// </summary>
+    private void SafeUpdate(OverlayWindowBase ov, Action update)
+    {
+        if (!ov.IsVisible) return;
+        if (_overlayFaultUntil.TryGetValue(ov.WidgetKey, out var until) && DateTime.UtcNow < until) return;
+        try
+        {
+            update();
+        }
+        catch (Exception ex)
+        {
+            _overlayFaultUntil[ov.WidgetKey] = DateTime.UtcNow.AddSeconds(5);
+            ApexHUD.Core.Diagnostics.Log.Error("Overlay", $"{ov.WidgetKey} update failed (paused 5 s)", ex);
+        }
+    }
+
+    /// <summary>Same isolation as SafeUpdate for per-frame UI work that is not a single widget (Hub, visibility).</summary>
+    private static void Guarded(string area, Action action)
+    {
+        try { action(); }
+        catch (Exception ex) { ApexHUD.Core.Diagnostics.Log.Error(area, area + " update failed", ex); }
     }
 
     private void UpdateOverlayVisibility(bool hideAll, bool applyLayout = false)
@@ -317,6 +368,23 @@ public partial class App : Application
         bool hideAll = ShouldHideOverlays(_lastConnected);
         UpdateOverlayVisibility(hideAll, applyLayout: true);
         _settings.Save();
+    }
+
+    private void OnPowerModeChanged(object? sender, Microsoft.Win32.PowerModeChangedEventArgs e)
+    {
+        if (e.Mode == Microsoft.Win32.PowerModes.Resume) OnDisplayOrPowerChanged(sender, EventArgs.Empty);
+    }
+
+    private void OnDisplayOrPowerChanged(object? sender, EventArgs e)
+    {
+        // SystemEvents fire on a background thread
+        Dispatcher.BeginInvoke(() =>
+        {
+            if (_shuttingDown) return;
+            ApexHUD.Core.Diagnostics.Log.Info("Display", "Display configuration changed or system resumed: re-applying layout");
+            foreach (var ov in _overlays)
+                if (ov.IsVisible) ov.ApplyLayoutFromSettings();
+        }, DispatcherPriority.Background);
     }
 
     private void ResetLayoutToDefaults()
@@ -535,6 +603,8 @@ public partial class App : Application
         _shuttingDown = true;
 
         _settings?.Save();
+        Microsoft.Win32.SystemEvents.DisplaySettingsChanged -= OnDisplayOrPowerChanged;
+        Microsoft.Win32.SystemEvents.PowerModeChanged -= OnPowerModeChanged;
         _focusPollTimer?.Stop();
         _topmostTimer?.Stop();
         _telemetry?.Dispose();

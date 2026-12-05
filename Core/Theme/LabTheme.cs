@@ -162,7 +162,7 @@ public static class LabTheme
     /// <summary>"A 3.8" → ("A", "3.8").</summary>
     public static (string Letter, string Sr) SplitLicense(string lic)
     {
-        if (string.IsNullOrWhiteSpace(lic)) return ("R", "-");
+        if (string.IsNullOrWhiteSpace(lic)) return ("-", "--"); // unknown: never invent a licence class
         var parts = lic.Trim().Split(' ', 2, System.StringSplitOptions.RemoveEmptyEntries);
         return parts.Length == 2 ? (parts[0], parts[1]) : (parts[0], "");
     }
@@ -179,4 +179,40 @@ public static class LabTheme
         };
 
     private static SolidColorBrush B(string hex) => FormatHelpers.GetFrozenBrush(hex);
+
+    /// <summary>Short uppercase label for a connection state (overlay headers, empty states).</summary>
+    public static string StateLabel(ConnectionState s) => s switch
+    {
+        ConnectionState.Disconnected => "NO SIM",
+        ConnectionState.WaitingForTelemetry => "WAITING",
+        ConnectionState.Reconnecting => "RECONNECTING",
+        ConnectionState.InSession => "IN SESSION",
+        ConnectionState.InGarage => "GARAGE",
+        ConnectionState.InPits => "PITS",
+        ConnectionState.OnTrack => "ON TRACK",
+        ConnectionState.Spectating => "SPECTATING",
+        ConnectionState.Replay => "REPLAY",
+        ConnectionState.ProcessingError => "DATA ERROR",
+        _ => "--"
+    };
+
+    /// <summary>Mode badge for non-live data. Empty for live iRacing.</summary>
+    public static string ModeLabel(TelemetrySnapshot s) => s.Source switch
+    {
+        Telemetry.Sdk.DataSourceKind.Simulation => "SIM",
+        Telemetry.Sdk.DataSourceKind.Playback => "REPLAY",
+        Telemetry.Sdk.DataSourceKind.Demo => "DEMO",
+        _ => s.IsDemo ? "DEMO" : ""
+    };
+
+    /// <summary>Human sentence for an overlay empty state.</summary>
+    public static string EmptyStateText(TelemetrySnapshot s) => s.State switch
+    {
+        ConnectionState.Disconnected => "Waiting for iRacing...",
+        ConnectionState.WaitingForTelemetry => "iRacing found — waiting for telemetry...",
+        ConnectionState.Reconnecting => "Telemetry stopped — reconnecting...",
+        ConnectionState.ProcessingError => "Telemetry could not be processed (see log)",
+        ConnectionState.Spectating => "No car in focus",
+        _ => "No cars on track"
+    };
 }

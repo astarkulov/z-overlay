@@ -130,8 +130,11 @@ public sealed class FuelWindow : OverlayWindowBase
         _footer.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         _footer.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         _fillText = new TextBlock { Foreground = LabTheme.Muted, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center };
-        _saveText = new TextBlock { Foreground = LabTheme.Muted, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center };
-        Grid.SetColumn(_saveText, 1);
+        _saveText = new TextBlock { Foreground = LabTheme.Muted, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 2, 0, 0) };
+        _footer.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        _footer.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        Grid.SetRow(_saveText, 1);
+        Grid.SetColumnSpan(_saveText, 2);
         _footer.Children.Add(_fillText);
         _footer.Children.Add(_saveText);
         _root.Children.Add(_footer);
@@ -256,30 +259,55 @@ public sealed class FuelWindow : OverlayWindowBase
         string unit = imp ? "gal" : "L";
         string mode = string.IsNullOrWhiteSpace(Settings.FuelCalcMode) ? "Avg" : Settings.FuelCalcMode;
         double margin = Settings.FuelSafetyMarginLaps;
+        // Fuel is the player car only; while spectating there is no car of ours to show
+        bool hasData = snap.IsConnected && snap.State is not (ConnectionState.Spectating or ConnectionState.Replay);
 
-        _modeText.Text = $"{mode.ToUpperInvariant()} · +{margin:0.0} LAP";
-        _stopsText.Text = f.PitStopsRemaining == 0 ? "NO STOP" : $"{f.PitStopsRemaining} STOP{(f.PitStopsRemaining > 1 ? "S" : "")}";
-        _stopsText.Foreground = f.PitStopsRemaining == 0 ? LabTheme.Green : LabTheme.Gold;
+        // Confidence is part of the header so a 1-lap guess never looks like a solid number
+        string conf = f.Confidence switch
+        {
+            FuelConfidence.Good => $"{f.CleanLaps} LAPS",
+            FuelConfidence.Low => $"{f.CleanLaps} LAP{(f.CleanLaps > 1 ? "S" : "")} · LOW CONF",
+            FuelConfidence.Estimate => "ESTIMATE",
+            _ => "NO DATA"
+        };
+        _modeText.Text = $"{mode.ToUpperInvariant()} · +{margin:0.0} LAP · {conf}";
+        if (!hasData || !f.HasBurnEstimate || f.RaceLapsRemaining <= 0.05f)
+        {
+            _stopsText.Text = "--";
+            _stopsText.Foreground = LabTheme.Muted;
+        }
+        else if (f.PitStopsRemaining < 0)
+        {
+            _stopsText.Text = f.PitRequired ? "STOP NEEDED" : "NO STOP";
+            _stopsText.Foreground = f.PitRequired ? LabTheme.Gold : LabTheme.Green;
+        }
+        else
+        {
+            _stopsText.Text = f.PitStopsRemaining == 0 ? "NO STOP" : $"{f.PitStopsRemaining} STOP{(f.PitStopsRemaining > 1 ? "S" : "")}";
+            _stopsText.Foreground = f.PitStopsRemaining == 0 ? LabTheme.Green : LabTheme.Gold;
+        }
 
-        _remainVal.Text = $"{f.FuelLevelLiters * mult:0.0} {unit}";
-        _lapsVal.Text = f.HasReliableBurn && f.EstLapsOnFuel > 0f ? $"{f.EstLapsOnFuel:0.0}" : "--";
-        _finishVal.Text = f.RaceLapsRemaining > 0.05f ? $"{f.RaceLapsRemaining:0.0}" : "--";
+        string approx = f.Confidence >= FuelConfidence.Good ? "" : "~";
+        _remainVal.Text = hasData ? $"{f.FuelLevelLiters * mult:0.0} {unit}" : "--";
+        _lapsVal.Text = hasData && f.HasBurnEstimate && f.EstLapsOnFuel > 0f ? $"{approx}{f.EstLapsOnFuel:0.0}" : "--";
+        _finishVal.Text = hasData && f.RaceLapsRemaining > 0.05f
+            ? $"{(f.RaceLapsRemainingIsEstimate ? "~" : "")}{f.RaceLapsRemaining:0.0}" : "--";
 
         double barW = _tankHost.ActualWidth > 10 ? _tankHost.ActualWidth : 278;
-        _tankFill.Width = Math.Clamp(f.FuelPct, 0f, 1f) * barW;
+        _tankFill.Width = hasData ? Math.Clamp(f.FuelPct, 0f, 1f) * barW : 0;
 
         // FuelMaxLiters already includes the series / BoP tank restriction (DriverCarMaxFuelPct)
         float room = Math.Max(0f, f.FuelMaxLiters - f.FuelLevelLiters);
-        _tankVal.Text = $"{f.FuelMaxLiters * mult:0.0} {unit}";
-        _roomVal.Text = $"{room * mult:0.0} {unit}";
+        _tankVal.Text = f.HasTankCapacity && hasData ? $"{f.FuelMaxLiters * mult:0.0} {unit}" : "--";
+        _roomVal.Text = f.HasTankCapacity && hasData ? $"{room * mult:0.0} {unit}" : "--";
 
-        if (f.IsLowFuel)
+        if (hasData && f.IsLowFuel)
         {
             _tankFill.Background = LabTheme.Red;
             _lapsVal.Foreground = LabTheme.Red;
             SetTag("LOW", LabTheme.Red);
         }
-        else if (f.IsPitWindowOpen)
+        else if (hasData && f.IsPitWindowOpen)
         {
             _tankFill.Background = LabTheme.Gold;
             _lapsVal.Foreground = LabTheme.Gold;
@@ -288,17 +316,26 @@ public sealed class FuelWindow : OverlayWindowBase
         else
         {
             _tankFill.Background = LabTheme.Text;
-            _lapsVal.Foreground = LabTheme.Text;
+            _lapsVal.Foreground = f.Confidence >= FuelConfidence.Low ? LabTheme.Text : LabTheme.Muted;
             _statusTag.Visibility = Visibility.Collapsed;
         }
 
-        UpdateRow(_avgRow, f.AvgLapBurn, mode.Equals("Avg", StringComparison.OrdinalIgnoreCase), f, mult, margin);
-        UpdateRow(_maxRow, f.MaxLapBurn, mode.Equals("Max", StringComparison.OrdinalIgnoreCase), f, mult, margin);
-        UpdateRow(_lastRow, f.LastLapBurn, mode.Equals("Last", StringComparison.OrdinalIgnoreCase), f, mult, margin);
+        UpdateRow(_avgRow, hasData ? f.AvgLapBurn : 0f, mode.Equals("Avg", StringComparison.OrdinalIgnoreCase), f, mult, margin);
+        UpdateRow(_maxRow, hasData ? f.MaxLapBurn : 0f, mode.Equals("Max", StringComparison.OrdinalIgnoreCase), f, mult, margin);
+        UpdateRow(_lastRow, hasData ? f.LastLapBurn : 0f, mode.Equals("Last", StringComparison.OrdinalIgnoreCase), f, mult, margin);
 
-        _fillText.Text = f.EstRefuelSeconds > 0.1f ? $"PIT FILL ~{f.EstRefuelSeconds:0}s" : "PIT FILL --";
-        bool canSave = f.TargetBurnPerLap > 0.05f && f.RaceLapsRemaining > 0.1f && f.PitStopsRemaining > 0;
-        _saveText.Text = canSave ? $"NO-STOP BURN {f.TargetBurnPerLap * mult:0.00} {unit}/LAP" : "";
+        _fillText.Text = hasData && f.EstRefuelSeconds > 0.1f ? $"PIT FILL ~{f.EstRefuelSeconds:0}s" : "PIT FILL --";
+        if (hasData && f.SaveNeededPerLap > 0.005f && f.HasReliableBurn && f.RaceLapsRemaining > 0.1f)
+        {
+            // Saving is only realistic up to ~10 % of the normal burn
+            bool feasible = f.BurnUsed > 0f && f.SaveNeededPerLap <= f.BurnUsed * 0.10f;
+            _saveText.Text = feasible
+                ? $"NO-STOP: SAVE {f.SaveNeededPerLap * mult:0.00} {unit}/LAP → {f.TargetBurnPerLap * mult:0.00}"
+                : $"NO-STOP NEEDS {f.TargetBurnPerLap * mult:0.00} {unit}/LAP · NOT REALISTIC";
+            _saveText.Foreground = feasible ? LabTheme.Gold : LabTheme.Muted;
+        }
+        else _saveText.Text = "";
+        _saveText.Visibility = _saveText.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private void SetTag(string text, Brush brush)
@@ -344,7 +381,7 @@ public sealed class FuelWindow : OverlayWindowBase
         {
             r.Add.Text = $"+{add * mult:0.0}";
             // Red = more than fits in the tank right now (needs an extra stop)
-            bool fits = add <= Math.Max(0f, f.FuelMaxLiters - f.FuelLevelLiters) + 0.05f;
+            bool fits = !f.HasTankCapacity || add <= Math.Max(0f, f.FuelMaxLiters - f.FuelLevelLiters) + 0.05f;
             r.Add.Foreground = !fits ? LabTheme.Red : active ? LabTheme.Gold : LabTheme.Text;
         }
     }

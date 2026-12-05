@@ -25,6 +25,7 @@ public sealed class RelativeWindow : OverlayWindowBase
     private readonly Grid _header;
     private readonly Grid _footer;
     private readonly StackPanel _rowsHost;
+    private readonly TextBlock _emptyText;
     private readonly List<RowVisual> _rows = new(MaxRowPool);
 
     private readonly TextBlock _sofCap, _sofVal, _incCap, _incVal, _trackCap, _trackVal, _wetTag, _flagText;
@@ -76,6 +77,9 @@ public sealed class RelativeWindow : OverlayWindowBase
         Grid.SetColumn(hr, 2);
         _header.Children.Add(hr);
         _root.Children.Add(_header);
+
+        _emptyText = new TextBlock { Foreground = LabTheme.Muted, FontWeight = FontWeights.SemiBold, Margin = new Thickness(10, 6, 10, 6), Visibility = Visibility.Collapsed };
+        _root.Children.Add(_emptyText);
 
         _rowsHost = new StackPanel();
         for (int i = 0; i < MaxRowPool; i++)
@@ -193,6 +197,8 @@ public sealed class RelativeWindow : OverlayWindowBase
         _footer.Visibility = bars ? Visibility.Visible : Visibility.Collapsed;
 
         var ui = GetUiFont();
+        _emptyText.FontFamily = ui;
+        _emptyText.FontSize = FontSz(12);
         var num = GetMonoFont();
         foreach (var t in new[] { _sofCap, _incCap, _trackCap, _sessCap, _lapCap })
         {
@@ -235,19 +241,21 @@ public sealed class RelativeWindow : OverlayWindowBase
     public void UpdateData(TelemetrySnapshot snap)
     {
         var s = snap.Session;
-        _sofVal.Text = s.OverallSof > 0 ? FormatHelpers.FormatIRating(s.OverallSof) : "--";
-        _incVal.Text = s.IncidentLimit > 0 ? $"{s.Incidents} / {s.IncidentLimit}" : $"{s.Incidents}x";
+        _sofVal.Text = snap.IsConnected && s.OverallSof > 0 ? FormatHelpers.FormatIRating(s.OverallSof) : "--";
+        _incVal.Text = !snap.IsConnected || snap.State == ConnectionState.Spectating ? "--" : s.IncidentLimit > 0 ? $"{s.Incidents} / {s.IncidentLimit}" : $"{s.Incidents}x";
         _incVal.Foreground = s.IncidentLimit > 0 && s.Incidents >= s.IncidentLimit - 4 ? LabTheme.Red
             : s.Incidents > 0 ? LabTheme.Gold : LabTheme.Text;
-        _trackVal.Text = $"{s.TrackTempC:0}°";
+        _trackVal.Text = float.IsFinite(s.TrackTempC) && snap.IsConnected ? $"{s.TrackTempC:0}°" : "--";
         _wetTag.Visibility = s.IsWetTrack ? Visibility.Visible : Visibility.Collapsed;
         UpdateFlag(snap);
 
         _sessCap.Text = string.IsNullOrWhiteSpace(s.SessionType) ? "SESSION" : s.SessionType;
-        _sessVal.Text = FormatHelpers.FormatTimeRemaining(s.TimeRemainingSeconds);
-        _lapVal.Text = s.TotalLaps > 0 ? $"{s.CurrentLap} / {s.TotalLaps}" : $"{s.CurrentLap}";
+        _sessVal.Text = snap.IsConnected ? FormatHelpers.FormatSessionRemaining(s) : "--";
+        _lapVal.Text = !snap.IsConnected ? "--" : s.TotalLaps > 0 ? $"{s.CurrentLap} / {s.TotalLaps}" : $"{s.CurrentLap}";
 
         int count = Math.Min(MaxRowPool, snap.Relative.Count);
+        _emptyText.Visibility = count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        if (count == 0) _emptyText.Text = snap.IsConnected && snap.State != ConnectionState.Spectating ? "No car in focus" : LabTheme.EmptyStateText(snap);
         for (int i = 0; i < MaxRowPool; i++)
         {
             var rv = _rows[i];
@@ -288,6 +296,7 @@ public sealed class RelativeWindow : OverlayWindowBase
             rv.LicLetter.Text = letter;
             rv.LicSr.Text = sr;
             rv.LicLetterBox.Background = LabTheme.Brush(e.LicenseColorHex);
+            rv.LicChip.Opacity = string.IsNullOrWhiteSpace(e.LicenseText) ? 0.35 : 1.0;
 
             rv.Ir.Text = FormatHelpers.FormatIRating(e.IRating);
             if (e.HasIRDelta && e.ProjectedIRDelta != 0)
@@ -313,14 +322,14 @@ public sealed class RelativeWindow : OverlayWindowBase
             }
 
             rv.Gap.Text = e.IsPlayer ? "0.0" : FormatHelpers.FormatGap(e.GapSeconds, signed: true);
-            rv.Gap.Foreground = e.IsPlayer ? LabTheme.Text : nameBrush;
+            // Position-only fallback (no EstTime from the sim) is shown dimmed: it is a rougher estimate
+            rv.Gap.Foreground = e.IsPlayer ? LabTheme.Text : e.GapFromEstTime ? nameBrush : LabTheme.Muted;
         }
     }
 
     private void UpdateFlag(TelemetrySnapshot snap)
     {
-        if (!snap.IsConnected) { SetFlag("WAIT", LabTheme.Muted); return; }
-        if (snap.IsDemo) { SetFlag("DEMO", LabTheme.BlueText); return; }
+        if (!snap.IsConnected) { SetFlag(LabTheme.StateLabel(snap.State), LabTheme.Muted); return; }
 
         var f = snap.Session.Flags;
         if (f.HasFlag(SessionFlagMask.Checkered)) SetFlag("FINISH", LabTheme.Text);
@@ -329,6 +338,8 @@ public sealed class RelativeWindow : OverlayWindowBase
         else if (f.HasFlag(SessionFlagMask.Yellow) || f.HasFlag(SessionFlagMask.YellowWaving) || f.HasFlag(SessionFlagMask.Caution))
             SetFlag("YELLOW", LabTheme.Gold);
         else if (f.HasFlag(SessionFlagMask.Blue)) SetFlag("BLUE", LabTheme.BlueText);
+        // Real flags always win; with no flag a non-live source shows its mode (SIM / REPLAY / DEMO) instead of GREEN
+        else if (snap.IsDemo) SetFlag(LabTheme.ModeLabel(snap), LabTheme.BlueText);
         else SetFlag("GREEN", LabTheme.Green);
     }
 

@@ -140,7 +140,32 @@ public abstract class OverlayWindowBase : Window
         var outerShell = new Grid();
 
         _scaleRoot = new Grid();
+        // Row 1 holds the data-source badge below the content, so it never covers any value
+        _scaleRoot.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        _scaleRoot.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         _scaleRoot.Children.Add(content);
+        _modeBadgeText = new TextBlock
+        {
+            FontFamily = new FontFamily("Bahnschrift"),
+            FontSize = 9.5,
+            FontWeight = FontWeights.Bold,
+            Foreground = new SolidColorBrush(Color.FromRgb(0xE0, 0xF2, 0xFE))
+        };
+        _modeBadge = new Border
+        {
+            // Non-live data must never be mistaken for a real session: every overlay carries this badge
+            Background = new SolidColorBrush(Color.FromArgb(0xE6, 0x1D, 0x4E, 0xD8)),
+            CornerRadius = new CornerRadius(2),
+            Padding = new Thickness(4, 0, 4, 0),
+            Margin = new Thickness(0, 2, 2, 0),
+            HorizontalAlignment = HorizontalAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Top,
+            Visibility = Visibility.Collapsed,
+            IsHitTestVisible = false,
+            Child = _modeBadgeText
+        };
+        Grid.SetRow(_modeBadge, 1);
+        _scaleRoot.Children.Add(_modeBadge);
         outerShell.Children.Add(_scaleRoot);
 
         _editFrame = new Border
@@ -192,7 +217,7 @@ public abstract class OverlayWindowBase : Window
             Padding = new Thickness(6, 2, 6, 2),
             Margin = new Thickness(0, 0, 16, 16),
             HorizontalAlignment = HorizontalAlignment.Right,
-            VerticalAlignment = VerticalAlignment.Bottom,
+            VerticalAlignment = VerticalAlignment.Top,
             Visibility = Visibility.Collapsed,
             IsHitTestVisible = false,
             Child = _sizeHintText
@@ -204,6 +229,21 @@ public abstract class OverlayWindowBase : Window
 
         Content = outerShell;
         ApplyLayoutFromSettings();
+    }
+
+    private Border? _modeBadge;
+    private TextBlock? _modeBadgeText;
+    private string _modeBadgeLabel = "";
+
+    /// <summary>Shows SIM / REPLAY / DEMO on the widget when the data is not live iRacing.</summary>
+    public void UpdateSourceBadge(ApexHUD.Core.Telemetry.TelemetrySnapshot snap)
+    {
+        if (_modeBadge == null || _modeBadgeText == null) return;
+        string label = LabTheme.ModeLabel(snap);
+        if (label == _modeBadgeLabel) return;
+        _modeBadgeLabel = label;
+        _modeBadgeText.Text = label;
+        _modeBadge.Visibility = label.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
     public void SetSelectedVisual(bool selected)
@@ -590,7 +630,7 @@ public abstract class OverlayWindowBase : Window
             Width = 18,
             Height = 18,
             HorizontalAlignment = HorizontalAlignment.Right,
-            VerticalAlignment = VerticalAlignment.Bottom,
+            VerticalAlignment = VerticalAlignment.Top,
             Cursor = Cursors.SizeNWSE,
             ToolTip = "Потяни за край, чтобы изменить размер",
             Template = tpl
