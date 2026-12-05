@@ -82,6 +82,29 @@ public struct FuelSample
     public float PlanLeaderLapRatio;
 }
 
+/// <summary>
+/// One completed refuel of the player's car, observed during pit service (a fuel rise while PitstopActive).
+/// Start is the last sample before the level started rising (where <see cref="FuelBeforeLiters"/> was read), End the
+/// last sample where it still rose (<see cref="FuelAfterLiters"/>); times are session seconds of <see cref="SessionNum"/>.
+/// <see cref="RateLps"/> is the flow rate measured the same way as <see cref="FuelTracker.MeasuredRefuelRate"/>
+/// (0.5 s trimmed at both ends), 0 when the fill was too short or irregular to measure one.
+/// </summary>
+public readonly record struct RefuelObservation(
+    int SessionNum,
+    double StartSessionTime,
+    double EndSessionTime,
+    float FuelBeforeLiters,
+    float FuelAfterLiters,
+    float RateLps)
+{
+    /// <summary>Litres added.</summary>
+    public float Liters => FuelAfterLiters - FuelBeforeLiters;
+    /// <summary>Fill duration, seconds.</summary>
+    public double Seconds => EndSessionTime - StartSessionTime;
+    /// <summary>A flow rate was measured for this fill.</summary>
+    public bool HasRate => RateLps > 0f;
+}
+
 /// <summary>User settings and stored knowledge the tracker needs.</summary>
 public readonly record struct FuelOptions(
     double MarginLaps = 1.0,
@@ -142,6 +165,8 @@ public static class RaceEndModel
 /// where on the lap fuel is used (profile of the last clean lap), never counted as a full lap.
 ///
 /// Refuel: flow rates are measured during real pit service; nothing is assumed (no fill time without a rate).
+/// Every completed fill is also queued as a <see cref="RefuelObservation"/> for a second consumer
+/// (<see cref="TryTakeRefuelObservation"/>), independent of <see cref="TakeNewRefuelMeasurement"/>.
 /// </summary>
 public sealed class FuelTracker
 {
@@ -151,6 +176,12 @@ public sealed class FuelTracker
     private const int MaxLaps = 24;
     private const int ProfileBins = 50;
     private const float RefuelNetRiseLiters = 0.2f;
+    /// <summary>Completed fills kept until taken; the oldest is dropped beyond that (nobody may be taking them).</summary>
+    public const int RefuelObservationCapacity = 8;
+    /// <summary>A fill must add at least this much to be observed (float jitter during pit service is not a refuel).</summary>
+    public const float MinRefuelObservationLiters = RefuelNetRiseLiters;
+    /// <summary>The sample before the first rise counts as the fill start only when it is at most this old.</summary>
+    private const double RefuelStartMaxGapSec = 1.0;
     /// <summary>Share of the track a lap must cover to count (a lap counter that ticks at a pit exit is not a lap).</summary>
     public const float MinLapCoverage = 0.9f;
 
@@ -189,6 +220,12 @@ public sealed class FuelTracker
     private readonly List<(double T, float Fuel)> _refuel = new();
     private double _refuelLastRise = double.NaN;
     private bool _newRefuelMeasurement;
+    private double _prevSampleTime = double.NaN;
+    private double _refuelStartTime;
+    private float _refuelStartFuel;
+    private int _refuelSessionNum;
+    // Preallocated and bounded: enqueueing below capacity never allocates
+    private readonly Queue<RefuelObservation> _refuelObservations = new(RefuelObservationCapacity);
 
     private int _checkeredLap = int.MinValue;
     private bool _finished;
@@ -207,6 +244,18 @@ public sealed class FuelTracker
         _newRefuelMeasurement = false;
         return n;
     }
+
+    /// <summary>Completed fills waiting in the queue.</summary>
+    public int PendingRefuelObservations => _refuelObservations.Count;
+    /// <summary>Completed fills dropped because the queue was full (since the last <see cref="Reset"/>).</summary>
+    public int DroppedRefuelObservations { get; private set; }
+
+    /// <summary>
+    /// Takes the oldest completed fill, once (one-shot queue). Independent of <see cref="TakeNewRefuelMeasurement"/>:
+    /// taking one never consumes the other.
+    /// </summary>
+    public bool TryTakeRefuelObservation(out RefuelObservation observation)
+        => _refuelObservations.TryDequeue(out observation);
 
     public void Reset()
     {
@@ -228,6 +277,9 @@ public sealed class FuelTracker
         _refuel.Clear();
         _refuelLastRise = double.NaN;
         _newRefuelMeasurement = false;
+        _prevSampleTime = double.NaN;
+        _refuelObservations.Clear();
+        DroppedRefuelObservations = 0;
         MeasuredRefuelRate = 0f;
         _checkeredLap = int.MinValue;
         _finished = false;
@@ -372,9 +424,19 @@ public sealed class FuelTracker
 
     private void TrackRefuel(in FuelSample s, float fuel)
     {
+        double prevT = _prevSampleTime;
+        _prevSampleTime = s.SessionTime;
         bool rising = _lastFuel >= 0f && fuel > _lastFuel + 0.0005f;
         if (s.PitServiceActive && rising)
         {
+            if (_refuel.Count == 0)
+            {
+                // Observation start: the previous sample (the level before the rise), unless it is stale or later
+                bool prevUsable = double.IsFinite(prevT) && s.SessionTime >= prevT && s.SessionTime - prevT <= RefuelStartMaxGapSec;
+                _refuelStartTime = prevUsable ? prevT : s.SessionTime;
+                _refuelStartFuel = prevUsable ? _lastFuel : fuel;
+                _refuelSessionNum = s.SessionNum;
+            }
             _refuel.Add((s.SessionTime, fuel));
             _refuelLastRise = s.SessionTime;
             return;
@@ -385,6 +447,7 @@ public sealed class FuelTracker
         // The fill ended: flow over the rising part, 0.5 s trimmed at both ends (valve opening / closing)
         var first = _refuel[0];
         var last = _refuel[^1];
+        float observedRate = 0f;
         if (last.T - first.T >= 2.0)
         {
             int a = 0, b = _refuel.Count - 1;
@@ -398,10 +461,24 @@ public sealed class FuelTracker
                 {
                     MeasuredRefuelRate = (float)r;
                     _newRefuelMeasurement = true;
+                    observedRate = (float)r;
                 }
             }
         }
+        ObserveRefuel(new RefuelObservation(_refuelSessionNum, _refuelStartTime, last.T, _refuelStartFuel, last.Fuel, observedRate));
         _refuel.Clear();
+    }
+
+    /// <summary>Queues a completed fill for <see cref="TryTakeRefuelObservation"/>; runs once per fill, never per frame.</summary>
+    private void ObserveRefuel(in RefuelObservation o)
+    {
+        if (!(o.Liters >= MinRefuelObservationLiters)) return;
+        if (_refuelObservations.Count >= RefuelObservationCapacity)
+        {
+            _refuelObservations.Dequeue();
+            DroppedRefuelObservations++;
+        }
+        _refuelObservations.Enqueue(o);
     }
 
     private void TrackLap(in FuelSample s, float fuel)
