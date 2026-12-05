@@ -44,6 +44,19 @@ public sealed class SimCar
     public HashSet<int> PitOnLaps = new();
     public float PitStopSeconds = 25f;
     public float StartPct = 0f;
+    /// <summary>
+    /// Stop length for the stop that belongs to one lap of <see cref="PitOnLaps"/> (key = that lap), overriding
+    /// <see cref="PitStopSeconds"/>: short top-ups, stop-and-go penalties, 0 = drive-through.
+    /// </summary>
+    public Dictionary<int, float> PitStopSecondsOnLap = new();
+    /// <summary>Team entry (team events, <see cref="RaceSimulator.TeamRacing"/>); null in solo events.</summary>
+    public SimTeam? Team;
+    /// <summary>DriverInfo UserID of the driver in the car; 0 = the phase 2 default 100000 + Idx.</summary>
+    public int UserId;
+    /// <summary>CarIdxTireCompound while the car is in the world (0 = the phase 2 value).</summary>
+    public int TireCompound;
+    /// <summary>Compound fitted at the stop that belongs to one lap of <see cref="PitOnLaps"/>; visible when that stop ends.</summary>
+    public Dictionary<int, int> TireCompoundOnStop = new();
 
     // Dynamic state
     internal double Tau;              // seconds into the current lap (in the car's own time base)
@@ -69,6 +82,60 @@ public sealed class SimCar
     /// <summary>Along-track speed, m/s (simulator truth).</summary>
     public float SpeedMps;
     internal float PrevPct = -1f;
+    internal double StopElapsed;
+    internal int PendingCompound = -1;
+    internal SimDriverSwap? PendingSwap;
+}
+
+/// <summary>Team entry of a team event: TeamID and TeamName stay with the car while its drivers change.</summary>
+public sealed class SimTeam
+{
+    public int TeamId;
+    public string Name = "";
+}
+
+/// <summary>
+/// Driver change in the pit stall of a team car (iRacing: only in the stall, 30 s timer that runs during service).
+/// The stop that belongs to <see cref="OnLap"/> lasts at least <see cref="RaceSimulator.DriverSwapSeconds"/>; when the
+/// timer runs out the same CarIdx gets the new UserName / UserID and SessionInfoVersion is incremented.
+/// </summary>
+public sealed class SimDriverSwap
+{
+    public int CarIdx;
+    /// <summary>Lap whose pit stop carries the swap (same key as <see cref="SimCar.PitOnLaps"/>; added there if missing).</summary>
+    public int OnLap;
+    public string NewName = "";
+    public int NewUserId;
+    /// <summary>Session time when the swap became visible in SessionInfo; −1 until then.</summary>
+    public double AppliedAtSessionTime { get; internal set; } = -1;
+    /// <summary>SessionInfoVersion that first carries the new driver; 0 until then.</summary>
+    public int AppliedInVersion { get; internal set; }
+}
+
+/// <summary>
+/// CarIdx reuse: the entry in <see cref="CarIdx"/> leaves the world at <see cref="LeaveAt"/> (garage / disconnect,
+/// CarIdx data −1) and a different entry takes the same CarIdx at <see cref="JoinAt"/>, starting in the pit stall.
+/// Times are scenario seconds (<see cref="RaceSimulator.Time"/>), like <see cref="SimEvent"/>.
+/// </summary>
+public sealed class SimCarIdxReuse
+{
+    public int CarIdx;
+    public double LeaveAt;
+    public double JoinAt;
+    public string Name = "";
+    public string Number = "";
+    public int UserId;
+    public SimTeam? Team;
+    /// <summary>Class of the new entry; null = same class.</summary>
+    public SimClass? Class;
+    public string? CarScreenName;
+    public string? CarPath;
+    public int IRating;
+    public HashSet<int> PitOnLaps = new();
+    /// <summary>The new entry stands this long in the stall before it drives out.</summary>
+    public float JoinStallSeconds = 5f;
+    public bool HasLeft { get; internal set; }
+    public bool HasJoined { get; internal set; }
 }
 
 public sealed class SimSession
@@ -104,7 +171,13 @@ public enum SimEventKind
     /// <summary>Car CarIdx stops dead on the track between At and Until (spin, stall), then drives on.</summary>
     Stall,
     /// <summary>Player enters/leaves the car: Value 1 = in car, 0 = garage.</summary>
-    PlayerInCar
+    PlayerInCar,
+    /// <summary>
+    /// iRacing replay plays between At and Until, Value frames behind the live end of the tape (0 = at the live edge):
+    /// the published frame is the live frame of Value ticks ago with IsReplayPlaying = 1, ReplayFrameNum and
+    /// ReplayFrameNumEnd = Value. The race itself runs on.
+    /// </summary>
+    ReplayPlaying
 }
 
 /// <summary>
@@ -113,6 +186,10 @@ public enum SimEventKind
 /// suite and benchmarks. It is NOT a physics model: it models timing, positions, pit stops, flags,
 /// session transitions and the SDK quirks the overlay must survive (S/F lap counter lag, missing vars,
 /// zeroed EstTime, disconnects, frozen ticks).
+///
+/// Race Control extensions (all opt-in, phase 2 scenarios are unchanged): team events with driver swaps in the same
+/// CarIdx, CarIdx reuse, CarIdxTireCompound changes at stops, per-stop lengths (short top-ups, stop-and-go), pit lane
+/// before or across the line, late join, iRacing replay frames. Named scenarios: <see cref="EnduranceScenarios"/>.
 ///
 /// Everything produced here is synthetic and always flagged as such in the UI (IsDemo / SIM badge).
 /// </summary>
@@ -145,6 +222,34 @@ public sealed class RaceSimulator
     public bool Official = true;
     public string EventType = "Race";
 
+    // ---- Race Control extensions (QA-03). Every default reproduces the phase 2 frames and SessionInfo exactly. ----
+
+    /// <summary>WeekendInfo TeamRacing: 1, and TeamID / TeamName per driver.</summary>
+    public bool TeamRacing;
+    public List<SimDriverSwap> DriverSwaps = new();
+    public List<SimCarIdxReuse> CarIdxReuses = new();
+    /// <summary>iRacing driver-change timer: a stop with a driver swap lasts at least this long.</summary>
+    public const float DriverSwapSeconds = 30f;
+    /// <summary>Lap-to-lap lap-time variation (full width, fraction of the lap); 0 = exact lap times for analytic scenarios.</summary>
+    public double LapTimeNoise = 0.006;
+    /// <summary>Rolling-grid spacing in fractions of a lap; 0 = the whole field on one line.</summary>
+    public float GridGapPct = 0.004f;
+    /// <summary>
+    /// Pit lane geometry in lap fractions. Default: entry 0.94, stall 0.01 of the next lap, exit 0.06 (pit lane across
+    /// the line). With <see cref="PitStallPct"/> &gt; <see cref="PitEntryPct"/> the whole pit lane lies before the line.
+    /// </summary>
+    public float PitEntryPct = 0.94f;
+    public float PitStallPct = 0.01f;
+    public float PitExitPct = 0.06f;
+    /// <summary>Late join: the first published frame comes after this much scenario time (0 = from the start).</summary>
+    public double JoinAtSeconds;
+    /// <summary>Late join: the first published frame comes once the leader is on this lap (0 = from the start).</summary>
+    public int JoinAtLeaderLap;
+    /// <summary>Publish ReplayFrameNum / ReplayFrameNumEnd (always on when a <see cref="SimEventKind.ReplayPlaying"/> event exists).</summary>
+    public bool PublishReplayVars;
+    /// <summary>Longest replay lag kept for <see cref="SimEventKind.ReplayPlaying"/> (2 minutes at 60 Hz).</summary>
+    public const int MaxReplayLagFrames = 7200;
+
     private Random _rng = new(7);
     private VarLayout? _layout;
     private TelemetryFrame? _frame;
@@ -161,6 +266,8 @@ public sealed class RaceSimulator
     private readonly Dictionary<int, List<SimCar>> _results = new();
     private double _checkeredAt = -1;
     private bool _initialised;
+    private byte[][]? _replayRing;
+    private int _replayRingFirstTick = -1;
 
     public int SessionInfoVersion => _yamlVersion;
     public string Yaml => _yaml;
@@ -176,15 +283,39 @@ public sealed class RaceSimulator
     private void Init()
     {
         _rng = new Random(Seed);
-        _layout = BuildLayout(MissingVars);
+        int maxLag = -1;
+        foreach (var e in Events)
+            if (e.Kind == SimEventKind.ReplayPlaying) maxLag = Math.Max(maxLag, Math.Clamp(e.Value, 0, MaxReplayLagFrames));
+        _layout = BuildLayout(MissingVars, PublishReplayVars || maxLag >= 0);
         _frame = new TelemetryFrame(_layout);
+        if (maxLag >= 0)
+        {
+            _replayRing = new byte[maxLag + 1][];
+            for (int i = 0; i < _replayRing.Length; i++) _replayRing[i] = new byte[_frame.Buffer.Length];
+        }
+        foreach (var sw in DriverSwaps)
+            Cars.FirstOrDefault(c => c.Idx == sw.CarIdx)?.PitOnLaps.Add(sw.OnLap);
         _fuel = PlayerStartFuel;
         _cam = PlayerIdx;
         StartSession(0);
         _initialised = true;
+
+        // Late join: the race runs from the start exactly as it would have, but nobody sees the frames before the join
+        if (JoinAtSeconds > 0 || JoinAtLeaderLap > 0)
+        {
+            long guard = (long)(Hz * 3600 * 72);
+            while (!JoinReached() && guard-- > 0) Step();
+        }
     }
 
-    public static VarLayout BuildLayout(ICollection<string>? missing = null)
+    private bool JoinReached()
+        => _time >= JoinAtSeconds
+           && (JoinAtLeaderLap <= 0 || Cars.Where(c => !c.IsSpectator).Max(c => c.Lap) >= JoinAtLeaderLap);
+
+    public static VarLayout BuildLayout(ICollection<string>? missing = null) => BuildLayout(missing, replayVars: false);
+
+    /// <summary>The phase 2 layout; <paramref name="replayVars"/> appends ReplayFrameNum and ReplayFrameNumEnd at the end.</summary>
+    public static VarLayout BuildLayout(ICollection<string>? missing, bool replayVars)
     {
         var b = new VarLayout.Builder();
         void Add(string n, IrVarType t, int c = 1) { if (missing == null || !missing.Contains(n)) b.Add(n, t, c); }
@@ -241,6 +372,11 @@ public sealed class RaceSimulator
         Add("CarIdxOnPitRoad", IrVarType.Bool, 64);
         Add("CarIdxTrackSurface", IrVarType.Int, 64);
         Add("CarIdxTireCompound", IrVarType.Int, 64);
+        if (replayVars)
+        {
+            Add("ReplayFrameNum", IrVarType.Int);
+            Add("ReplayFrameNumEnd", IrVarType.Int);
+        }
         return b.Build();
     }
 
@@ -293,7 +429,7 @@ public sealed class RaceSimulator
             {
                 // Rolling grid just behind the line, in qualifying order
                 int slot = gridOrder.IndexOf(c);
-                c.Pct = slot < 0 ? 0.9f : 0.995f - 0.004f * (slot < 0 ? gridSlot++ : slot);
+                c.Pct = slot < 0 ? 0.9f : 0.995f - GridGapPct * (slot < 0 ? gridSlot++ : slot);
                 c.Tau = H(c.Pct, c.LapShape) * c.LapLen;
             }
             else
@@ -322,7 +458,7 @@ public sealed class RaceSimulator
 
     private void NewLap(SimCar c)
     {
-        double noise = 1.0 + (_rng.NextDouble() - 0.5) * 0.006;
+        double noise = 1.0 + (_rng.NextDouble() - 0.5) * LapTimeNoise;
         c.LapLen = c.Class.EstLap * c.Pace * noise;
         // Only scenarios that ask for a lap-to-lap profile variation draw from the generator (others keep their sequence)
         double shapeNoise = c.LapShapeNoise > 0 ? (_rng.NextDouble() - 0.5) * 2 * c.LapShapeNoise : 0;
@@ -332,6 +468,92 @@ public sealed class RaceSimulator
 
     private bool Active(SimEventKind k, int carIdx = -1)
         => Events.Any(e => e.Kind == k && _time >= e.At && _time < e.Until && (carIdx < 0 || e.CarIdx < 0 || e.CarIdx == carIdx));
+
+    /// <summary>The car stops in its stall for the stop that belongs to <paramref name="visitLap"/>.</summary>
+    private void BeginStop(SimCar c, int visitLap)
+    {
+        double seconds = c.PitStopSecondsOnLap.TryGetValue(visitLap, out float custom) ? custom : c.PitStopSeconds;
+        SimDriverSwap? swap = null;
+        foreach (var sw in DriverSwaps)
+            if (sw.CarIdx == c.Idx && sw.OnLap == visitLap && sw.AppliedAtSessionTime < 0) { swap = sw; break; }
+        if (swap != null) seconds = Math.Max(seconds, DriverSwapSeconds);
+        c.PendingSwap = swap;
+        c.PendingCompound = c.TireCompoundOnStop.TryGetValue(visitLap, out int compound) ? compound : -1;
+        c.StopRemaining = seconds;
+        c.StopElapsed = 0;
+        c.Surface = 1;
+        c.PitOnLaps.Remove(visitLap);
+    }
+
+    /// <summary>The driver-change timer ran out: the same CarIdx now carries the new driver in SessionInfo.</summary>
+    private void ApplyDriverSwap(SimCar c)
+    {
+        var sw = c.PendingSwap!;
+        c.PendingSwap = null;
+        c.Name = sw.NewName;
+        c.UserId = sw.NewUserId;
+        _yamlVersion++;
+        sw.AppliedAtSessionTime = _sessionTime;
+        sw.AppliedInVersion = _yamlVersion;
+        _yaml = BuildYaml();
+    }
+
+    private void ApplyCarIdxReuses()
+    {
+        foreach (var r in CarIdxReuses)
+        {
+            var c = Cars.FirstOrDefault(x => x.Idx == r.CarIdx);
+            if (c == null) continue;
+            if (!r.HasLeft && _time >= r.LeaveAt)
+            {
+                // The old entry goes to the garage / disconnects: its CarIdx data reads "not in world"
+                r.HasLeft = true;
+                c.InWorld = false;
+                c.OnPitRoad = false;
+                c.StopRemaining = 0;
+                c.PendingSwap = null;
+                c.PendingCompound = -1;
+                c.Surface = -1;
+            }
+            if (r.HasLeft && !r.HasJoined && _time >= r.JoinAt)
+            {
+                r.HasJoined = true;
+                c.Name = r.Name;
+                c.Number = r.Number;
+                c.UserId = r.UserId;
+                c.Team = r.Team;
+                if (r.Class != null) c.Class = r.Class;
+                if (r.CarScreenName != null) c.CarScreenName = r.CarScreenName;
+                if (r.CarPath != null) c.CarPath = r.CarPath;
+                c.IRating = r.IRating;
+                c.PitOnLaps = new HashSet<int>(r.PitOnLaps);
+                c.PitStopSecondsOnLap.Clear();
+                c.TireCompoundOnStop.Clear();
+                c.TireCompound = 0;
+                // A fresh entry: no laps yet, standing in the pit stall
+                c.InWorld = true;
+                c.Lap = 1;
+                c.LapCompleted = 0;
+                c.LastLap = -1f;
+                c.BestLap = -1f;
+                c.Finished = false;
+                c.F2 = 0;
+                NewLap(c);
+                c.Pct = PitStallPct;
+                c.Tau = H(c.Pct, c.LapShape) * c.LapLen;
+                c.LapStartTime = _sessionTime;
+                c.PublishedLap = c.Lap;
+                c.OnPitRoad = true;
+                c.Surface = 1;
+                c.StopRemaining = r.JoinStallSeconds;
+                c.StopElapsed = 0;
+                c.PrevPct = -1f;
+                c.Lateral = 0f;
+                _yamlVersion++;
+                _yaml = BuildYaml();
+            }
+        }
+    }
 
     /// <summary>Advances the simulation by one 60 Hz tick (or <paramref name="dt"/>).</summary>
     public void Step(double dt = 1.0 / Hz)
@@ -348,6 +570,7 @@ public sealed class RaceSimulator
             if (e.Kind == SimEventKind.Camera && _time >= e.At && _time - dt < e.At) _cam = e.CarIdx;
             if (e.Kind == SimEventKind.PlayerInCar && _time >= e.At && _time - dt < e.At) _playerInCar = e.Value == 1;
         }
+        if (CarIdxReuses.Count > 0) ApplyCarIdxReuses();
 
         var s = Session;
         if (IsRace && _sessionState == 1 && _sessionTime >= PreRaceSeconds) _sessionState = 4;
@@ -370,6 +593,8 @@ public sealed class RaceSimulator
                     c.StopRemaining -= dt;
                     rate = 0;
                     if (c.Idx == PlayerIdx) _fuel = Math.Min(Math.Min(RefuelTo, TankLiters * TankRestrictionPct), _fuel + (float)(RefuelRateLps * dt));
+                    c.StopElapsed += dt;
+                    if (c.PendingSwap != null && c.StopElapsed >= DriverSwapSeconds - 1e-6) ApplyDriverSwap(c);
                 }
 
                 double prevTau = c.Tau;
@@ -415,21 +640,27 @@ public sealed class RaceSimulator
 
                 c.Pct = (float)HInv(c.Tau / c.LapLen, c.LapShape);
 
-                // Pit stops: pit road from 0.94 of the planned lap to 0.06 of the next
-                if (!c.OnPitRoad && c.PitOnLaps.Contains(c.Lap) && c.Pct >= 0.94f && !c.PittedThisLap)
+                // Pit stops. Default: pit road from 0.94 of the planned lap to 0.06 of the next (stall at 0.01).
+                // With the stall after the entry the whole visit stays on the planned lap (pit lane before the line).
+                bool acrossLine = PitStallPct < PitEntryPct;
+                int visitLap = acrossLine ? c.Lap - 1 : c.Lap;
+                if (!c.OnPitRoad && c.PitOnLaps.Contains(c.Lap) && c.Pct >= PitEntryPct && !c.PittedThisLap)
                 {
                     c.OnPitRoad = true;
                     c.PittedThisLap = true;
                 }
-                if (c.OnPitRoad && c.Pct >= 0.01f && c.Pct < 0.5f && c.StopRemaining <= 0 && c.Surface != 1 && c.PitOnLaps.Contains(c.Lap - 1))
-                {
-                    c.StopRemaining = c.PitStopSeconds;
-                    c.Surface = 1;
-                    c.PitOnLaps.Remove(c.Lap - 1);
-                }
-                if (c.OnPitRoad && c.StopRemaining <= 0 && c.Pct >= 0.06f && c.Pct < 0.5f)
+                bool atStall = acrossLine ? c.Pct >= PitStallPct && c.Pct < 0.5f : c.Pct >= PitStallPct && c.Pct < PitExitPct;
+                if (c.OnPitRoad && atStall && c.StopRemaining <= 0 && c.Surface != 1 && c.PitOnLaps.Contains(visitLap))
+                    BeginStop(c, visitLap);
+                bool pastExit = acrossLine ? c.Pct >= PitExitPct && c.Pct < 0.5f : c.Pct >= PitExitPct;
+                if (c.OnPitRoad && c.StopRemaining <= 0 && pastExit)
                 {
                     c.OnPitRoad = false;
+                }
+                if (c.PendingCompound >= 0 && c.StopRemaining <= 0)
+                {
+                    c.TireCompound = c.PendingCompound;
+                    c.PendingCompound = -1;
                 }
                 if (c.StopRemaining <= 0)
                     c.Surface = Active(SimEventKind.OffTrack, c.Idx) ? 0 : c.OnPitRoad ? 2 : 3;
@@ -669,7 +900,7 @@ public sealed class RaceSimulator
             f.Write("CarIdxBestLapTime", c.BestLap, i);
             f.Write("CarIdxOnPitRoad", inWorld && c.OnPitRoad, i);
             f.Write("CarIdxTrackSurface", inWorld ? c.Surface : -1, i);
-            f.Write("CarIdxTireCompound", inWorld ? 0 : -1, i);
+            f.Write("CarIdxTireCompound", inWorld ? c.TireCompound : -1, i);
         }
         for (int i = 0; i < 64; i++)
         {
@@ -680,6 +911,36 @@ public sealed class RaceSimulator
             f.Write("CarIdxTrackSurface", -1, i);
             f.Write("CarIdxTireCompound", -1, i);
         }
+
+        if (f.Has("ReplayFrameNumEnd"))
+        {
+            f.Write("ReplayFrameNum", _tick);
+            f.Write("ReplayFrameNumEnd", 0);
+        }
+        if (_replayRing != null) WriteReplay(f);
+    }
+
+    /// <summary>
+    /// Keeps the live frames of the last <see cref="MaxReplayLagFrames"/> ticks; while a replay plays, the published
+    /// frame is the live frame of Value ticks ago (clamped to what is kept) with the replay variables set.
+    /// </summary>
+    private void WriteReplay(TelemetryFrame f)
+    {
+        var ring = _replayRing!;
+        int n = ring.Length;
+        System.Buffer.BlockCopy(f.Buffer, 0, ring[_tick % n], 0, f.Buffer.Length);
+        if (_replayRingFirstTick < 0) _replayRingFirstTick = _tick;
+
+        SimEvent? replay = null;
+        foreach (var e in Events)
+            if (e.Kind == SimEventKind.ReplayPlaying && _time >= e.At && _time < e.Until) { replay = e; break; }
+        if (replay == null) return;
+
+        int lag = Math.Clamp(replay.Value, 0, Math.Min(n - 1, _tick - _replayRingFirstTick));
+        System.Buffer.BlockCopy(ring[(_tick - lag) % n], 0, f.Buffer, 0, f.Buffer.Length);
+        f.Write("IsReplayPlaying", true);
+        f.Write("ReplayFrameNum", _tick - lag);
+        f.Write("ReplayFrameNumEnd", lag);
     }
 
     /// <summary>Current frame (valid after the first <see cref="Step"/>). The same buffer is reused.</summary>
@@ -706,7 +967,7 @@ public sealed class RaceSimulator
         sb.Append(" SubSessionID: 9001\n");
         sb.Append(" Official: ").Append(Official ? 1 : 0).Append('\n');
         sb.Append(" EventType: ").Append(EventType).Append('\n');
-        sb.Append(" TeamRacing: 0\n");
+        sb.Append(" TeamRacing: ").Append(TeamRacing ? 1 : 0).Append('\n');
         sb.Append(" WeekendOptions:\n  IncidentLimit: 17\n");
         sb.Append("\nSessionInfo:\n Sessions:\n");
         for (int s = 0; s < Sessions.Count; s++)
@@ -767,7 +1028,12 @@ public sealed class RaceSimulator
             sb.Append(" - CarIdx: ").Append(c.Idx).Append('\n');
             sb.Append("   UserName: ").Append(c.Name).Append('\n');
             sb.Append("   AbbrevName: \n");
-            sb.Append("   UserID: ").Append(100000 + c.Idx).Append('\n');
+            sb.Append("   UserID: ").Append(c.UserId > 0 ? c.UserId : 100000 + c.Idx).Append('\n');
+            if (TeamRacing)
+            {
+                sb.Append("   TeamID: ").Append(c.Team?.TeamId ?? 0).Append('\n');
+                sb.Append("   TeamName: ").Append(c.Team?.Name ?? "").Append('\n');
+            }
             sb.Append("   CarNumber: \"").Append(c.Number).Append("\"\n");
             sb.Append("   CarScreenName: ").Append(c.CarScreenName).Append('\n');
             if (c.CarPath.Length > 0) sb.Append("   CarPath: ").Append(c.CarPath).Append('\n');
