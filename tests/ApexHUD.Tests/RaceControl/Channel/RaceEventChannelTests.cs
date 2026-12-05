@@ -13,6 +13,7 @@ namespace ApexHUD.Tests.RaceControl.Channel;
 /// marker / final gap); the reader's continuity rule (<see cref="SeqChecker"/>); and hand-computed literals for small rings.
 /// Expected values are never taken from the channel itself.
 /// </summary>
+[Collection("AllocationSensitive")] // DL-020, QA-12: zero-allocation assertions run without parallel tests
 public class RaceEventChannelTests
 {
     private const int Small = 16; // SC-16: ring of 16 slots
@@ -700,6 +701,7 @@ public class RaceEventChannelTests
 /// the builder must behave and allocate as in v1.4.0 (R-01); the 532 phase-2 tests cover behaviour. Here: the new surface
 /// adds 0 bytes per frame, and the buffer is cleared at the start of every Build.
 /// </summary>
+[Collection("AllocationSensitive")] // DL-020, QA-12: zero-allocation assertions run without parallel tests
 public class SnapshotBuilderEventSurfaceTests
 {
     static SnapshotBuilderEventSurfaceTests() => ApexHUD.Core.Diagnostics.Log.FilePath = null;
