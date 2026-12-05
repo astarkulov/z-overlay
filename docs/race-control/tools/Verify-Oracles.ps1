@@ -64,9 +64,11 @@ $last5=$keep[($keep.Count-5)..($keep.Count-1)]; $avg5=($last5 | Measure-Object -
 "E9 median $m MAD $([math]::Round($mad,3)) sigma $([math]::Round($sig,3)) band $([math]::Round($band,3)) kept $($keep -join ',') median-after $([math]::Round($m2,3)) avg5 $([math]::Round($avg5,3))"
 
 # =====================================================================================================
-# E10 and later: edge cases of 07 section 13 (task MATH-06).
+# E10 and later: edge cases of 07 section 13 (E10-E19: task MATH-06; rules 3, 4, 5, 7, 10, 11 as decided by
+# the user on 2026-12-06 and E20-E23: task MATH-07).
 # Recomputed from the INPUTS of each example with generic helpers below; no intermediate number is copied
-# from the text. Each check rebuilds, from the script's own numbers, the exact expression written in 07
+# from the text. Rule 3 is computed twice, as written by the user ("the race leader at the moment of the
+# crossing") and as "first completion of lap K"; the two must agree in every run. Each check rebuilds, from the script's own numbers, the exact expression written in 07
 # (for example "ceil(19.95/30) = 1") and requires it to appear in the text of that example (or of its
 # part (a)/(b)). A wrong number in a hand-calculation step therefore fails the check, not only a wrong
 # final literal. Any mismatch -> exit code 1. E1-E9 above are untouched.
@@ -84,9 +86,12 @@ foreach ($kv in @(@('again', '%u0421%u043d%u043e%u0432%u0430 %u043d%u0438%u0447%
                   @('tie', '%u043d%u0438%u0447%u044c%u044f %u0432'), @('order', '%u043f%u043e%u0440%u044f%u0434%u043e%u043a'), @('better', '%u043b%u0443%u0447%u0448%u0435'), @('worse', '%u0445%u0443%u0436%u0435'),
                   @('chk', '%u043a%u043b%u0435%u0442%u0447%u0430%u0442%u044b%u0439'), @('ie', '%u0442%u043e %u0435%u0441%u0442%u044c'), @('in', '%u0432'), @('and', '%u0438'),
                   @('gives', '%u0434%u0430%u0451%u0442 %u043a%u043b%u0435%u0442%u0447%u0430%u0442%u044b%u0439 %u0432'), @('gets', '%u043f%u043e%u043b%u0443%u0447%u0430%u0435%u0442'),
-                  @('their', '%u0418%u0445 62-%u0435 %u043f%u0435%u0440%u0435%u0441%u0435%u0447%u0435%u043d%u0438%u044f'), @('lastlap', '%u043f%u043e%u0441%u043b%u0435%u0434%u043d%u0438%u0439 %u043a%u0440%u0443%u0433 %u043d%u0435 %u0434%u043e%u0435%u0437%u0436%u0430%u0435%u0442%u0441%u044f'), @('max', '%u043c%u0430%u043a%u0441%u0438%u043c%u0443%u043c'), @('med', '%u043c%u0435%u0434%u0438%u0430%u043d%u0430'), @('give', '%u0434%u0430%u044e%u0442'), @('plays', '%u0444%u0438%u043d%u0438%u0448%u0438%u0440%u0443%u0435%u0442'))) { $CY[$kv[0]] = [regex]::Unescape($kv[1].Replace('%u', '\u')) }
+                  @('their', '%u0418%u0445 62-%u0435 %u043f%u0435%u0440%u0435%u0441%u0435%u0447%u0435%u043d%u0438%u044f'), @('lastlap', '%u043f%u043e%u0441%u043b%u0435%u0434%u043d%u0438%u0439 %u043a%u0440%u0443%u0433 %u043d%u0435 %u0434%u043e%u0435%u0437%u0436%u0430%u0435%u0442%u0441%u044f'), @('max', '%u043c%u0430%u043a%u0441%u0438%u043c%u0443%u043c'), @('med', '%u043c%u0435%u0434%u0438%u0430%u043d%u0430'), @('give', '%u0434%u0430%u044e%u0442'), @('plays', '%u0444%u0438%u043d%u0438%u0448%u0438%u0440%u0443%u0435%u0442'),
+                  @('less', '%u043c%u0435%u043d%u044c%u0448%u0435'), @('notmore', '%u043d%u0435 %u0431%u043e%u043b%u044c%u0448%u0435'), @('notless', '%u043d%u0435 %u043c%u0435%u043d%u044c%u0448%u0435'),
+                  @('already', '%u0443%u0436%u0435 %u0431%u043e%u043b%u044c%u0448%u0435'), @('was', '%u0431%u044b%u043b%u043e'), @('became', '%u0441%u0442%u0430%u043b%u043e'), @('diff', '%u0420%u0430%u0437%u043d%u0438%u0446%u0430'))) { $CY[$kv[0]] = [regex]::Unescape($kv[1].Replace('%u', '\u')) }
 $LQ = [string][char]0x00AB; $RQ = [string][char]0x00BB   # guillemets
-function T([string]$s) { $s = [regex]::Replace($s, '\{cy:([a-z]+)\}', { param($m) $CY[$m.Groups[1].Value] }); $s.Replace('{<<}', $LQ).Replace('{>>}', $RQ).Replace('{-}', $MN).Replace('{.}', $DOT).Replace('{---}', $MD).Replace('{--}', $ND).Replace('{>=}', $GE).Replace('{->}', $AR).Replace('{inf}', $INF).Replace('{...}', $ELL3) }
+$APX = [string][char]0x2248; $SHAT = [string][char]0x015C; $DLT = [string][char]0x0394; $TAU = [string][char]0x03C4; $SDL = [string][char]0x03B4   # approx, S-hat, Delta, tau, delta
+function T([string]$s) { $s = [regex]::Replace($s, '\{cy:([a-z]+)\}', { param($m) $CY[$m.Groups[1].Value] }); $s.Replace('{<<}', $LQ).Replace('{>>}', $RQ).Replace('{-}', $MN).Replace('{.}', $DOT).Replace('{---}', $MD).Replace('{--}', $ND).Replace('{>=}', $GE).Replace('{->}', $AR).Replace('{inf}', $INF).Replace('{...}', $ELL3).Replace('{~}', $APX).Replace('{S^}', $SHAT).Replace('{D}', $DLT).Replace('{tau}', $TAU).Replace('{dl}', $SDL) }
 function Fx([double]$x, [int]$d) { if ([double]::IsPositiveInfinity($x)) { return $INF }; $x.ToString('F' + $d, $inv).Replace('-', $MN) }
 function Nm([double]$x) { if ([double]::IsPositiveInfinity($x)) { return $INF }; $x.ToString('0.####', $inv).Replace('-', $MN) }
 function Pr($lo, $hi) { if ($lo -eq $hi) { "P$lo" } else { "P$lo$($ND)P$hi" } }
@@ -117,6 +122,11 @@ function Check($id, $what, $actual, $expected, $frag) {
   $inDoc = (Get-Block $id).Contains($f); $has = $f.Contains($e)
   $st = if ($a -eq $e -and $inDoc -and $has) { 'ok' } else { $script:fails++; 'MISMATCH' }
   "   [$st] $id $what = $a (07: $e)$(if (-not $inDoc) { "  NOT IN TEXT: $f" })$(if (-not $has) { '  fragment lacks the expected literal' })"
+}
+# a property computed by the script alone (no text fragment)
+function Assert($id, $what, $cond) {
+  $script:checks++
+  if ($cond) { "   [ok] $id $what" } else { $script:fails++; "   [MISMATCH] $id $what" }
 }
 # a hand-calculation step: the expression rebuilt from the script's numbers must appear in the text
 function Step($id, $what, $frag) {
@@ -181,17 +191,52 @@ function P-Frag($pa, [int]$d) {
   if ($pa.FromState) { "$(Fx $pa.P0 2) + $(Fx ($pa.K1 - $pa.P0) 2){.}$(Nm ($pa.At - $pa.T0))/$(Nm ($pa.T1 - $pa.T0)) = $(Fx $pa.P $d)" }
   else { "$($pa.K0) + ($(Nm $pa.At) {-} $(Fx $pa.T0 2))/$(Nm ($pa.T1 - $pa.T0)) = $(Fx $pa.P $d)" }
 }
-# timed race finish (07 sections 8.1/8.2 with rule 3). $FixedLeader = name -> the WRONG rule "leader fixed in advance"
-function Invoke-Finish($cars, [double]$t0, [double]$Texp, [switch]$ExtraLap, [string]$FixedLeader) {
+# the same with the time printed with 2 decimals: "72 + (7232.30 - 7145.00)/100 = 72.8730"
+function P-FragAt($pa, [int]$d) {
+  if ($pa.FromState) { P-Frag $pa $d }
+  else { "$($pa.K0) + ($(Fx $pa.At 2) {-} $(Fx $pa.T0 2))/$(Nm ($pa.T1 - $pa.T0)) = $(Fx $pa.P $d)" }
+}
+# rule 3 as the user wrote it: crossings at or after T_exp made by the car that leads the race (all classes)
+# at that moment by predicted progress. Returns the first two (checkered; with "+1 lap": white flag, checkered).
+function Get-LeaderCrossings($cars, $cr, [double]$t0, [double]$Texp) {
+  $all = @(foreach ($c in $cars) { foreach ($x in $cr[$c.Name]) { if ($x[1] -ge $Texp) { [pscustomobject]@{ Name = $c.Name; K = $x[0]; T = $x[1] } } } })
+  $out = @()
+  foreach ($e in @($all | Sort-Object T)) {
+    $lead = $true
+    foreach ($c in $cars) {
+      if ($c.Name -eq $e.Name) { continue }
+      $p = Get-ProgressAt $c $cr[$c.Name] $t0 $e.T
+      if ($null -eq $p -or $p.P -ge $e.K) { $lead = $false }
+    }
+    if ($lead) { $out += $e; if ($out.Count -ge 2) { break } }
+  }
+  , $out
+}
+# timed race finish (07 sections 8.1/8.2 with rule 3). WRONG rules for the examples:
+# $FixedLeader = name -> "leader fixed in advance"; -AnyCar -> "the first crossing of any car after 0 ends the race";
+# -WhiteFlagNext -> "+1 lap: checkered at the next crossing of the car that took the white flag"
+function Invoke-Finish($cars, [double]$t0, [double]$Texp, [switch]$ExtraLap, [string]$FixedLeader, [switch]$AnyCar, [switch]$WhiteFlagNext) {
   $cr = @{}; $pT = @{}; $pa = @{}
-  foreach ($c in $cars) { $cr[$c.Name] = Get-Crossings $c $t0 ($Texp + 500); $pa[$c.Name] = Get-ProgressAt $c $cr[$c.Name] $t0 $Texp; $pT[$c.Name] = $pa[$c.Name].P }
+  foreach ($c in $cars) { $cr[$c.Name] = Get-Crossings $c $t0 ($Texp + 1000); $pa[$c.Name] = Get-ProgressAt $c $cr[$c.Name] $t0 $Texp; $pT[$c.Name] = $pa[$c.Name].P }
+  $equiv = $null
   if ($FixedLeader) {
     $first = @($cr[$FixedLeader] | Where-Object { $_[1] -ge $Texp })[0]
     $chk = $first[1]; $K = $first[0]
+  } elseif ($AnyCar) {
+    $chk = (@($cars | ForEach-Object { @($cr[$_.Name] | Where-Object { $_[1] -ge $Texp }) } | ForEach-Object { $_[1] }) | Measure-Object -Minimum).Minimum
+    $K = $null
   } else {
     $K = [math]::Ceiling(($pT.Values | Measure-Object -Maximum).Maximum)
     if ($ExtraLap) { $K++ }
-    $chk = (@($cars | ForEach-Object { @($cr[$_.Name] | Where-Object { $_[0] -eq $K }) } | Where-Object { $null -ne $_ } | ForEach-Object { $_[1] }) | Measure-Object -Minimum).Minimum
+    $firstK = @(@($cars | ForEach-Object { $n = $_.Name; @($cr[$n] | Where-Object { $_[0] -eq $K }) | ForEach-Object { [pscustomobject]@{ Name = $n; T = $_[1] } } }) | Sort-Object T)[0]
+    $chk = $firstK.T
+    $lc = Get-LeaderCrossings $cars $cr $t0 $Texp
+    $lead = if ($ExtraLap) { $lc[1] } else { $lc[0] }
+    $equiv = ($null -ne $lead -and $lead.T -eq $chk -and $lead.Name -eq $firstK.Name -and $lead.K -eq $K)
+    if ($WhiteFlagNext) {
+      $K0 = $K - 1; $wf = @(@($cars | ForEach-Object { $n = $_.Name; @($cr[$n] | Where-Object { $_[0] -eq $K0 }) | ForEach-Object { [pscustomobject]@{ Name = $n; T = $_[1] } } }) | Sort-Object T)[0]
+      $chk = @($cr[$wf.Name] | Where-Object { $_[1] -gt $wf.T })[0][1]; $equiv = $null
+    }
   }
   $fin = foreach ($c in $cars) {
     $f = @($cr[$c.Name] | Where-Object { $_[1] -ge $chk })[0]
@@ -201,7 +246,40 @@ function Invoke-Finish($cars, [double]$t0, [double]$Texp, [switch]$ExtraLap, [st
   }
   # rule 4: (laps desc, finish time asc), tie -> last line crossing at t (more laps, then earlier)
   $ord = @($fin | Sort-Object @{ e = { $_.Laps }; Descending = $true }, @{ e = { [math]::Round($_.Time, 3) } }, @{ e = { $_.LastLap }; Descending = $true }, @{ e = { $_.LastTime } })
-  [pscustomobject]@{ K = $K; Chk = $chk; Order = ($ord.Name -join ', '); Fin = $ord; PT = $pT; PA = $pa; Cr = $cr }
+  $byName = @{}; foreach ($c in $cars) { $byName[$c.Name] = $c }
+  [pscustomobject]@{ K = $K; Chk = $chk; Order = ($ord.Name -join ', '); Fin = $ord; PT = $pT; PA = $pa; Cr = $cr; Equiv = $equiv; Cars = $byName; T0 = $t0 }
+}
+# rule 3: "first completion of K" and "the race leader at the moment of the crossing" must give the same checkered
+function Equiv($id, $r) {
+  $script:checks++
+  if ($r.Equiv) { "   [ok] $id rule 3: first completion of lap $($r.K) = crossing of the race leader at that moment ($(Fx $r.Chk 2))" }
+  else { $script:fails++; "   [MISMATCH] $id rule 3: first completion of lap K differs from the leader-at-the-crossing rule" }
+}
+# progress of a car at time T in a finished run
+function P-In($r, $name, [double]$T) { Get-ProgressAt $r.Cars[$name] $r.Cr[$name] $r.T0 $T }
+# rule 4 ("practically equal"): rows in display order; a chain of neighbours with &$same -> each gets all positions of the group
+$EPS = 1.0
+function Approx-Groups($rows, [scriptblock]$same) {
+  $pos = @{}; $n = @($rows).Count; $i = 0
+  while ($i -lt $n) {
+    $j = $i
+    while ($j + 1 -lt $n -and (& $same $rows[$j] $rows[$j + 1])) { $j++ }
+    for ($k = $i; $k -le $j; $k++) { $pos[$rows[$k].Name] = @(($i + 1)..($j + 1)) }
+    $i = $j + 1
+  }
+  $pos
+}
+function Fin-Approx($r) { Approx-Groups @($r.Fin) { param($a, $b) $a.Laps -eq $b.Laps -and [math]::Abs($a.Time - $b.Time) -lt $EPS } }
+# net position ranges of 07 section 7 widened by rule 4
+function Net-Approx($net) {
+  $rows = @($net.Keys | ForEach-Object { [pscustomobject]@{ Name = $_; Mid = $net[$_].Mid } })
+  $g = Approx-Groups $rows { param($a, $b) -not [double]::IsInfinity($b.Mid) -and [math]::Abs($a.Mid - $b.Mid) -lt $EPS }
+  $res = [ordered]@{}
+  foreach ($k in $net.Keys) {
+    $v = $net[$k]; $p = $g[$k]
+    $res[$k] = [pscustomobject]@{ Pos = $v.Pos; Best = [math]::Min($v.Best, ($p | Measure-Object -Minimum).Minimum); Worst = [math]::Max($v.Worst, ($p | Measure-Object -Maximum).Maximum); Mid = $v.Mid; Lo = $v.Lo; Hi = $v.Hi; Gap = $v.Gap }
+  }
+  $res
 }
 function Fin-Of($r, $name) { $f = @($r.Fin | Where-Object { $_.Name -eq $name })[0]; "$($f.Laps)@$(Fx $f.Time 2)" }
 function Cr-List($r, $name, [int]$from, [int]$to) { (@($r.Cr[$name] | Where-Object { $_[0] -ge $from -and $_[0] -le $to }) | ForEach-Object { "$($_[0])@$(Fx $_[1] 2)" }) -join ', ' }
@@ -272,6 +350,9 @@ Check 'E11' 'B finish' (Fin-Of $r 'B') '73@7232.30' "B {---} ``$(Fin-Of $r 'B')`
 Check 'E11' 'A finish' (Fin-Of $r 'A') '73@7245.00' "A {---} ``$(Fin-Of $r 'A')``"
 Step 'E11' 'wrong checkered' "{cy:chk} {cy:in} $(Fx $w.Chk 2), B {cy:plays}"
 Check 'E11' 'wrong B finish' (Fin-Of $w 'B') '74@7333.30' "B {cy:plays} ``$(Fin-Of $w 'B')`` {---} "
+Equiv 'E11' $r
+$pl = P-In $r 'A' $r.Chk
+Check 'E11' 'A behind B at the checkered (user rule 3)' (Fx $pl.P 4) '72.8730' "``P_A = $(P-FragAt $pl 4)`` {cy:less} $($r.K)"
 
 # E12: leader changes in the last lap before 0 (a) and after 0 before the line (b) (case 4)
 $cA = @{ Name = 'A'; P = 71.50; Pace = 100.0; Rho = 0.0; Stops = @{ 72 = 60.0 } }
@@ -289,6 +370,14 @@ Check 'E12/a' 'A finish' (Fin-Of $r 'A') '73@7210.00' "A {---} ``$(Fin-Of $r 'A'
 Check 'E12/a' 'wrong A finish' (Fin-Of $w 'A') '72@7110.00' "A {cy:gets} ``$(Fin-Of $w 'A')`` {---} "
 Check 'E12/a' '+1 lap B' (Fin-Of $x 'B') '74@7262.60' "``K + 1 = $($x.K)``): B {---} ``$(Fin-Of $x 'B')``, A {---} ``$(Fin-Of $x 'A')``"
 Check 'E12/a' '+1 lap A' (Fin-Of $x 'A') '74@7310.00' "A {---} ``$(Fin-Of $x 'A')``"
+Equiv 'E12/a' $r; Equiv 'E12/a +1 lap' $x
+$pl = P-In $r 'A' $r.Chk
+Check 'E12/a' 'A behind B at the checkered (user rule 3)' (Fx $pl.P 4) '72.5160' "``P_A = $(P-FragAt $pl 4)`` {cy:less} $($r.K)"
+function Laps-Of($r, $name) { @($r.Fin | Where-Object { $_.Name -eq $name })[0].Laps }
+$rngTxt = "B {---} $(Laps-Of $r 'B'){--}$(Laps-Of $x 'B') "
+Check 'E12/a' 'distance range B' (T $rngTxt) (T 'B {---} 73{--}74 ') $rngTxt
+Check 'E12/a' 'distance range A' (T "A {---} $(Laps-Of $r 'A'){--}$(Laps-Of $x 'A');") (T 'A {---} 73{--}74;') "A {---} $(Laps-Of $r 'A'){--}$(Laps-Of $x 'A');"
+$script:checks++; if ($r.Order -ne $x.Order) { $script:fails++; "   [MISMATCH] E12/a order differs between K and K+1" } else { "   [ok] E12/a order $($r.Order) under both rules" }
 $cA = @{ Name = 'A'; P = 72.20; Pace = 100.0; Rho = 0.0; Stops = @{ 73 = 60.0 } }
 $cB = @{ Name = 'B'; P = 71.70; Pace = 100.0; Rho = 0.0; Stops = @{} }
 $r = Invoke-Finish @($cA, $cB) 7000 7100
@@ -303,10 +392,14 @@ Check 'E12/b' 'ambiguity margin' (Fx $diff 4) '0.0714' "$(Fx $diff 4) $(if ($dif
 Check 'E12/b' 'B finish' (Fin-Of $r 'B') '73@7130.00' "B {---} ``$(Fin-Of $r 'B')``, A {---} ``$(Fin-Of $r 'A')``"
 Check 'E12/b' 'A finish' (Fin-Of $r 'A') '73@7140.00' "A {---} ``$(Fin-Of $r 'A')``"
 Check 'E12/b' 'literal 8.2 B finish' (Fin-Of $w 'B') '74@7230.00' "{cy:gives} $(Fx $w.Chk 2) {cy:and} B {---} ``$(Fin-Of $w 'B')``:"
+Equiv 'E12/b' $r
+$pl = P-In $r 'A' $r.Chk
+Check 'E12/b' 'A behind B at the checkered (user rule 3)' (Fx $pl.P 4) '72.9429' "``P_A = $(P-FragAt $pl 4)`` {cy:less} $($r.K)"
 # consistency: the rule 3 reproduces E5 (A, C, B; checkered 36 laps at 3660)
 $e5 = Invoke-Finish @(@{ Name = 'A'; P = 33.40; Pace = 100.0; Rho = 0.0; Stops = @{} }, @{ Name = 'B'; P = 33.10; Pace = 99.0; Rho = 0.0; Stops = @{ 36 = 55.0 } }, @{ Name = 'C'; P = 32.95; Pace = 101.0; Rho = 0.0; Stops = @{} }) 3400 3600
 "E5 under rule 3: K $($e5.K) chk $(Fx $e5.Chk 2) order $($e5.Order) (must equal E5: 36, 3660.00, A, C, B)"
 $script:checks++; if ($e5.K -ne 36 -or $e5.Order -ne 'A, C, B') { $script:fails++; "   [MISMATCH] E5 under rule 3" }
+Equiv 'E5' $e5
 
 # E13: equal predicted finish times and the tie rule, the same in every scenario (case 5)
 $base = @(@{ Name = 'A'; P = 60.90; c = 100.0; s = 0.10; LastLap = 60; LastTime = 4910.00 },
@@ -349,6 +442,20 @@ Check 'E13' 'C worse order' $cw.Order 'A, D, C' $s3
 Check 'E13' 'D better order' $db.Order 'A, D, C' $s3
 $r13 = foreach ($n in 'A', 'C', 'D') { $m = $posBy[$n] | Measure-Object -Minimum -Maximum; "$n {---} $(Pr $m.Minimum $m.Maximum)" }
 Check 'E13' 'position ranges' ((T ($r13 -join '; '))) (T "A {---} P1; C {---} P2{--}P3; D {---} P2{--}P3") ($r13 -join '; ')
+foreach ($k in $runs.Keys) { Equiv "E13 $k" $runs[$k] }
+# rule 4 (user decision): practically equal results -> overlapping ranges; here the ranges do not change
+$apxRuns = @(); $notApx = @(); $posApx = @{}; foreach ($b in $base) { $posApx[$b.Name] = @() }
+foreach ($k in $runs.Keys) {
+  $d = [math]::Abs((Cr-At $runs[$k] 'C' $K13) - (Cr-At $runs[$k] 'D' $K13))
+  if ($d -lt $EPS) { $apxRuns += $k; $dApx = $d } else { $notApx += $k; $dNot = $d }
+  $g = Fin-Approx $runs[$k]; foreach ($n in $g.Keys) { $posApx[$n] += $g[$n] }
+}
+Assert 'E13' "rule 4: C and D practically equal in: $($apxRuns -join ', ') (07: central, A better, A worse)" (($apxRuns -join ', ') -eq 'central, A better, A worse')
+Step 'E13' 'practically equal' "(``|{D}{tau}| = $(Fx $dApx 2) < 1.0``)"
+Step 'E13' 'not practically equal elsewhere' "(``|{D}{tau}| = $(Fx $dNot 2)``)"
+$r13a = foreach ($n in 'A', 'C', 'D') { $m = $posApx[$n] | Measure-Object -Minimum -Maximum; "$n {---} $(Pr $m.Minimum $m.Maximum)" }
+Assert 'E13' "ranges with rule 4: $(T ($r13a -join '; ')) (unchanged)" ((T ($r13a -join '; ')) -eq (T "A {---} P1; C {---} P2{--}P3; D {---} P2{--}P3"))
+Step 'E13' 'ranges with rule 4' "C {---} $(($r13a[1] -split ' ')[-1]), D {---} $(($r13a[2] -split ' ')[-1]), {<<}{~}{>>}"
 
 # E14: overlapping net ranges, tie of NT mid, positions only inside the class (cases 6, 12)
 $gt3 = @(
@@ -365,6 +472,9 @@ foreach ($n in 'F', 'J', 'H') { foreach ($fr in (Range-Frag $net $n)) { Step 'E1
 Check 'E14' 'result' (T (Net-Line $net @('F', 'J', 'H'))) (T 'F {---} P1, P1; J {---} P2, P2{--}P3; H {---} P3, P2{--}P3') (Net-Line $net @('F', 'J', 'H'))
 Check 'E14' 'mixed (wrong)' (T (($mixed.Keys | ForEach-Object { "$_ {---} P$($mixed[$_].Pos)" }) -join ', ')) (T 'Q {---} P1, F {---} P2, J {---} P3, H {---} P4') (($mixed.Keys | ForEach-Object { "$_ {---} P$($mixed[$_].Pos)" }) -join ', ')
 Step 'E14' 'NT_Q' "NT_Q = $(Nm $mixed['Q'].Mid)"
+$na = Net-Approx $net
+Step 'E14' 'rule 4 J, H' "``|$(Nm $net['J'].Mid) {-} $(Nm $net['H'].Mid)| = $(Nm ([math]::Abs($net['J'].Mid - $net['H'].Mid))) < 1.0``"
+Check 'E14' 'result with rule 4' (T (Net-Line $na @('F', 'J', 'H'))) (T 'F {---} P1, P1; J {---} P2, P2{--}P3; H {---} P3, P2{--}P3') (Net-Line $na @('F', 'J', 'H'))
 
 # E15: unknown strategy of one and of several rivals does not improve their position (case 7)
 $Lrem = 40; $sameModel = @(26, 27, 28)     # full stints of car W = same model as U1, U2
@@ -415,6 +525,32 @@ foreach ($n in 'O', 'U1', 'W', 'U3', 'U2') { foreach ($fr in (Range-Frag $netB $
 Check 'E15/b' 'result' (T (Net-Line $netB @('O', 'U1', 'W', 'U3', 'U2'))) (T 'O {---} P1, P1{--}P2; U1 {---} P2, P1{--}P5; W {---} P3, P2{--}P4; U3 {---} P4, P2{--}P5; U2 {---} P5, P3{--}P5') (Net-Line $netB @('O', 'U1', 'W', 'U3', 'U2'))
 $naiveB = "``NT = $(Nm $nvB['U3'].Mid)``): U3 {---} P$($nvB['U3'].Pos), $(Pr $nvB['U3'].Best $nvB['U3'].Worst); O {---} P$($nvB['O'].Pos), $(Pr $nvB['O'].Best $nvB['O'].Worst)"
 Check 'E15/b' 'naive U3 0 stops' (T $naiveB) (T '`NT = 65`): U3 {---} P1, P1; O {---} P2, P2{--}P3') $naiveB
+# rule 5 (user decision): central forecast, best physically possible scenario, pessimistic bound
+$v = $netB['U3']
+Assert 'E15/b' "U3 central / best / worst = P$($v.Pos)/P$($v.Best)/P$($v.Worst) (07: P4/P2/P5)" ("P$($v.Pos)/P$($v.Best)/P$($v.Worst)" -eq 'P4/P2/P5')
+Step 'E15/b' 'U3 central' "P$($v.Pos) {---} "
+Step 'E15/b' 'U3 best physically possible' "P$($v.Best) {---} "
+Step 'E15/b' 'U3 pessimistic bound' "P$($v.Worst) {---} "
+Assert 'E15/b' "central forecast of U3 (P$($v.Pos)) is not the last place (P$($v.Worst))" ($v.Pos -ne $v.Worst)
+# wrong: last place as the central forecast (U3 mid = infinity)
+$lastB = Get-Net @($cls + , @{ Name = 'U3'; Ord = 4; G = 65.0; N = @($nU3[0], [double]::PositiveInfinity, [double]::PositiveInfinity); L = $Lst; Rho = @(0, 0, 0) })
+Assert 'E15/b' "wrong: last place as central -> U3 P$($lastB['U3'].Pos), U2 P$($lastB['U2'].Pos) (07: U3 P5, U2 P4)" ($lastB['U3'].Pos -eq 5 -and $lastB['U2'].Pos -eq 4)
+Step 'E15/b' 'wrong: last place as central' "U3 {---} P$($lastB['U3'].Pos), U2 {---} P$($lastB['U2'].Pos) "
+# wrong: U3 excluded from the class (= the class of (a))
+Step 'E15/b' 'wrong: excluded W' "W {---} $(Pr $net['W'].Best $net['W'].Worst) "
+Step 'E15/b' 'wrong: excluded U1' "U1 {---} $(Pr $net['U1'].Best $net['U1'].Worst) "
+Check 'E15/b' 'wrong: excluded U2' (T "U2 {---} P$($net['U2'].Pos), $(Pr $net['U2'].Best $net['U2'].Worst).") (T 'U2 {---} P4, P3{--}P4.') "U2 {---} P$($net['U2'].Pos), $(Pr $net['U2'].Best $net['U2'].Worst)."
+# invariant: any known strategy n of U3 in [n_lo, inf) gives ranges of the others inside those with U3 unknown
+$bad = 0
+foreach ($nk in 1..5) {
+  $nk3 = Get-Net @($cls + , @{ Name = 'U3'; Ord = 4; G = 65.0; N = @($nk, $nk, $nk); L = $Lst; Rho = @(0, 0, 0) })
+  foreach ($o in 'O', 'U1', 'W', 'U2') {
+    if ($netB[$o].Best -gt $nk3[$o].Best -or $netB[$o].Worst -lt $nk3[$o].Worst) { $bad++ }
+    if ($nk -eq $nU3[1] -and $netB[$o].Pos -ne $nk3[$o].Pos) { $bad++ }
+  }
+}
+Assert 'E15/b' "invariant: ranges of the others with U3 unknown contain those with U3 known, n = 1..5 ($bad violations)" ($bad -eq 0)
+Step 'E15/b' 'invariant range of n' "``n`` = 1{...}5"
 
 # E16: only full stints; short, repair, drive-through and splash do not close a full stint (cases 8, 9, 14)
 $Sc = 28.0; $sigC = 1.0
@@ -441,11 +577,21 @@ function Analyze-Rival($visits, [int]$lapNow, [double]$L) {
   $aLo = $lapNow - (@($visits | Where-Object { $_.Kind -eq 'Stop' })[-1]).Lap
   $aHi = $lapNow - (@($stints | Where-Object { $_.EndsNormal })[-1]).Lap
   $plus = if ($short.Count -gt 0) { 1 } else { 0 }
-  $nBase = @((N-Stops $L $Shi $aLo), (N-Stops $L $Smid $aHi), (N-Stops $L $Slo $aHi))
-  $wBase = @(($lapNow + [math]::Max(0, (Max2 $Slo $aHi) - $aHi)), ($lapNow + [math]::Max(0, (Max2 $Shi $aLo) - $aLo)))
+  $sr0 = Stops-Range $Slo $Smid $Shi $aLo $aHi $L $lapNow 0; $sr1 = Stops-Range $Slo $Smid $Shi $aLo $aHi $L $lapNow $plus
   $all = @($stints | ForEach-Object { $_.Len })
+  # user decision on rule 10: the short stint widens only n_hi; the window is not moved (WOld = the former rule 10)
   [pscustomobject]@{ An = $an; Stints = $all; Cand = $cand; Half = $half; Full = $full; Short = $short; Slo = $Slo; Smid = $Smid; Shi = $Shi; aLo = $aLo; aHi = $aHi; L = $L
-    NBase = $nBase; N = @($nBase[0], $nBase[1], ($nBase[2] + $plus)); WBase = $wBase; W = @($(if ($plus) { $lapNow } else { $wBase[0] }), $wBase[1]); LapNow = $lapNow }
+    NBase = $sr0.N; N = $sr1.N; W = $sr1.W; WOld = @($(if ($plus) { $lapNow } else { $sr1.W[0] }), $sr1.W[1]); LapNow = $lapNow }
+}
+# 07 section 5.2 with rules 7, 8, 10, 11(c): capacities lo/mid/hi of the representative stints, ages a_lo (proven:
+# no stop since) and a_hi (since the last normal Stop: no refuel), distance L, n_hi + $plus (rule 10)
+function Stops-Range([double]$Slo, [double]$Smid, [double]$Shi, [double]$aLo, [double]$aHi, [double]$L, [int]$lapNow, [int]$plus, [switch]$NoWiden) {
+  $lo = Max2 $Slo $aLo; $md = Max2 $Smid $aLo; $hi = Max2 $Shi $aLo            # rule 8, by the proven age only (rule 7)
+  if (-not $NoWiden -and $aLo -gt $Smid) { $hi = Max2 $hi ($aLo + ($aLo - $Smid)) }   # rule 11(c): longer than the median
+  # rule 7: no negative fuel -> effective age at most the capacity of the scenario
+  $n = @((N-Stops $L $hi $aLo), (N-Stops $L $md ([math]::Min($aHi, $md))), ((N-Stops $L $lo ([math]::Min($aHi, $lo))) + $plus))
+  $w = @(($lapNow + [math]::Max(0, $lo - $aHi)), ($lapNow + [math]::Max(0, $hi - $aLo)))
+  [pscustomobject]@{ N = $n; W = $w; Lo = $lo; Mid = $md; Hi = $hi }
 }
 function NFrag($L, $S, $a, $n) { "n($(Nm $S), $(Nm $a)) = ceil(($(Nm $L) {-} $(Nm ((Max2 $S $a) - $a)))/$(Nm (Max2 $S $a))) = $n" }
 function Rng($n) { "$($n[1]) ($($n[0]){--}$($n[2]))" }
@@ -453,7 +599,7 @@ $ya = Analyze-Rival $first4 100 50
 $yb = Analyze-Rival ($first4 + $later) 114 36
 foreach ($y in @($ya, $yb)) {
   foreach ($e in $y.An) { "E16 lap $($e.Lap) S $($e.S): own normal $($e.Own) median $(Fx $e.Med 2) threshold $(Fx $e.Thr 2) dev $(Fx $e.Dev 2) -> $(if ($e.Normal) { 'normal' } else { 'ANOMALY' })" }
-  "E16 now $($y.LapNow): stints $($y.Stints -join ',') normal-ended $($y.Cand -join ',') half $(Fx $y.Half 1) full $($y.Full -join ',') S $($y.Slo)/$($y.Smid)/$($y.Shi) a $($y.aLo)..$($y.aHi) n $($y.N[1]) ($($y.N[0])-$($y.N[2])) [no rule 10: $($y.NBase[1]) ($($y.NBase[0])-$($y.NBase[2]))] window $($y.W[0])-$($y.W[1]) [no rule 10: $($y.WBase[0])-$($y.WBase[1])]"
+  "E16 now $($y.LapNow): stints $($y.Stints -join ',') normal-ended $($y.Cand -join ',') half $(Fx $y.Half 1) full $($y.Full -join ',') S $($y.Slo)/$($y.Smid)/$($y.Shi) a $($y.aLo)..$($y.aHi) n $($y.N[1]) ($($y.N[0])-$($y.N[2])) [no rule 10: $($y.NBase[1]) ($($y.NBase[0])-$($y.NBase[2]))] window $($y.W[0])-$($y.W[1]) [former rule 10: $($y.WOld[0])-$($y.WOld[1])]"
 }
 # the anomaly lines of the common part
 $e27 = $ya.An | Where-Object { $_.Lap -eq 27 }; $e89 = $ya.An | Where-Object { $_.Lap -eq 89 }
@@ -471,10 +617,15 @@ Step 'E16/a' 'n_lo' ("n_lo = " + (NFrag $ya.L $ya.Shi $ya.aLo $ya.N[0]))
 Step 'E16/a' 'n_mid' ("n_mid = " + (NFrag $ya.L $ya.Smid $ya.aHi $ya.N[1]))
 Step 'E16/a' 'n_hi' "n_hi = n($(Nm $ya.Slo), $(Nm $ya.aHi)) + 1 = $($ya.N[2])"
 Check 'E16/a' 'stops' (T (Rng $ya.N)) (T '2 (2{--}3)') "{->} ``$(Rng $ya.N)``"
-Step 'E16/a' 'window 5.2' "[$($ya.LapNow) + $($ya.WBase[0] - $ya.LapNow), $($ya.LapNow) + $($ya.WBase[1] - $ya.LapNow)]"
-Check 'E16/a' 'window' (T "$($ya.W[0]){--}$($ya.W[1])") (T '100{--}117') "$($ya.W[0]){--}$($ya.W[1])."
-Check 'E16/a' 'short stint dropped only' (T (Rng $ya.NBase)) (T '2 (2{--}2)') "``$(Rng $ya.NBase)``, "
-Step 'E16/a' 'dropped-only window' "$($ya.WBase[0]){--}$($ya.WBase[1]) {---}"
+Step 'E16/a' 'window 5.2' "[$($ya.LapNow) + $($ya.W[0] - $ya.LapNow), $($ya.LapNow) + $($ya.W[1] - $ya.LapNow)]"
+Check 'E16/a' 'window (user decision on rule 10)' (T "$($ya.W[0]){--}$($ya.W[1])") (T '116{--}117') "$($ya.W[0]){--}$($ya.W[1]):"
+Assert 'E16/a' "no data to start the window now: age $($ya.aHi) < S_lo $($ya.Slo)" ($ya.aHi -lt $ya.Slo)
+Step 'E16/a' 'age below S_lo' "$($ya.aHi) {cy:less} ``{S^}_lo = $($ya.Slo)``"
+Step 'E16/a' 'changed: was' "{cy:was} $($ya.WOld[0]){--}$($ya.WOld[1]) ("
+Step 'E16/a' 'changed: became' "{->} {cy:became} $($ya.W[0]){--}$($ya.W[1])."
+Check 'E16/a' 'short stint dropped only' (T (Rng $ya.NBase)) (T '2 (2{--}2)') "``$(Rng $ya.NBase)`` {---} "
+$nPlusMid = @($ya.NBase[0], ($ya.NBase[1] + 1), ($ya.NBase[2] + 1))
+Check 'E16/a' 'wrong: +1 also to the centre' (T (Rng $nPlusMid)) (T '3 (2{--}3)') "``$(Rng $nPlusMid)``."
 $sLoN = ($ya.Cand | Measure-Object -Minimum).Minimum; $sMidN = Med $ya.Cand; $sHiN = ($ya.Cand | Measure-Object -Maximum).Maximum
 $nNa = @((N-Stops $ya.L $sHiN $ya.aLo), (N-Stops $ya.L $sMidN $ya.aHi), (N-Stops $ya.L $sLoN $ya.aHi))
 Step 'E16/a' 'naive S' "lo/mid/hi = $sLoN/$sMidN/$sHiN"
@@ -500,8 +651,11 @@ Step 'E16/b' 'n_mid' ("n_mid = " + (NFrag $yb.L $yb.Smid $yb.aHi $yb.N[1]))
 Step 'E16/b' 'n_hi' "n_hi = n($(Nm $yb.Slo), $(Nm $yb.aHi)) + 1 = $($yb.N[2])"
 Check 'E16/b' 'stops' (T (Rng $yb.N)) (T '2 (1{--}3)') "{->} ``$(Rng $yb.N)``"
 Step 'E16/b' 'window rule 7' "[$($yb.LapNow) + max(0, $($yb.Slo) {-} $($yb.aHi)), $($yb.LapNow) + max(0, $($yb.Shi) {-} $($yb.aLo))]``, "
-Step 'E16/b' 'window rule 7 laps' "$($yb.WBase[0]){--}$($yb.WBase[1]); "
-Check 'E16/b' 'window' (T "$($yb.W[0]){--}$($yb.W[1])") (T '114{--}139') "$($yb.W[0]){--}$($yb.W[1])."
+Check 'E16/b' 'window (user decision on rule 10)' (T "$($yb.W[0]){--}$($yb.W[1])") (T '116{--}139') "$($yb.W[0]){--}$($yb.W[1])."
+Step 'E16/b' 'changed: was' "{cy:was} $($yb.WOld[0]){--}$($yb.WOld[1]) ("
+Step 'E16/b' 'changed: became' "{->} {cy:became} $($yb.W[0]){--}$($yb.W[1])."
+Assert 'E16/b' "rule 7: a_hi $($yb.aHi) <= S_lo $($yb.Slo), no refuel is physically possible" ($yb.aHi -le $yb.Slo)
+Step 'E16/b' 'rule 7 clamp not active' "``a_hi = $($yb.aHi)`` {cy:notmore} ``{S^}_lo = $($yb.Slo)``"
 $allB = $yb.Stints; $sLoA = ($allB | Measure-Object -Minimum).Minimum; $sMidA = Med $allB; $sHiA = ($allB | Measure-Object -Maximum).Maximum
 $nAll = @((N-Stops $yb.L $sHiA $yb.aLo), (N-Stops $yb.L $sMidA $yb.aLo), (N-Stops $yb.L $sLoA $yb.aLo))
 Step 'E16/b' 'naive S' "= $sLoA/$sMidA/$sHiA "
@@ -528,6 +682,12 @@ Check 'E17' 'window' (T "$($w17[0]){--}$($w17[1])") (T '120{--}122') "$($w17[0])
 Step 'E17' 'without growth' "``n($mid, $a) = ceil($(Nm ($L17 - ($mid - $a)))/$mid) = $($n17bad[1])``, ``n($lo, $a) = ceil($(Nm ($L17 - ($lo - $a)))/$lo) = $($n17bad[2])``"
 Check 'E17' 'without growth' (T (Rng $n17bad)) (T '3 (2{--}3)') "``$(Rng $n17bad)``"
 Check 'E17' 'window without clamp' (T "$($lapNow + $lo - $a){--}$($lapNow + $hi - $a)") (T '118{--}122') "$($lapNow + $lo - $a){--}$($lapNow + $hi - $a),"
+# user decisions on rules 10, 11: widening above the median does not change E17; the window start "now" is backed by data
+$sr17 = Stops-Range $lo $mid $hi $a $a $L17 $lapNow 0
+Step 'E17' 'rule 11(c) widening' "``{S^}_hi = max($hi, $a + ($a {-} $mid)) = $(Nm $sr17.Hi)``"
+Assert 'E17' "Stops-Range (rules 7, 8, 11c) = $(Rng $sr17.N), window $($sr17.W[0])-$($sr17.W[1]) equals the E17 numbers" ((Rng $sr17.N) -eq (Rng $n17) -and $sr17.W[0] -eq $w17[0] -and $sr17.W[1] -eq $w17[1])
+Assert 'E17' "window starts now with data: a $a >= S_lo $lo" ($a -ge $lo)
+Step 'E17' 'window start backed by data' "``a = $a`` {cy:notless} ``{S^}_lo = $lo``"
 
 # E18: partial last lap: the fraction is counted, not rounded (case 13).
 # K_fin and n are made consistent (rule 9): run without stops -> n by K_fin -> run with the stops (rule 11) -> same K_fin.
@@ -562,6 +722,8 @@ Check 'E18' 'stops' $n18['Z'] '2' "n = ceil($(Fx $X18['Z'] 2)/$(Nm $z.S)) = $($n
 $sl = @($z.Stops.Keys | Sort-Object)
 Step 'E18' 'stop laps' "ceil($(Fx $z.Exit 2) + $(Nm $z.S)) = $($sl[0])`` "
 Step 'E18' 'stop laps 2' "ceil($(Fx $z.Exit 2) + $(Nm (2 * $z.S))) = $($sl[1])"
+Step 'E18' 'rule 11(i): not before the next crossing' "``max($([math]::Floor($z.P) + 1), $($sl[0])) = $([math]::Max([math]::Floor($z.P) + 1, $sl[0]))``"
+Equiv 'E18 run 0' $r0; Equiv 'E18 run 1' $r1
 Step 'E18' 'Z crossings' "Z: $(Cr-List $r1 'Z' 74 75), {...}, $(Cr-List $r1 'Z' 98 100)."
 Check 'E18' 'P_Z(T_exp) with stops' (Fx $r1.PT['Z'] 2) '98.90' "P_Z(T_exp) = $(P-Frag $r1.PA['Z'] 2)"
 Check 'E18' 'checkered' (Fin-Of $r1 'L') '100@13710.00' "``K = $($r1.K)``, {cy:chk} {---} L ``$(Fin-Of $r1 'L')``."
@@ -585,5 +747,211 @@ Check 'E19' 'laps on fuel' (Fx ($F / $b) 2) '14.52' "$(Fx $F 1)/$(Fx $b 2) = $(F
 Step 'E19' 'full tank laps' "$(Nm $Cuse)/$(Fx $b 2) = $(Fx ($Cuse / $b) 2)"
 Check 'E19' 'stops' $nOwn '2' "ceil(($($L19 + $mrg){.}$(Fx $b 2) {-} $(Fx $F 1))/$(Nm $Cuse)) = ceil($(Fx ($need - $F) 1)/$(Nm $Cuse)) = $nOwn"
 Check 'E19' 'stops if full tank assumed' $nFull '1' "ceil(($(Fx $need 1) {-} $(Nm $Cuse))/$(Nm $Cuse)) = $nFull"
+
+# E20: rule 3 as decided by the user: the race leader at the moment of the crossing; a lapped car after 0
+# does not end the race; "+1 lap" with a leader change on the extra lap; distance range K..K+1 (cases 3, 4, 12)
+$cA = @{ Name = 'A'; P = 80.50; Pace = 100.0; Rho = 0.0; Stops = @{ 83 = 60.0 } }
+$cB = @{ Name = 'B'; P = 80.30; Pace = 100.0; Rho = 0.0; Stops = @{} }
+$cC = @{ Name = 'C'; P = 76.05; Pace = 110.0; Rho = 0.0; Stops = @{} }
+$c20 = @($cA, $cB, $cC)
+$r = Invoke-Finish $c20 8000 8100
+$x = Invoke-Finish $c20 8000 8100 -ExtraLap
+$wAny = Invoke-Finish $c20 8000 8100 -AnyCar
+$wWhite = Invoke-Finish $c20 8000 8100 -ExtraLap -WhiteFlagNext
+"E20 P(T_exp): A $(Fx $r.PT['A'] 4) B $(Fx $r.PT['B'] 4) C $(Fx $r.PT['C'] 4)  K $($r.K) chk $(Fx $r.Chk 2) order $($r.Order)  | +1 lap: chk $(Fx $x.Chk 2) order $($x.Order)  | wrong any car: chk $(Fx $wAny.Chk 2) C $(Fin-Of $wAny 'C')  | wrong white-flag car: chk $(Fx $wWhite.Chk 2) B $(Fin-Of $wWhite 'B')"
+Equiv 'E20' $r; Equiv 'E20 +1 lap' $x
+Step 'E20' 'crossings' "A {---} $(First-Frag $cA $r 8000), $(Cr-List $r 'A' 82 83); B {---} $(First-Frag $cB $r 8000), $(Cr-List $r 'B' 82 84); C {---} $(First-Frag $cC $r 8000), $(Cr-List $r 'C' 78 79)."
+Check 'E20' 'P_A(T_exp)' (Fx $r.PT['A'] 4) '81.5000' "P_A = $(P-Frag $r.PA['A'] 4)"
+Check 'E20' 'P_B(T_exp)' (Fx $r.PT['B'] 4) '81.3000' "P_B = $(P-Frag $r.PA['B'] 4)"
+Check 'E20' 'P_C(T_exp)' (Fx $r.PT['C'] 4) '76.9591' "P_C = $(P-Frag $r.PA['C'] 4)"
+Check 'E20' 'K' $r.K '82' "``K = ceil($(Fx (($r.PT.Values | Measure-Object -Maximum).Maximum) 4)) = $($r.K)``"
+Check 'E20' 'checkered' (Fx $r.Chk 2) '8150.00' "A {cy:in} $(Fx $r.Chk 2)."
+$pl = P-In $r 'B' $r.Chk
+Check 'E20' 'B behind A at the checkered' (Fx $pl.P 4) '81.8000' "``P_B = $(P-FragAt $pl 4)`` {cy:less} $($r.K)"
+Assert 'E20' "central order $($r.Order) (07: A, B, C)" ($r.Order -eq 'A, B, C')
+Check 'E20' 'C finish' (Fin-Of $r 'C') '78@8214.50' "A {---} ``$(Fin-Of $r 'A')``, B {---} ``$(Fin-Of $r 'B')``, C {---} ``$(Fin-Of $r 'C')``"
+$firstAfter = @(@($c20 | ForEach-Object { $n = $_.Name; @($r.Cr[$n] | Where-Object { $_[1] -ge 8100 }) | ForEach-Object { [pscustomobject]@{ Name = $n; K = $_[0]; T = $_[1] } } }) | Sort-Object T)[0]
+$pl = P-In $r 'A' $firstAfter.T
+Assert 'E20' "the first crossing after 0 is C ($($firstAfter.Name) $($firstAfter.K)@$(Fx $firstAfter.T 2)) and C is not the leader ($($firstAfter.K) < $(Fx $pl.P 4))" ($firstAfter.Name -eq 'C' -and $firstAfter.K -lt $pl.P)
+Check 'E20' 'A at the crossing of C' (Fx $pl.P 4) '81.5450' "$($firstAfter.K) {cy:less} ``P_A = $(P-FragAt $pl 4)``"
+Check 'E20' 'wrong: any car ends the race' (Fin-Of $wAny 'C') '77@8104.50' "{cy:chk} {cy:in} $(Fx $wAny.Chk 2), C {cy:plays} ``$(Fin-Of $wAny 'C')``"
+Step 'E20' '+1 lap K' "``K + 1 = $($x.K)``"
+Check 'E20' '+1 lap checkered' (Fx $x.Chk 2) '8270.00' "B {cy:in} $(Fx $x.Chk 2),"
+$pl = P-In $x 'A' $x.Chk
+Check 'E20' '+1 lap: A behind B at the checkered' (Fx $pl.P 4) '82.7500' "``P_A = $(P-FragAt $pl 4)`` {cy:less} $($x.K)"
+Assert 'E20' "+1 lap order $($x.Order) (07: B, A, C)" ($x.Order -eq 'B, A, C')
+Check 'E20' '+1 lap A finish' (Fin-Of $x 'A') '83@8310.00' "B {---} ``$(Fin-Of $x 'B')``, A {---} ``$(Fin-Of $x 'A')``, C {---} ``$(Fin-Of $x 'C')``"
+Check 'E20' 'wrong: white-flag car takes the checkered' (Fin-Of $wWhite 'B') '84@8370.00' "{cy:chk} {cy:in} $(Fx $wWhite.Chk 2), B {cy:plays} ``$(Fin-Of $wWhite 'B')``"
+function Fin-T($r, $name) { @($r.Fin | Where-Object { $_.Name -eq $name })[0].Time }
+$rng20 = "A {---} $(Laps-Of $r 'A'){--}$(Laps-Of $x 'A') "
+Step 'E20' 'distance range A' $rng20
+$rng20b = ", $(Fx (Fin-T $r 'A') 2){--}$(Fx (Fin-T $x 'A') 2); B {---} $(Laps-Of $r 'B'){--}$(Laps-Of $x 'B'), $(Fx (Fin-T $r 'B') 2){--}$(Fx (Fin-T $x 'B') 2); C {---} $(Laps-Of $r 'C'){--}$(Laps-Of $x 'C')."
+Check 'E20' 'distance range' (T $rng20b) (T ', 8150.00{--}8310.00; B {---} 82{--}83, 8170.00{--}8270.00; C {---} 78{--}79.') $rng20b
+$env20 = foreach ($n in 'A', 'B', 'C') {
+  $p1 = [array]::IndexOf(@($r.Order -split ', '), $n) + 1; $p2 = [array]::IndexOf(@($x.Order -split ', '), $n) + 1
+  "$n {---} $(Pr ([math]::Min($p1, $p2)) ([math]::Max($p1, $p2)))"
+}
+Check 'E20' 'position envelope' (T ($env20 -join ', ')) (T 'A {---} P1{--}P2, B {---} P1{--}P2, C {---} P3') "$($env20 -join ', ')."
+
+# E21: rule 4 as decided by the user: practically equal results -> overlapping ranges, not a "winner" (cases 5, 6)
+$c21 = @(@{ Name = 'C1'; Ord = 1; G = 0.0; N = @(0, 0, 0); L = $Lst; Rho = @(0, 0, 0) },
+         @{ Name = 'C2'; Ord = 2; G = 0.4; N = @(0, 0, 0); L = $Lst; Rho = @(0, 0, 0) },
+         @{ Name = 'C3'; Ord = 3; G = 14.0; N = @(0, 0, 0); L = $Lst; Rho = @(0, 0, 0) })
+$n21 = Get-Net $c21; $a21 = Net-Approx $n21
+"E21a section 7: " + (T (Net-Line $n21 @('C1', 'C2', 'C3'))) + "  | rule 4: " + (T (Net-Line $a21 @('C1', 'C2', 'C3')))
+foreach ($n in 'C1', 'C2', 'C3') { foreach ($fr in (Range-Frag $n21 $n)) { Step 'E21/a' "range $n" $fr } }
+Step 'E21/a' 'C1, C2 practically equal' "``|$(Nm $n21['C2'].Mid) {-} $(Nm $n21['C1'].Mid)| = $(Nm ($n21['C2'].Mid - $n21['C1'].Mid)) < 1.0``"
+Step 'E21/a' 'C3 not' "``|$(Nm $n21['C3'].Mid) {-} $(Nm $n21['C2'].Mid)| = $(Nm ($n21['C3'].Mid - $n21['C2'].Mid))``"
+Check 'E21/a' 'result' (T (Net-Line $a21 @('C1', 'C2', 'C3'))) (T 'C1 {---} P1, P1{--}P2; C2 {---} P2, P1{--}P2; C3 {---} P3, P3') "$(Net-Line $a21 @('C1', 'C2', 'C3'))."
+Check 'E21/a' 'wrong: section 7 as is' (T (Net-Line $n21 @('C1', 'C2'))) (T 'C1 {---} P1, P1; C2 {---} P2, P2') "$(Net-Line $n21 @('C1', 'C2')) {---} "
+$eq21 = Get-Net @($c21[0], @{ Name = 'C2'; Ord = 2; G = 0.0; N = @(0, 0, 0); L = $Lst; Rho = @(0, 0, 0) }, $c21[2])
+Assert 'E21/a' "exact tie: section 7 gives C1 and C2 both P$($eq21['C1'].Best)-P$($eq21['C1'].Worst) / P$($eq21['C2'].Best)-P$($eq21['C2'].Worst), order $(($eq21.Keys) -join ', ')" ($eq21['C1'].Worst -eq 1 -and $eq21['C2'].Worst -eq 1 -and $eq21['C2'].Pos -eq 2)
+Step 'E21/a' 'exact tie' "P1, P1 {---} "
+# (b) finish, scenarios of 07 section 8.3
+$base21 = @(@{ Name = 'A'; P = 60.85; c = 100.0; s = 0.10; LastLap = 60; LastTime = 5985.00 }, @{ Name = 'B'; P = 60.847; c = 100.0; s = 0.10; LastLap = 60; LastTime = 5985.30 })
+function Pace-Of2($b, $focus, $dir) { $d = Max2 (0.002 * $b.c) $b.s; if (-not $focus) { $b.c } elseif ($b.Name -eq $focus) { $b.c + $dir * $d } else { $b.c - $dir * $d } }
+function Run-Scen2($bs, $t0, $Te, $focus, $dir) {
+  $cars = foreach ($b in $bs) { @{ Name = $b.Name; P = $b.P; Pace = (Pace-Of2 $b $focus $dir); Rho = 0.0; Stops = @{}; LastLap = $b.LastLap; LastTime = $b.LastTime } }
+  $res = Invoke-Finish $cars $t0 $Te
+  $pc = @{}; foreach ($b in $bs) { $pc[$b.Name] = Pace-Of2 $b $focus $dir }
+  $res | Add-Member -NotePropertyName Paces -NotePropertyValue $pc -PassThru
+}
+$runs21 = [ordered]@{ 'central' = Run-Scen2 $base21 6000 6010 $null 0 }
+foreach ($b in $base21) { $runs21["$($b.Name) better"] = Run-Scen2 $base21 6000 6010 $b.Name (-1); $runs21["$($b.Name) worse"] = Run-Scen2 $base21 6000 6010 $b.Name 1 }
+$raw21 = @{ A = @(); B = @() }; $apx21 = @{ A = @(); B = @() }; $d21 = @()
+foreach ($k in $runs21.Keys) {
+  $rr = $runs21[$k]; Equiv "E21/b $k" $rr
+  $o = $rr.Order -split ', '; for ($i = 0; $i -lt $o.Count; $i++) { $raw21[$o[$i]] += ($i + 1) }
+  $g = Fin-Approx $rr; foreach ($n in $g.Keys) { $apx21[$n] += $g[$n] }
+  $d21 += [math]::Abs((Fin-T $rr 'B') - (Fin-T $rr 'A'))
+  "E21b $($k.PadRight(9)) A $(Fin-Of $rr 'A') B $(Fin-Of $rr 'B') -> $($rr.Order)"
+}
+$c0 = $runs21['central']
+Check 'E21/b' 'central finish B' (Fin-Of $c0 'B') '61@6015.30' "A {---} ``$(Fin-Of $c0 'A')``, B {---} ``$(Fin-Of $c0 'B')``;"
+Check 'E21/b' 'P_A(T_exp)' (Fx $c0.PT['A'] 4) '60.9500' "``P_A(T_exp) = $(P-Frag $c0.PA['A'] 4)``, ``K = $($c0.K)``, {cy:chk} {---} A {cy:in} $(Fx $c0.Chk 2)."
+Step 'E21/b' 'central difference' "{cy:diff} $(Fx ((Fin-T $c0 'B') - (Fin-T $c0 'A')) 2) "
+Step 'E21/b' 'delta' "``{dl} = max(0.002{.}100, 0.10) = $(Fx (Max2 0.2 0.10) 2)``"
+$ab = $runs21['A better']; $aw = $runs21['A worse']
+$s21 = "{<<}A {cy:better}{>>} (A $(Fx $ab.Paces.A 2), B $(Fx $ab.Paces.B 2)) {---} A ``6000 + $(Fx (61 - 60.85) 3){.}$(Fx $ab.Paces.A 2) = $(Fx (Fin-T $ab 'A') 3)``, B ``6000 + $(Fx (61 - 60.847) 3){.}$(Fx $ab.Paces.B 2) = $(Fx (Fin-T $ab 'B') 3)``; {<<}A {cy:worse}{>>} (A $(Fx $aw.Paces.A 2), B $(Fx $aw.Paces.B 2)) {---} A $(Fx (Fin-T $aw 'A') 3), B $(Fx (Fin-T $aw 'B') 3)."
+Check 'E21/b' 'A better: B time' (Fx (Fin-T $ab 'B') 3) '6015.331' $s21
+Check 'E21/b' 'A worse: B time' (Fx (Fin-T $aw 'B') 3) '6015.269' $s21
+$dm = $d21 | Measure-Object -Minimum -Maximum
+Assert 'E21/b' "order A, B in every run, differences $(Fx $dm.Minimum 3)..$(Fx $dm.Maximum 3) < 1.0" (@($runs21.Values | Where-Object { $_.Order -ne 'A, B' }).Count -eq 0 -and $dm.Maximum -lt $EPS)
+Step 'E21/b' 'difference range' "$(Fx $dm.Minimum 2){--}$(Fx $dm.Maximum 2) "
+function Rng-Of($ps) { $m = $ps | Measure-Object -Minimum -Maximum; Pr $m.Minimum $m.Maximum }
+Check 'E21/b' 'without rule 4' (T "A {---} $(Rng-Of $raw21.A), B {---} $(Rng-Of $raw21.B) ") (T 'A {---} P1, B {---} P2 ') "A {---} $(Rng-Of $raw21.A), B {---} $(Rng-Of $raw21.B) "
+Check 'E21/b' 'with rule 4' (T "A {---} P1, $(Rng-Of $apx21.A); B {---} P2, $(Rng-Of $apx21.B), {<<}{~}{>>}") (T 'A {---} P1, P1{--}P2; B {---} P2, P1{--}P2, {<<}{~}{>>}') "A {---} P1, $(Rng-Of $apx21.A); B {---} P2, $(Rng-Of $apx21.B), {<<}{~}{>>}"
+
+# E22: rule 7 as decided by the user: unknown service -> no / partial / full refuel, no negative fuel (cases 9, 14, 15)
+$S22 = @(24, 25, 26); $lap22 = 328; $aLo22 = $lap22 - 318; $aHi22 = $lap22 - 300; $L22 = 56; $part = 9
+$sr22 = Stops-Range 24 (Med $S22) 26 $aLo22 $aHi22 $L22 $lap22 0
+"E22 a $aLo22..$aHi22  n $(T (Rng $sr22.N))  window $($sr22.W[0])-$($sr22.W[1])"
+Step 'E22' 'a_lo' "``a_lo = $lap22 {-} 318 = $aLo22``"
+Step 'E22' 'a_hi' "``a_hi = $lap22 {-} 300 = $aHi22``"
+Step 'E22' 'capacity by a_lo' "``max(24, $aLo22) = $(Nm (Max2 24 $aLo22))``"
+Assert 'E22' "no refuel impossible: a_hi $aHi22 > S_hi 26" ($aHi22 -gt 26)
+Step 'E22' 'negative fuel at S_hi' "``26 {-} $aHi22 = $(Nm (26 - $aHi22))``"
+Step 'E22' 'negative fuel at S_lo' "``24 {-} $aHi22 = $(Nm (24 - $aHi22))``"
+$scen = [ordered]@{ full = { param($S) $aLo22 }; partial = { param($S) $aHi22 - $part }; minimal = { param($S) $S } }
+$nScen = @{}
+foreach ($k in $scen.Keys) {
+  $nScen[$k] = @()
+  foreach ($S in 26, 25, 24) { $ae = & $scen[$k] $S; $nn = N-Stops $L22 $S $ae; $nScen[$k] += $nn; Step 'E22' "$k S=$S" "``$(NFrag $L22 $S $ae $nn)``" }
+}
+"E22 scenarios (S 26/25/24): full $($nScen.full -join '/') partial $($nScen.partial -join '/') minimal $($nScen.minimal -join '/')"
+Step 'E22' 'partial age' "``a_eff = $aHi22 {-} $part = $($aHi22 - $part)``"
+Step 'E22' 'n_lo' "``n_lo = n(26, $aLo22) = $($sr22.N[0])``"
+Step 'E22' 'n_mid' "``n_mid = n(25, min($aHi22, 25)) = $($sr22.N[1])``"
+Step 'E22' 'n_hi' "``n_hi = n(24, min($aHi22, 24)) = $($sr22.N[2])``"
+Check 'E22' 'stops' (T (Rng $sr22.N)) (T '3 (2{--}3)') "{->} ``$(Rng $sr22.N)``."
+Assert 'E22' "every scenario inside [n_lo, n_hi] = [$($sr22.N[0]), $($sr22.N[2])]" (@($nScen.Values | ForEach-Object { $_ } | Where-Object { $_ -lt $sr22.N[0] -or $_ -gt $sr22.N[2] }).Count -eq 0)
+Step 'E22' 'partial inside' "($($nScen.partial -join ', '))"
+Assert 'E22' 'centre = no confirmed refuel = minimal-refuel scenario at S_mid' ($sr22.N[1] -eq $nScen.minimal[1])
+Step 'E22' 'window' "``[$lap22 + max(0, 24 {-} $aHi22), $lap22 + max(0, 26 {-} $aLo22)]``"
+Check 'E22' 'window' (T "$($sr22.W[0]){--}$($sr22.W[1])") (T '328{--}344') "$($sr22.W[0]){--}$($sr22.W[1])."
+Step 'E22' 'window now backed by data' "$aHi22 {cy:already} ``{S^}_lo = 24``"
+$nMidRef = N-Stops $L22 25 $aLo22
+Check 'E22' 'wrong: centre counts the refuel' (T (Rng @($sr22.N[0], $nMidRef, $sr22.N[2]))) (T '2 (2{--}3)') "``n_mid = n(25, $aLo22) = $nMidRef``) {->} ``$(Rng @($sr22.N[0], $nMidRef, $sr22.N[2]))``"
+$n8 = @($sr22.N[0], (N-Stops $L22 25 $aHi22), (N-Stops $L22 24 $aHi22))
+Step 'E22' 'wrong: rule 8 by a_hi' "``$(NFrag $L22 25 $aHi22 $n8[1])``"
+Check 'E22' 'wrong: rule 8 by a_hi' (T (Rng $n8)) (T '2 (2{--}2)') "{->} ``$(Rng $n8)``;"
+Check 'E22' 'wrong: no clamp, window in the past' (T "$($lap22 + 24 - $aHi22){--}$($sr22.W[1])") (T '324{--}344') "$($lap22 + 24 - $aHi22){--}$($sr22.W[1]), "
+
+# E23: rule 11 as decided by the user: representative stints, stint longer than the median, no pit in the past (cases 8, 11, 13, 16)
+$firstSeen = 4; $LamMin = 60.0; $pExit = 200.05; $Kfin23 = 265
+$visits23 = @(@{ Lap = 24; Normal = $true }, @{ Lap = 50; Normal = $true }, @{ Lap = 77; Normal = $true }, @{ Lap = 108; Normal = $true }, @{ Lap = 136; Normal = $true },
+              @{ Lap = 145; Normal = $false }, @{ Lap = 165; Normal = $true }, @{ Lap = 200; Normal = $true })
+$yellow23 = @{ 108 = 6 }; $gap23 = @{ 200 = 150.0 }    # by the visit that ends the stint: laps under yellow, data gap (s)
+$st23 = @(); $prev = $null
+foreach ($v in $visits23) {
+  $start = if ($null -eq $prev) { $firstSeen } else { $prev.Lap }
+  $why = if ($null -eq $prev) { 'incomplete' } elseif (-not $v.Normal) { 'not full' } elseif (-not $prev.Normal) { 'after unknown' } elseif ($yellow23.ContainsKey($v.Lap)) { 'yellow' } elseif ($gap23.ContainsKey($v.Lap) -and $gap23[$v.Lap] -gt $LamMin) { 'gap' } else { 'rep' }
+  $st23 += [pscustomobject]@{ Len = $v.Lap - $start; Why = $why; EndsNormal = $v.Normal }
+  $prev = $v
+}
+$cand23 = @($st23 | Where-Object { $_.Why -eq 'rep' } | ForEach-Object { $_.Len }); $half23 = 0.5 * (Med $cand23)
+$rep23 = @($cand23 | Where-Object { $_ -ge $half23 })
+$Slo23 = ($rep23 | Measure-Object -Minimum).Minimum; $Smid23 = Med $rep23; $Shi23 = ($rep23 | Measure-Object -Maximum).Maximum
+$inc = @($st23 | Where-Object { $_.Why -eq 'incomplete' })[0].Len
+"E23 stints $(($st23 | ForEach-Object { "$($_.Len):$($_.Why)" }) -join ' ')  representative $($rep23 -join ',') S $Slo23/$Smid23/$Shi23"
+Check 'E23' 'stints' (($st23 | ForEach-Object { $_.Len }) -join ', ') '20, 26, 27, 31, 28, 9, 20, 35' ": $(($st23 | ForEach-Object { $_.Len }) -join ', ')."
+Check 'E23' 'representative' "$Slo23/$Smid23/$Shi23" '26/27/28' "$($rep23 -join ', ') {->} ``{S^}`` lo/mid/hi = $Slo23/$Smid23/$Shi23."
+Step 'E23' 'incomplete as a lower bound (rule 11b)' "``max($Shi23, $inc) = $(Nm (Max2 $Shi23 $inc))``"
+Assert 'E23' "the 150 s gap is longer than Lambda_min $LamMin" ($gap23[200] -gt $LamMin)
+# (a) now
+$P23a = 212.05; $a23a = $P23a - $pExit; $D23a = $Kfin23 - $P23a; $lap23a = [int][math]::Floor($P23a)
+$sra = Stops-Range $Slo23 $Smid23 $Shi23 $a23a $a23a $D23a $lap23a 0
+"E23a a $(Fx $a23a 2) D $(Fx $D23a 2) n $(T (Rng $sra.N)) window $($sra.W[0])-$($sra.W[1])"
+Step 'E23/a' 'age, distance' "``a = $(Fx $P23a 2) {-} $(Fx $pExit 2) = $(Fx $a23a 2)``, ``D = $Kfin23 {-} $(Fx $P23a 2) = $(Fx $D23a 2)``"
+Step 'E23/a' 'n_lo' "``n_lo = $(NFrag $D23a $Shi23 $a23a $sra.N[0])``"
+Step 'E23/a' 'n_mid' "``n_mid = $(NFrag $D23a $Smid23 $a23a $sra.N[1])``"
+Step 'E23/a' 'n_hi' "``n_hi = $(NFrag $D23a $Slo23 $a23a $sra.N[2])``"
+Check 'E23/a' 'stops' (T (Rng $sra.N)) (T '2 (2{--}2)') "{->} ``$(Rng $sra.N)``;"
+Step 'E23/a' 'window' "``[$lap23a + $(Nm ($sra.W[0] - $lap23a)), $lap23a + $(Nm ($sra.W[1] - $lap23a))]``"
+Check 'E23/a' 'window' (T "$(Nm $sra.W[0]){--}$(Nm $sra.W[1])") (T '226{--}228') "$(Nm $sra.W[0]){--}$(Nm $sra.W[1])."
+# each exclusion separately: one stint returned to the estimate by mistake
+function Row23($lens, $label) {
+  $lo = ($lens | Measure-Object -Minimum).Minimum; $md = Med $lens; $hi = ($lens | Measure-Object -Maximum).Maximum
+  $s = Stops-Range $lo $md $hi $a23a $a23a $D23a $lap23a 0
+  "$label | $(Nm $lo)/$(Nm $md)/$(Nm $hi) | $(Rng $s.N) | $(Nm $s.W[0]){--}$(Nm $s.W[1]) |"
+}
+$rows23 = [ordered]@{}
+foreach ($w in 'incomplete', 'yellow', 'after unknown', 'gap') { $ret = @($st23 | Where-Object { $_.Why -eq $w })[0].Len; $rows23[$w] = Row23 @($rep23 + $ret) "$ret" }
+$rows23['former rule 6'] = Row23 @($st23 | Where-Object { $_.EndsNormal } | ForEach-Object { $_.Len }) ''
+foreach ($k in $rows23.Keys) { "E23a returned $($k.PadRight(14)): $(T $rows23[$k])" }
+$exp23 = [ordered]@{ 'incomplete' = '20 | 20/26.5/28 | 2 (2{--}3) | 220{--}228 |'; 'yellow' = '31 | 26/27.5/31 | 2 (2{--}2) | 226{--}231 |'; 'after unknown' = '20 | 20/26.5/28 | 2 (2{--}3) | 220{--}228 |'; 'gap' = '35 | 26/27.5/35 | 2 (1{--}2) | 226{--}235 |'; 'former rule 6' = ' | 20/27/35 | 2 (1{--}3) | 220{--}235 |' }
+foreach ($k in $rows23.Keys) { Check 'E23/a' "returned: $k" (T $rows23[$k]) (T $exp23[$k]) $rows23[$k] }
+# (b) later, the stint is longer than the median
+$P23b = 230.05; $a23b = $P23b - $pExit; $D23b = $Kfin23 - $P23b; $lap23b = [int][math]::Floor($P23b)
+$srb = Stops-Range $Slo23 $Smid23 $Shi23 $a23b $a23b $D23b $lap23b 0
+$srn = Stops-Range $Slo23 $Smid23 $Shi23 $a23b $a23b $D23b $lap23b 0 -NoWiden
+"E23b a $(Fx $a23b 2) S $(Nm $srb.Lo)/$(Nm $srb.Mid)/$(Nm $srb.Hi) n $(T (Rng $srb.N)) window $($srb.W[0])-$($srb.W[1]) | without widening n $(T (Rng $srn.N)) window $($srn.W[0])-$($srn.W[1])"
+Step 'E23/b' 'S_lo' "``{S^}_lo = max($Slo23, $(Nm $a23b)) = $(Nm $srb.Lo)``"
+Step 'E23/b' 'S_mid' "``{S^}_mid = max($Smid23, $(Nm $a23b)) = $(Nm $srb.Mid)``"
+Check 'E23/b' 'S_hi widened' (Nm $srb.Hi) '33' "``{S^}_hi = max($Shi23, $(Nm $a23b) + ($(Nm $a23b) {-} $Smid23)) = $(Nm $srb.Hi)``"
+Step 'E23/b' 'distance' "``D = $Kfin23 {-} $(Fx $P23b 2) = $(Fx $D23b 2)``"
+Step 'E23/b' 'n_lo' "``n_lo = $(NFrag $D23b $srb.Hi $a23b $srb.N[0])``"
+Step 'E23/b' 'n_mid = n_hi' "``n_mid = n_hi = $(NFrag $D23b $srb.Mid $a23b $srb.N[1])``"
+Check 'E23/b' 'stops' (T (Rng $srb.N)) (T '2 (1{--}2)') "{->} ``$(Rng $srb.N)``."
+Step 'E23/b' 'window' "``[$lap23b + max(0, $(Nm $srb.Lo) {-} $(Nm $a23b)), $lap23b + max(0, $(Nm $srb.Hi) {-} $(Nm $a23b))]``"
+Check 'E23/b' 'window' (T "$(Nm $srb.W[0]){--}$(Nm $srb.W[1])") (T '230{--}233') "$(Nm $srb.W[0]){--}$(Nm $srb.W[1])."
+Assert 'E23/b' "window starts now with data: a $(Nm $a23b) >= S_lo $Slo23" ($a23b -ge $Slo23)
+Step 'E23/b' 'window start backed by data' "``a = $(Nm $a23b)`` {cy:notless} ``{S^}_lo = $Slo23``"
+# planned stop laps in the DES (rule 11 i)
+$k23 = @(); for ($j = 1; $j -le $srb.N[1]; $j++) { $k23 += [math]::Max($lap23b + 1, [math]::Ceiling($pExit + $j * $srb.Mid)) }
+Assert 'E23/b' "stop laps $($k23 -join ', ') are after the current lap $lap23b and not after K_fin $Kfin23" (@($k23 | Where-Object { $_ -le $lap23b -or $_ -gt $Kfin23 }).Count -eq 0)
+Check 'E23/b' 'first stop lap' $k23[0] '231' "``max($($lap23b + 1), ceil($(Fx $pExit 2) + $(Nm $srb.Mid))) = $($k23[0])``"
+Check 'E23/b' 'second stop lap' $k23[1] '261' "``ceil($(Fx $pExit 2) + $(Nm (2 * $srb.Mid))) = $($k23[1])``"
+$lastStint = $Kfin23 - ($pExit + $srb.N[1] * $srb.Mid)
+Check 'E23/b' 'last stint' (Fx $lastStint 2) '4.95' "``$Kfin23 {-} $(Fx ($pExit + $srb.N[1] * $srb.Mid) 2) = $(Fx $lastStint 2)``"
+$dT = ($k23[0] - $P23b) * 1.0
+Check 'E23/b' 'pace +1 s/lap moves the time, not the lap' (Fx $dT 2) '0.95' "``$(Fx ($k23[0] - $P23b) 2){.}1 = $(Fx $dT 2)``"
+Step 'E23/b' 'wrong: no widening n_lo' "``n_lo = n($(Nm $srn.Hi), $(Nm $a23b)) = $($srn.N[0])``"
+Check 'E23/b' 'wrong: no widening' (T (Rng $srn.N)) (T '2 (2{--}2)') "{->} ``$(Rng $srn.N)``, "
+Check 'E23/b' 'wrong: no widening window' (T "$(Nm $srn.W[0]){--}$(Nm $srn.W[1])") (T '230{--}230') " $(Nm $srn.W[0]){--}$(Nm $srn.W[1]) {---} "
+$kOld = [math]::Ceiling($pExit + $Smid23)
+Assert 'E23/b' "former rule 11 without rule 8 puts the pit in the past: lap $kOld <= $lap23b" ($kOld -le $lap23b)
+Check 'E23/b' 'former rule 11: pit in the past' $kOld '228' "``ceil($(Fx $pExit 2) + $Smid23) = $kOld``"
+Step 'E23/b' 'changed: was / became' "{cy:was} $kOld {->} {cy:became} $($k23[0])."
 
 if ($script:fails -gt 0) { "E10+ : $($script:fails) of $($script:checks) checks MISMATCH"; exit 1 } else { "E10+ : all $($script:checks) checks match 07 section 13" }
