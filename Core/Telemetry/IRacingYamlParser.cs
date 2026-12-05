@@ -39,6 +39,20 @@ public sealed class YamlSessionResult
     public float FastestTime { get; set; }
     public float LastTime { get; set; }
     public int LapsComplete { get; set; }
+
+    // Race Control keys (docs/race-control/01 §3.1, SDK-22). Null = the key is absent or unreadable; a present value is
+    // kept as iRacing wrote it (part of these fields is set only after the session, -1 included), never filtered.
+
+    /// <summary>ResultsPositions Lap; null when absent.</summary>
+    public int? Lap { get; set; }
+    /// <summary>ResultsPositions Time, s; null when absent.</summary>
+    public float? Time { get; set; }
+    /// <summary>ResultsPositions FastestLap (lap number of the fastest lap); null when absent.</summary>
+    public int? FastestLap { get; set; }
+    /// <summary>ResultsPositions LapsDriven; null when absent.</summary>
+    public float? LapsDriven { get; set; }
+    /// <summary>ResultsPositions ReasonOutId; null when absent.</summary>
+    public int? ReasonOutId { get; set; }
 }
 
 public sealed class YamlSessionMeta
@@ -68,6 +82,23 @@ public sealed class YamlSessionMeta
     public float DriverCarSLBlinkRpm { get; set; } = 8200f;
     /// <summary>0 = unknown.</summary>
     public float DriverCarEstLapTime { get; set; }
+
+    // Race Control keys (docs/race-control/01 §3.1, SDK-11, SDK-12, SDK-20). Null = the key is absent or unreadable;
+    // a present string key with an empty value is "" (AltAssetTag is empty for the default service rules).
+
+    /// <summary>WeekendInfo AltAssetTag ("", IMSA, NEC, DTM …); null when absent.</summary>
+    public string? AltAssetTag { get; set; }
+    /// <summary>WeekendInfo DCRuleSet; null when absent.</summary>
+    public string? DCRuleSet { get; set; }
+    /// <summary>WeekendInfo MinDrivers; null when absent.</summary>
+    public int? MinDrivers { get; set; }
+    /// <summary>WeekendInfo MaxDrivers; null when absent.</summary>
+    public int? MaxDrivers { get; set; }
+    /// <summary>WeekendInfo NumCarClasses; null when absent.</summary>
+    public int? NumCarClasses { get; set; }
+    /// <summary>DriverInfo DriverCarFuelKgPerLtr, kg/L (FuelUsePerHour kg/h → L/h); null when absent.</summary>
+    public float? DriverCarFuelKgPerLtr { get; set; }
+
     public Dictionary<int, string> SessionTypesByNum { get; } = new();
     /// <summary>SessionLaps per session number (0 = unlimited / not lap-limited).</summary>
     public Dictionary<int, int> SessionLapsByNum { get; } = new();
@@ -207,6 +238,21 @@ public static class IRacingYamlParser
                             if (int.TryParse(v, out int lim) && lim > 0) meta.IncidentLimit = lim;
                             else if (v.Contains("unlimited", StringComparison.OrdinalIgnoreCase)) meta.IncidentLimit = 0;
                             break;
+                        case "AltAssetTag":
+                            meta.AltAssetTag = Unquote(v);
+                            break;
+                        case "DCRuleSet":
+                            meta.DCRuleSet = Unquote(v);
+                            break;
+                        case "MinDrivers":
+                            meta.MinDrivers = ParseNullableInt(v);
+                            break;
+                        case "MaxDrivers":
+                            meta.MaxDrivers = ParseNullableInt(v);
+                            break;
+                        case "NumCarClasses":
+                            meta.NumCarClasses = ParseNullableInt(v);
+                            break;
                     }
                 }
             }
@@ -276,6 +322,21 @@ public static class IRacingYamlParser
                                 case "LapsComplete":
                                     if (int.TryParse(rv, out int lc) && lc >= 0) currentResult.LapsComplete = lc;
                                     break;
+                                case "Lap":
+                                    currentResult.Lap = ParseNullableInt(rv);
+                                    break;
+                                case "Time":
+                                    currentResult.Time = ParseNullableFloat(rv);
+                                    break;
+                                case "FastestLap":
+                                    currentResult.FastestLap = ParseNullableInt(rv);
+                                    break;
+                                case "LapsDriven":
+                                    currentResult.LapsDriven = ParseNullableFloat(rv);
+                                    break;
+                                case "ReasonOutId":
+                                    currentResult.ReasonOutId = ParseNullableInt(rv);
+                                    break;
                             }
                         }
                         continue;
@@ -334,6 +395,9 @@ public static class IRacingYamlParser
                                 break;
                             case "DriverCarEstLapTime":
                                 if (TryParseFloat(v, out float lapT) && lapT > 10f) meta.DriverCarEstLapTime = lapT;
+                                break;
+                            case "DriverCarFuelKgPerLtr":
+                                meta.DriverCarFuelKgPerLtr = ParseNullableFloat(v);
                                 break;
                         }
                     }
@@ -478,6 +542,14 @@ public static class IRacingYamlParser
         string token = tokens[0];
         return float.TryParse(token, NumberStyles.Float, CultureInfo.InvariantCulture, out result);
     }
+
+    /// <summary>Integer value of a Race Control key (01 §3.1); null when it does not parse.</summary>
+    private static int? ParseNullableInt(string s)
+        => int.TryParse(Unquote(s).Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int v) ? v : null;
+
+    /// <summary>Number of a Race Control key (01 §3.1), first token, units ignored; null when it does not parse.</summary>
+    private static float? ParseNullableFloat(string s)
+        => TryParseFloat(Unquote(s), out float v) && float.IsFinite(v) ? v : null;
 
     private static float ParseTrackLengthMeters(string s)
     {
