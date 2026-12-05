@@ -1,4 +1,5 @@
 using System;
+using ApexHUD.Core.RaceControl.Contracts;
 
 namespace ApexHUD.Core.Telemetry.Engines;
 
@@ -66,6 +67,17 @@ public readonly record struct PlayerPitInputs(int CarIdx, bool InGarage, bool Se
 /// happened in between is guessed: a car found on pit road starts an uncounted visit, and a visit whose exit was
 /// missed is not classified.</item>
 /// </list>
+/// <para>
+/// Race Control visits (PIT-01, docs/race-control/01 §3.2, 05 §5, 07 §4.1). Each car also keeps a numbered visit record:
+/// entry time / lap fraction / lap, stall start and end, stationary sum, exit time / lap fraction / lap. A visit gets a
+/// number when it is driven in from the track, when it starts with a counted tow / reset, or when the car is found on
+/// pit road right after an update gap (entry missed). Visits phase 2 does not open (pit start, joining, back from the
+/// garage) get no number. The overload with a <see cref="RaceEventBuffer"/> writes the transitions of numbered visits
+/// in the order PitEntered → PitStallReached → PitStallLeft → PitExited → PitVisitCompleted; the visit kind follows the
+/// existing classification, plus <see cref="VisitKind.Garage"/> (left the world during the visit) and
+/// <see cref="VisitKind.Unknown"/> (exit or entry in an update gap). The record is kept with or without a buffer; the
+/// phases, counters and thresholds above do not depend on it. No allocation either way.
+/// </para>
 /// Thread model: telemetry thread only.
 /// </summary>
 public sealed class PitStateTracker
@@ -104,6 +116,32 @@ public sealed class PitStateTracker
     private readonly bool[] _stintFromPit = new bool[MaxCars];
     private double _lastTime = double.NaN;
 
+    // Race Control visit record (PIT-01). Kept for every car; written to the buffer only when one is given.
+    private const byte RcNone = 0, RcFromTrack = 1, RcTowOrReset = 2, RcEntryInGap = 3;
+    private readonly double[] _offPitRoadPct = new double[MaxCars];
+    private readonly bool[] _towPending = new bool[MaxCars];
+    private readonly int[] _visitNumber = new int[MaxCars];
+    private readonly bool[] _rcOpen = new bool[MaxCars];
+    private readonly byte[] _rcType = new byte[MaxCars];
+    private readonly EventQuality[] _rcQuality = new EventQuality[MaxCars];
+    private readonly double[] _entryTime = new double[MaxCars];
+    private readonly double[] _entryPct = new double[MaxCars];
+    private readonly int[] _entryLap = new int[MaxCars];
+    private readonly double[] _stallStart = new double[MaxCars];
+    private readonly double[] _stallEnd = new double[MaxCars];
+    private readonly double[] _stallPct = new double[MaxCars];
+    private readonly int[] _stallLap = new int[MaxCars];
+    private readonly double[] _stillClosed = new double[MaxCars];
+    private readonly double[] _stillRun = new double[MaxCars];
+    private readonly bool[] _stallLeftWritten = new bool[MaxCars];
+    private readonly double[] _exitTime = new double[MaxCars];
+    private readonly double[] _exitPct = new double[MaxCars];
+    private readonly int[] _exitLap = new int[MaxCars];
+    // Context of the running Update call (no allocation: a reference and two numbers).
+    private RaceEventBuffer? _events;
+    private int _sessionNum;
+    private int _playerIdx = -1;
+
     public PitStateTracker() => Reset();
 
     public void Reset()
@@ -128,6 +166,17 @@ public sealed class PitStateTracker
         _offPitRoadLap[idx] = 0;
         _stintStartLap[idx] = 0;
         _stintStartTime[idx] = double.NaN;
+        _offPitRoadPct[idx] = double.NaN;
+        _towPending[idx] = false;
+        _visitNumber[idx] = 0;
+        _rcOpen[idx] = false;
+        _rcType[idx] = RcNone;
+        _rcQuality[idx] = EventQuality.None;
+        _entryTime[idx] = _entryPct[idx] = double.NaN;
+        _entryLap[idx] = 0;
+        ClearStall(idx);
+        _exitTime[idx] = _exitPct[idx] = double.NaN;
+        _exitLap[idx] = 0;
     }
 
     public PitPhase Phase(int idx) => Ok(idx) ? _phase[idx] : PitPhase.Unknown;
@@ -147,19 +196,60 @@ public sealed class PitStateTracker
     /// <summary>The current stint began by leaving pit road (so its first lap is an out-lap).</summary>
     public bool StintFromPit(int idx) => Ok(idx) && _stintFromPit[idx];
 
+    /// <summary>Number of the car's current or last numbered visit, from 1 (0 = none since the last reset).</summary>
+    public int VisitNumber(int idx) => Ok(idx) ? _visitNumber[idx] : 0;
+    /// <summary>A numbered visit is open (its PitVisitCompleted has not been written yet).</summary>
+    public bool VisitOpen(int idx) => Ok(idx) && _rcOpen[idx];
+    /// <summary>Session time of the first update on pit road of the numbered visit (NaN = none).</summary>
+    public double VisitEntryTime(int idx) => Ok(idx) ? _entryTime[idx] : double.NaN;
+    /// <summary>CarIdxLapDistPct at <see cref="VisitEntryTime"/> (NaN = unknown).</summary>
+    public double VisitEntryLapPct(int idx) => Ok(idx) ? _entryPct[idx] : double.NaN;
+    /// <summary>Start of the first standing still of at least <see cref="MinStopSeconds"/> in the visit (NaN = none).</summary>
+    public double VisitStallStart(int idx) => Ok(idx) ? _stallStart[idx] : double.NaN;
+    /// <summary>Last update still standing in the last such interval (NaN = none).</summary>
+    public double VisitStallEnd(int idx) => Ok(idx) ? _stallEnd[idx] : double.NaN;
+    /// <summary>S: sum of the intervals of standing still of at least <see cref="MinStopSeconds"/> in the visit, s.</summary>
+    public double VisitStationarySeconds(int idx) => Ok(idx) ? StationarySum(idx) : 0;
+    /// <summary>First moment off pit road (after an exit in a gap: the first update after it); NaN = not exited.</summary>
+    public double VisitExitTime(int idx) => Ok(idx) ? _exitTime[idx] : double.NaN;
+    /// <summary>CarIdxLapDistPct at <see cref="VisitExitTime"/> (NaN = unknown).</summary>
+    public double VisitExitLapPct(int idx) => Ok(idx) ? _exitPct[idx] : double.NaN;
+
     private static bool Ok(int idx) => (uint)idx < MaxCars;
 
     /// <param name="lapDistPct">CarIdxLapDistPct (negative = unknown); used only to tell standing still from rolling.</param>
     /// <param name="trackLengthMeters">Lap length for the stillness tolerance; 0 = unknown.</param>
     public void Update(double time, ReadOnlySpan<int> surface, ReadOnlySpan<bool> onPitRoad, ReadOnlySpan<int> lap,
         ReadOnlySpan<float> lapDistPct, double trackLengthMeters, PlayerPitInputs player)
+        => Update(time, surface, onPitRoad, lap, lapDistPct, trackLengthMeters, player, events: null);
+
+    /// <summary>
+    /// Same update; with a non-null <paramref name="events"/> the transitions of numbered visits are also appended to
+    /// it as drafts (EntryId −1, resolved by the history thread; CarIdx = the slot; SessionTime = the moment of the
+    /// transition, which for PitStallReached and PitExited lies before the update that confirms it). Phases, counters
+    /// and thresholds are exactly those of the overload without a buffer. A full buffer counts its own overflow.
+    /// </summary>
+    /// <param name="sessionNum">SDK SessionNum written into the event headers.</param>
+    public void Update(double time, ReadOnlySpan<int> surface, ReadOnlySpan<bool> onPitRoad, ReadOnlySpan<int> lap,
+        ReadOnlySpan<float> lapDistPct, double trackLengthMeters, PlayerPitInputs player, RaceEventBuffer? events,
+        int sessionNum = 0)
     {
         bool continuous = !double.IsNaN(_lastTime) && time >= _lastTime && time - _lastTime <= MaxUpdateGapSeconds;
         _lastTime = time;
         double tolerance = trackLengthMeters > 100 ? StillToleranceMeters / trackLengthMeters : StillToleranceLapFraction;
         int n = Math.Min(MaxCars, Math.Min(surface.Length, Math.Min(onPitRoad.Length, Math.Min(lap.Length, lapDistPct.Length))));
-        for (int i = 0; i < n; i++)
-            UpdateCar(i, time, continuous, surface[i], onPitRoad[i], lap[i], lapDistPct[i], tolerance, player);
+        _events = events;
+        _sessionNum = sessionNum;
+        _playerIdx = player.CarIdx;
+        try
+        {
+            for (int i = 0; i < n; i++)
+                UpdateCar(i, time, continuous, surface[i], onPitRoad[i], lap[i], lapDistPct[i], tolerance, player);
+        }
+        finally
+        {
+            _events = null;
+        }
     }
 
     private void UpdateCar(int i, double time, bool continuous, int s, bool onPitRoad, int lap, float pct,
@@ -174,7 +264,19 @@ public sealed class PitStateTracker
             if (towing) CountTowOrReset(i);
             if (_seen[i] && continuous && _phase[i] is PitPhase.OnTrack or PitPhase.PitEntry)
                 _leftWorldFromTrack[i] = true;
-            if (_inVisit[i]) EndVisit(i);
+            if (_inVisit[i])
+            {
+                if (_rcOpen[i])
+                {
+                    // Left the world during the visit: the garage, unless this visit is a tow / reset (07 §4.1)
+                    bool tow = towing || _rcType[i] == RcTowOrReset;
+                    if (towing) _towPending[i] = false; // this tow belongs to the visit just closed
+                    if (!continuous) _rcQuality[i] |= EventQuality.AfterGap;
+                    CompleteVisit(i, tow ? VisitKind.TowOrReset : VisitKind.Garage, time, exited: false,
+                        exitTime: double.NaN, exitPct: double.NaN, exitLap: 0, EventQuality.None);
+                }
+                EndVisit(i);
+            }
             _justExited[i] = false;
             _phase[i] = towing ? PitPhase.Tow : PitPhase.Garage;
             _seen[i] = true;
@@ -190,7 +292,13 @@ public sealed class PitStateTracker
             _leftWorldFromTrack[i] = false;
             _seen[i] = true;
             _justExited[i] = false;
-            if (pitRoad) StartVisit(i, fromTrack: false);
+            if (pitRoad)
+            {
+                StartVisit(i, fromTrack: false);
+                // Back in the box after a counted tow / reset: a numbered tow-or-reset visit. A plain return from
+                // the garage (nothing counted) is not a visit (07 §4.1).
+                if (_towPending[i]) OpenVisit(i, RcTowOrReset, time, lap, pct, EventQuality.None);
+            }
             else if (double.IsNaN(_stintStartTime[i])) _stintStartTime[i] = time;
         }
         else if (pitRoad && !_inVisit[i])
@@ -198,14 +306,23 @@ public sealed class PitStateTracker
             // In the box one update after being on the track: a reset (nobody drives down pit road that fast)
             bool teleport = inBox && continuous;
             if (teleport) CountTowOrReset(i);
-            StartVisit(i, fromTrack: continuous && !teleport);
+            bool fromTrack = continuous && !teleport;
+            StartVisit(i, fromTrack);
+            if (fromTrack) OpenVisit(i, RcFromTrack, time, lap, pct, EventQuality.None);
+            else if (_towPending[i]) OpenVisit(i, RcTowOrReset, time, lap, pct, EventQuality.None);
+            else if (!continuous)
+                OpenVisit(i, RcEntryInGap, time, lap, pct, EventQuality.AfterGap | EventQuality.Partial); // entry missed
         }
 
         if (_inVisit[i])
         {
+            if (!continuous && _rcOpen[i]) _rcQuality[i] |= EventQuality.AfterGap;
             if (!continuous && !pitRoad)
             {
                 // The exit happened in an update gap: we do not know whether the car stopped, so nothing is counted
+                if (_rcOpen[i])
+                    CompleteVisit(i, _rcType[i] == RcTowOrReset ? VisitKind.TowOrReset : VisitKind.Unknown, time,
+                        exited: true, exitTime: time, exitPct: PctOrNaN(pct), exitLap: lap, EventQuality.AfterGap);
                 EndVisit(i);
                 StartStint(i, lap, time);
             }
@@ -214,12 +331,14 @@ public sealed class PitStateTracker
                 _offPitRoadSince[i] = double.NaN;
                 if (!_inBox[i] || !continuous)
                 {
+                    CloseStillRun(i); // a gap in the box ends the interval before it
                     _inBox[i] = true;
                     _stillSince[i] = time;
                     _stillPct[i] = pct;
                 }
                 else if (pct >= 0f && (_stillPct[i] < 0 || LapDistance(pct, _stillPct[i]) > stillTolerance))
                 {
+                    CloseStillRun(i);
                     _stillSince[i] = time; // rolling: standing still starts over
                     _stillPct[i] = pct;
                 }
@@ -229,12 +348,24 @@ public sealed class PitStateTracker
                 {
                     _visitStopped[i] = true;
                     if (_visitFromTrack[i]) _stops[i]++;
+                    if (_rcOpen[i]) StallReached(i, lap);
+                }
+                if (_rcOpen[i])
+                {
+                    _stillRun[i] = still;
+                    if (still >= MinStopSeconds) _stallEnd[i] = time;
                 }
                 if (_visitStopped[i] && _visitFromTrack[i] && still >= MinStopSeconds) _lastStopSeconds[i] = still;
                 _phase[i] = isPlayer && player.ServiceActive ? PitPhase.PitService : PitPhase.PitStall;
             }
             else
             {
+                if (_inBox[i])
+                {
+                    // Left the box area: the standing still is over
+                    CloseStillRun(i);
+                    WriteStallLeft(i, EventQuality.None);
+                }
                 _inBox[i] = false;
                 _phase[i] = _visitStopped[i] ? PitPhase.PitExit : PitPhase.PitLane;
                 if (pitRoad) _offPitRoadSince[i] = double.NaN;
@@ -244,6 +375,7 @@ public sealed class PitStateTracker
                     {
                         _offPitRoadSince[i] = time;
                         _offPitRoadLap[i] = lap;
+                        _offPitRoadPct[i] = PctOrNaN(pct);
                     }
                     if (time - _offPitRoadSince[i] >= ExitConfirmSeconds) FinishVisit(i);
                 }
@@ -256,6 +388,7 @@ public sealed class PitStateTracker
             {
                 _justExited[i] = false;
                 _returnEpisode[i] = false; // driving on the track again
+                _towPending[i] = false;
             }
             _phase[i] = s == SurfaceApproachingPits
                 ? (_justExited[i] ? PitPhase.PitExit : PitPhase.PitEntry)
@@ -283,6 +416,18 @@ public sealed class PitStateTracker
         }
         int lap = _offPitRoadLap[i];
         double time = _offPitRoadSince[i];
+        if (_rcOpen[i])
+        {
+            // Same classification as above; a visit whose entry was missed stays unclassified
+            VisitKind kind = _rcType[i] switch
+            {
+                RcFromTrack => _visitStopped[i] ? VisitKind.Stop : VisitKind.DriveThrough,
+                RcTowOrReset => VisitKind.TowOrReset,
+                _ => VisitKind.Unknown,
+            };
+            CompleteVisit(i, kind, time, exited: true, exitTime: time, exitPct: _offPitRoadPct[i], exitLap: lap,
+                EventQuality.None);
+        }
         EndVisit(i);
         _justExited[i] = true;
         StartStint(i, lap, time);
@@ -303,6 +448,7 @@ public sealed class PitStateTracker
         _returnEpisode[i] = true;
         _towsOrResets[i]++;
         _lastVisit[i] = PitVisitKind.TowOrReset;
+        _towPending[i] = true; // the next numbered visit that is not driven in is this tow / reset
     }
 
     private void StartVisit(int i, bool fromTrack)
@@ -323,5 +469,128 @@ public sealed class PitStateTracker
         _serviceSeen[i] = false;
         _inBox[i] = false;
         _offPitRoadSince[i] = double.NaN;
+    }
+
+    // ---------------------------------------------------------------- Race Control visit record (PIT-01)
+
+    private static double PctOrNaN(double pct) => pct >= 0 ? pct : double.NaN;
+
+    private void ClearStall(int i)
+    {
+        _stallStart[i] = _stallEnd[i] = _stallPct[i] = double.NaN;
+        _stillClosed[i] = _stillRun[i] = 0;
+        _stallLap[i] = 0;
+        _stallLeftWritten[i] = false;
+    }
+
+    private double StationarySum(int i) => _stillClosed[i] + (_stillRun[i] >= MinStopSeconds ? _stillRun[i] : 0);
+
+    /// <summary>Ends the current interval of standing still; it counts towards S only if it lasted MinStopSeconds.</summary>
+    private void CloseStillRun(int i)
+    {
+        if (_rcOpen[i] && _stillRun[i] >= MinStopSeconds) _stillClosed[i] += _stillRun[i];
+        _stillRun[i] = 0;
+    }
+
+    /// <summary>Own car: the box is measured (PlayerCarInPitStall / PitstopActive); rivals: inferred from standing still (07 §4.1).</summary>
+    private StallDetection StallKind(int i) => !_visitStopped[i] ? StallDetection.Unknown
+        : i == _playerIdx ? StallDetection.OwnStallMeasured : StallDetection.StationaryInferred;
+
+    private ValueOrigin StallOrigin(int i) => i == _playerIdx ? ValueOrigin.Measured : ValueOrigin.Observed;
+
+    private void OpenVisit(int i, byte type, double time, int lap, double pct, EventQuality quality)
+    {
+        _visitNumber[i]++;
+        _rcOpen[i] = true;
+        _rcType[i] = type;
+        _rcQuality[i] = quality;
+        _towPending[i] = false; // a pending tow / reset is either this visit or superseded by a drive-in
+        _entryTime[i] = time;
+        _entryPct[i] = PctOrNaN(pct);
+        _entryLap[i] = lap;
+        ClearStall(i);
+        _exitTime[i] = _exitPct[i] = double.NaN;
+        _exitLap[i] = 0;
+        WriteTransition(i, RaceEventKind.PitEntered, time, ValueOrigin.Observed, quality, new PitTransitionPayload
+        {
+            VisitNumber = _visitNumber[i], Lap = lap, LapDistPct = _entryPct[i],
+        });
+    }
+
+    private void StallReached(int i, int lap)
+    {
+        _stallStart[i] = _stillSince[i];
+        _stallPct[i] = PctOrNaN(_stillPct[i]);
+        _stallLap[i] = lap;
+        WriteTransition(i, RaceEventKind.PitStallReached, _stallStart[i], StallOrigin(i), _rcQuality[i],
+            new PitTransitionPayload { VisitNumber = _visitNumber[i], Lap = lap, LapDistPct = _stallPct[i], Stall = StallKind(i) });
+    }
+
+    /// <summary>Once per numbered visit that stood still: at the end of the last interval of standing still.</summary>
+    private void WriteStallLeft(int i, EventQuality extra)
+    {
+        if (!_rcOpen[i] || !_visitStopped[i] || _stallLeftWritten[i]) return;
+        _stallLeftWritten[i] = true;
+        WriteTransition(i, RaceEventKind.PitStallLeft, _stallEnd[i], StallOrigin(i), _rcQuality[i] | extra,
+            new PitTransitionPayload
+            {
+                VisitNumber = _visitNumber[i], Lap = _stallLap[i], LapDistPct = _stallPct[i], Stall = StallKind(i),
+                StationarySeconds = StationarySum(i),
+            });
+    }
+
+    /// <summary>
+    /// Closes the numbered visit: PitStallLeft (if not written yet), PitExited (if the car left pit road rather than the
+    /// world), PitVisitCompleted. Λ only when both entry and exit were observed; R_sec and LL are left to the extractor
+    /// (TEL-03, RaceTimingTracker.TryCleanPassSeconds).
+    /// </summary>
+    private void CompleteVisit(int i, VisitKind kind, double time, bool exited, double exitTime, double exitPct,
+        int exitLap, EventQuality extra)
+    {
+        CloseStillRun(i);
+        EventQuality quality = _rcQuality[i] | extra;
+        WriteStallLeft(i, extra);
+        _exitTime[i] = exitTime;
+        _exitPct[i] = exitPct;
+        _exitLap[i] = exitLap;
+        if (exited)
+            WriteTransition(i, RaceEventKind.PitExited, exitTime, ValueOrigin.Observed, quality,
+                new PitTransitionPayload { VisitNumber = _visitNumber[i], Lap = exitLap, LapDistPct = exitPct });
+
+        bool lane = exited && (quality & (EventQuality.AfterGap | EventQuality.Partial)) == 0;
+        if (_events is { } events)
+        {
+            var payload = new PitVisitCompletedPayload
+            {
+                VisitNumber = _visitNumber[i],
+                Kind = kind,
+                Stall = StallKind(i),
+                EntryTime = _entryTime[i],
+                EntryLapPct = _entryPct[i],
+                EntryLap = _entryLap[i],
+                StallStart = _stallStart[i],
+                StallEnd = _stallEnd[i],
+                StationarySeconds = StationarySum(i),
+                ExitTime = exitTime,
+                ExitLapPct = exitPct,
+                ExitLap = exitLap,
+                LaneSeconds = lane ? exitTime - _entryTime[i] : double.NaN,
+            };
+            // Own car: stall, tow timer and garage are SDK values; the rest is observed (07 §4.1)
+            var origin = i == _playerIdx && kind is VisitKind.Stop or VisitKind.TowOrReset or VisitKind.Garage
+                ? ValueOrigin.Measured : ValueOrigin.Observed;
+            var draft = RaceEventDraft.Create(RaceEventKind.PitVisitCompleted, time, _sessionNum, -1, i, origin, quality, in payload);
+            events.TryAdd(in draft);
+        }
+        _rcOpen[i] = false;
+        _rcType[i] = RcNone;
+    }
+
+    private void WriteTransition(int i, RaceEventKind kind, double time, ValueOrigin origin, EventQuality quality,
+        in PitTransitionPayload payload)
+    {
+        if (_events is not { } events) return;
+        var draft = RaceEventDraft.Create(kind, time, _sessionNum, -1, i, origin, quality, in payload);
+        events.TryAdd(in draft);
     }
 }
