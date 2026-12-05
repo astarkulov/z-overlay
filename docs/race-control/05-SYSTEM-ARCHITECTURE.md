@@ -358,7 +358,8 @@ Core/RaceControl/
                ValueOrigin.cs (+ Freshness), RaceEventBuffer.cs, IRaceEventChannel.cs, Views.cs,
                LiveRaceSample.cs, Commands.cs, HistoryState.cs (RaceHistoryState и сущности),
                StrategySnapshot.cs, RaceControlFrame.cs (+ RowModel);
-               Advanced: AdvancedStrategy.cs; Hardening: Persistence.cs, Playback.cs
+               Persistence.cs (MVP, поправка A; расширяется в Hardening);
+               Advanced: AdvancedStrategy.cs; Hardening: Playback.cs
   Extraction/  RaceEventChannel.cs, PendingLapTable.cs, ReplayModeDetector.cs, RaceEventExtractor.cs,
                LiveRaceSampleBuilder.cs
   History/     Reducers/*.cs, CanonicalHash.cs, TimelineRouter.cs, HistoryEngine.cs
@@ -385,10 +386,15 @@ tests/ApexHUD.Tests/RaceControl/<Область>/…   tests/ApexHUD.Tests/Compl
 ```csharp
 public interface IRaceEventChannel            // писатель — поток телеметрии, читатель — поток истории
 {
-    bool TryWrite(in RaceEventDraft draft);   // никогда не блокирует
+    bool TryWrite(in RaceEventDraft draft);   // никогда не блокирует; ставит ExtractorSeq
+    void AccountDropped(int count, double fromSessionTime, double toSessionTime); // переполнение буфера кадра (§7.5)
+    void BeginGeneration(long sourceGeneration); // закрывает накопленный разрыв в старом поколении (§7.5)
+    void Complete();                          // накопленный разрыв отдаётся в обход кольца (§7.5)
     int Drain(Span<RaceEventDraft> into);     // только поток истории
+    bool TryTakeFinalGap(out AccumulatedGap gap);
     WaitHandle DataAvailable { get; }
-    long DroppedTotal { get; }
+    ulong DroppedTotal { get; }               // u64 (поправка C)
+    RaceEventChannelState State { get; }      // точная форма — Core/RaceControl/Contracts/IRaceEventChannel.cs (CORE-01)
 }
 
 public interface IHistoryView                 // для стратегии, компоновщика, UI

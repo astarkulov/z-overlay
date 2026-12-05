@@ -131,7 +131,7 @@ Race Control — отдельное полноэкранное окно ApexHUD 
 |---|---|---|
 | Сборка Release `-warnaserror` и 532 теста фазы 2 | PASSED | [01 §1](01-PHASE2-INTEGRATION.md) |
 | Мутации и визуальные снимки фазы 2 | NOT RUN | [01 §1](01-PHASE2-INTEGRATION.md) |
-| Аудит кода v1.4.0 на запрещённые механизмы | PASSED — чтением кода; автоматического гейта ещё нет (COMP-01) | [02 §4](02-IRACING-COMPLIANCE.md) |
+| Аудит кода v1.4.0 на запрещённые механизмы | PASSED — чтением кода; с 2026-12-06 автоматический гейт C-01…C-10 (без C-06) в `tests/ApexHUD.Tests/Compliance/` зелёный (COMP-01) | [02 §4](02-IRACING-COMPLIANCE.md) |
 | Журнал против SQLite: запись, чтение, убийство процесса, испорченный хвост | PASSED на одной машине; потеря питания — NOT RUN | [06 §1.1](06-DATA-MODEL-AND-STORAGE.md) |
 | Оракулы E1–E9 пересчитаны независимым скриптом | PASSED: все числа совпали с 07 | `tools/Verify-Oracles.ps1`, [07 §12](07-STRATEGY-MATHEMATICS.md) |
 | Граф работ: поля, циклы, владение, пересечения файлов, ссылки | PASSED | `tools/Test-Workflow.ps1` |

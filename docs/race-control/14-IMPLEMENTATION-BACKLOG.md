@@ -792,9 +792,9 @@ PitStateTracker пишет переходы визита в буфер кадр�
 Устойчивые ID гонки, атомарный манифест и восстановление свёрткой журнала без чекпоинтов (поправка A).
 
 - **Входы:** [06 §2](06-DATA-MODEL-AND-STORAGE.md), [06 §8.2](06-DATA-MODEL-AND-STORAGE.md), [06 §10](06-DATA-MODEL-AND-STORAGE.md), [06 §14](06-DATA-MODEL-AND-STORAGE.md), [05 §13](05-SYSTEM-ARCHITECTURE.md)
-- **Создаёт:** `Core/RaceControl/Storage/RaceManifest.cs`, `Core/RaceControl/Storage/Recovery.cs`, `Core/RaceControl/Storage/RaceDirectory.cs`, `tests/ApexHUD.Tests/RaceControl/Storage/ManifestTests.cs`, `tests/ApexHUD.Tests/RaceControl/Storage/RecoveryMvpTests.cs`
+- **Создаёт:** `Core/RaceControl/Storage/RaceManifestFile.cs`, `Core/RaceControl/Storage/Recovery.cs`, `Core/RaceControl/Storage/RaceDirectory.cs`, `tests/ApexHUD.Tests/RaceControl/Storage/ManifestTests.cs`, `tests/ApexHUD.Tests/RaceControl/Storage/RecoveryMvpTests.cs`
 - **Меняет:** —
-- **Выходы:** RaceManifest (атомарная запись), RaceDirectory (каталог 06 §2), Recovery.RecoverActive → события целых пакетов + разрыв ProcessRestart
+- **Выходы:** RaceManifestFile — атомарная запись контрактного RaceManifest (имя файла без столкновения с Contracts.RaceManifest), RaceDirectory (каталог 06 §2), Recovery.RecoverActive → события целых пакетов + разрыв ProcessRestart
 - **Тесты:** T-STOR-13, T-STOR-14, T-STOR-15
 - **Критерии приёмки:** AC-M-20
 - **Риски:** R-05
@@ -1129,6 +1129,7 @@ Race Control работает внутри ApexHUD: хост потоков, н�
 - **Риски:** R-12
 
 Готово, когда:
+- C-04 ловит и конструктор new EventWaitHandle(..., "…IRSDK…"); C-10 разбирает и секцию [Code] установщика (RegWrite*); метод IL-скана C-07 и C-09 и более строгие проверки COMP-01 описаны в 02 §7.1 (замечания проверки COMP-01)
 - детектор заявлений ComplianceText ловит и формы «ApexHUD безопасен», «your account is safe», «approved for use in iRacing» (замечание проверки COMP-03)
 - C-01…C-10 зелёные
 - нет команд в iRacing, сети, новых P/Invoke, новых мест записи файлов
@@ -1310,6 +1311,7 @@ flowchart LR
 - **Риски:** R-09
 
 Готово, когда:
+- инвариант TimelineInfo: Status = Incomplete ⇔ IncompleteReason задан, с тестом (замечание проверки CORE-01)
 - прогноз — центр и огибающая, без поля вероятности
 - WhatIfAssumptions, RejoinPrediction, UndercutTable (m = 1…3), ExplanationContribution
 - серии графиков в кадре
@@ -1329,7 +1331,7 @@ flowchart LR
 - **Создаёт:** `Core/RaceControl/Strategy/FinishModel.cs`, `tests/ApexHUD.Tests/RaceControl/Strategy/FinishModelTests.cs`
 - **Меняет:** `Core/RaceControl/Strategy/StrategyEngine.cs`
 - **Выходы:** FinishPrediction в StrategySnapshot
-- **Тесты:** T-MATH-15…18, E5 литералами, сверка с RaceEndModel без остановок (оракул г)
+- **Тесты:** E11, E12, E13 литералами (07 §13, П3, П4, П11), T-MATH-15…18, E5 литералами, сверка с RaceEndModel без остановок (оракул г)
 - **Критерии приёмки:** AC-A-01, AC-A-02
 - **Риски:** —
 
@@ -1824,7 +1826,7 @@ flowchart LR
 
 - **Входы:** [06 §7](06-DATA-MODEL-AND-STORAGE.md), [06 §8](06-DATA-MODEL-AND-STORAGE.md), [11 §2 (B-06, B-14)](11-PERFORMANCE-ARCHITECTURE.md), [06 §14](06-DATA-MODEL-AND-STORAGE.md)
 - **Создаёт:** `Core/RaceControl/Storage/Checkpoints.cs`, `tests/ApexHUD.CrashHelper/ApexHUD.CrashHelper.csproj`, `tests/ApexHUD.CrashHelper/Program.cs`, `tests/ApexHUD.Tests/RaceControl/Storage/CheckpointTests.cs`, `tests/ApexHUD.Tests/RaceControl/Storage/CrashRecoveryTests.cs`
-- **Меняет:** `Core/RaceControl/Storage/RaceManifest.cs`, `Core/RaceControl/Storage/Recovery.cs`, `tests/ApexHUD.Tests/ApexHUD.Tests.csproj`, `ApexHUD.sln`
+- **Меняет:** `Core/RaceControl/Storage/RaceManifestFile.cs`, `Core/RaceControl/Storage/Recovery.cs`, `tests/ApexHUD.Tests/ApexHUD.Tests.csproj`, `ApexHUD.sln`
 - **Чужие файлы:** `tests/ApexHUD.Tests/ApexHUD.Tests.csproj` (владелец QA: ссылка на помощник сбоя; у QA нет правок csproj в Hardening); `ApexHUD.sln` (владелец INT: CI собирает решение и запускает тесты с --no-build)
 - **Выходы:** Checkpoints, RaceManifest, Recovery
 - **Тесты:** T-STOR-03…06, SC-17, T-STOR-16
