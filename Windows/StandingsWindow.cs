@@ -281,12 +281,12 @@ public sealed class StandingsWindow : OverlayWindowBase
         var s = snap.Session;
         _trackVal.Text = s.TrackName;
         _sessCap.Text = string.IsNullOrWhiteSpace(s.SessionType) ? "SESSION" : s.SessionType.ToUpperInvariant();
-        _sessVal.Text = FormatHelpers.FormatTimeRemaining(s.TimeRemainingSeconds);
-        _lapVal.Text = s.TotalLaps > 0 ? $"{s.CurrentLap} / {s.TotalLaps}" : $"{s.CurrentLap}";
+        _sessVal.Text = snap.IsConnected ? FormatHelpers.FormatSessionRemaining(s) : "--";
+        _lapVal.Text = !snap.IsConnected ? "--" : s.TotalLaps > 0 ? $"{s.CurrentLap} / {s.TotalLaps}" : $"{s.CurrentLap}";
 
         if (snap.Standings.Count == 0)
         {
-            _emptyText.Text = snap.IsConnected ? "Waiting for grid..." : "Waiting for iRacing session...";
+            _emptyText.Text = snap.IsConnected ? "Waiting for grid..." : LabTheme.EmptyStateText(snap);
             if (_bodyPanel.Children.Count != 1 || _bodyPanel.Children[0] != _emptyText)
             {
                 _bodyPanel.Children.Clear();
@@ -551,7 +551,7 @@ public sealed class StandingsWindow : OverlayWindowBase
         v.NameText.Text = string.IsNullOrWhiteSpace(group.ClassName) ? "CLASS" : group.ClassName.ToUpperInvariant();
         v.NameText.Foreground = colorBrush;
         string sof = group.Sof > 0 ? $"SOF {FormatHelpers.FormatIRating(group.Sof)}  ·  " : "";
-        v.MetaText.Text = $"{sof}{group.TotalDrivers} CARS";
+        v.MetaText.Text = $"{sof}{group.TotalDrivers} {(group.TotalDrivers == 1 ? "CAR" : "CARS")}";
     }
 
     private DriverRowVisual GetOrCreateDriverRow(int carIdx)
@@ -768,7 +768,7 @@ public sealed class StandingsWindow : OverlayWindowBase
         if (Settings.ShowStandingsIRating)
         {
             rv.IrText.Text = FormatHelpers.FormatIRating(d.IRating);
-            bool showDeltaIr = Settings.ShowStandingsDeltaIR && isRace && d.ProjectedIRDelta != 0;
+            bool showDeltaIr = Settings.ShowStandingsDeltaIR && isRace && d.HasIRDelta && d.ProjectedIRDelta != 0;
             rv.IrDeltaText.Visibility = showDeltaIr ? Visibility.Visible : Visibility.Collapsed;
             if (showDeltaIr)
             {
@@ -779,7 +779,13 @@ public sealed class StandingsWindow : OverlayWindowBase
 
         bool interval = Settings.ShowStandingsInterval;
         float gapVal = interval ? d.IntervalSeconds : d.GapToLeaderSeconds;
-        if (d.ClassPosition == 1)
+        if (!d.HasGap && d.ClassPosition != 1)
+        {
+            // No timing yet (pre-start / no lap): an honest "--", never a fake +0.0
+            rv.GapText.Text = "--";
+            rv.GapText.Foreground = LabTheme.Muted;
+        }
+        else if (d.ClassPosition == 1)
         {
             rv.GapText.Text = isRace ? "LEADER" : (d.BestLapSeconds > 10f ? "P1" : "--");
             rv.GapText.Foreground = d.IsPlayer ? LabTheme.Text : LabTheme.Gold;

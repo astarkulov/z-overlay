@@ -18,10 +18,13 @@ public sealed class YamlDriverMeta
     public int CarClassId { get; set; }
     public string CarClassShortName { get; set; } = "CLASS";
     public string CarClassColorHex { get; set; } = "#F5A623";
-    public float CarClassEstLapTime { get; set; } = 100f;
-    public int IRating { get; set; } = 1350;
-    public string LicString { get; set; } = "R 2.50";
-    public string LicColorHex { get; set; } = "#EF4444";
+    public float CarClassEstLapTime { get; set; }
+    public string TeamName { get; set; } = "";
+    public int UserId { get; set; }
+    /// <summary>0 = unknown (AI, hidden, not provided). Never substitute a made-up rating.</summary>
+    public int IRating { get; set; }
+    public string LicString { get; set; } = "";
+    public string LicColorHex { get; set; } = "#6B7280";
 }
 
 public sealed class YamlSessionResult
@@ -37,16 +40,25 @@ public sealed class YamlSessionResult
 public sealed class YamlSessionMeta
 {
     public string TrackDisplayName { get; set; } = "iRacing";
-    public float TrackLengthMeters { get; set; } = 5000f;
-    public int IncidentLimit { get; set; } = 17;
+    /// <summary>0 = unknown.</summary>
+    public float TrackLengthMeters { get; set; }
+    public int TrackId { get; set; }
+    public string TrackConfigName { get; set; } = "";
+    public int SessionId { get; set; }
+    public int SubSessionId { get; set; }
+    public bool IsTeamRacing { get; set; }
+    /// <summary>0 = unlimited / unknown.</summary>
+    public int IncidentLimit { get; set; }
     public int DriverCarIdx { get; set; } = -1;
-    public float DriverCarFuelMaxLtr { get; set; } = 100f;
+    /// <summary>0 = unknown.</summary>
+    public float DriverCarFuelMaxLtr { get; set; }
     /// <summary>Tank restriction (BoP / series rules), fraction 0..1 of DriverCarFuelMaxLtr.</summary>
     public float DriverCarMaxFuelPct { get; set; } = 1f;
     public float DriverCarSLFirstRpm { get; set; } = 6500f;
     public float DriverCarSLShiftRpm { get; set; } = 7800f;
     public float DriverCarSLBlinkRpm { get; set; } = 8200f;
-    public float DriverCarEstLapTime { get; set; } = 100f;
+    /// <summary>0 = unknown.</summary>
+    public float DriverCarEstLapTime { get; set; }
     public Dictionary<int, string> SessionTypesByNum { get; } = new();
     public Dictionary<int, Dictionary<int, YamlSessionResult>> SessionResultsByNum { get; } = new();
     public Dictionary<int, YamlDriverMeta> DriversByIdx { get; } = new();
@@ -133,7 +145,20 @@ public static class IRacingYamlParser
                         case "TrackLength":
                             meta.TrackLengthMeters = ParseTrackLengthMeters(v);
                             break;
-                        case "WeekendOptions":
+                        case "TrackID":
+                            if (int.TryParse(v, out int tid)) meta.TrackId = tid;
+                            break;
+                        case "TrackConfigName":
+                            meta.TrackConfigName = Unquote(v);
+                            break;
+                        case "SessionID":
+                            if (int.TryParse(v, out int sid)) meta.SessionId = sid;
+                            break;
+                        case "SubSessionID":
+                            if (int.TryParse(v, out int ssid)) meta.SubSessionId = ssid;
+                            break;
+                        case "TeamRacing":
+                            meta.IsTeamRacing = v.Trim() == "1";
                             break;
                         case "IncidentLimit":
                             if (int.TryParse(v, out int lim) && lim > 0) meta.IncidentLimit = lim;
@@ -316,6 +341,12 @@ public static class IRacingYamlParser
                         case "CarClassEstLapTime":
                             if (TryParseFloat(dv, out float est) && est > 10f) currentDriver.CarClassEstLapTime = est;
                             break;
+                        case "TeamName":
+                            currentDriver.TeamName = Unquote(dv);
+                            break;
+                        case "UserID":
+                            if (int.TryParse(dv, out int uid)) currentDriver.UserId = uid;
+                            break;
                         case "IRating":
                             if (int.TryParse(dv, out int ir) && ir > 0) currentDriver.IRating = ir;
                             break;
@@ -394,9 +425,9 @@ public static class IRacingYamlParser
     private static float ParseTrackLengthMeters(string s)
     {
         var parts = s.Split(' ', StringSplitOptions.RemoveEmptyEntries);
-        if (parts.Length == 0) return 5000f;
+        if (parts.Length == 0) return 0f;
         if (!float.TryParse(parts[0], NumberStyles.Float, CultureInfo.InvariantCulture, out float val))
-            return 5000f;
+            return 0f;
         if (parts.Length > 1 && parts[1].StartsWith("mi", StringComparison.OrdinalIgnoreCase))
             return val * 1609.344f;
         return val * 1000f;
@@ -423,8 +454,8 @@ public static class IRacingYamlParser
         // e.g. "A 4.99" -> "A 4.9"
         var parts = lic.Split(' ', StringSplitOptions.RemoveEmptyEntries);
         if (parts.Length >= 2 && float.TryParse(parts[1], NumberStyles.Float, CultureInfo.InvariantCulture, out float sr))
-            return $"{parts[0]} {Math.Floor(sr * 100f + 0.5f) / 100f:0.00}"; // iRacing shows 2 decimals; never round 4.99 up to 5.0
-        return string.IsNullOrWhiteSpace(lic) ? "R 2.5" : lic;
+            return string.Create(CultureInfo.InvariantCulture, $"{parts[0]} {Math.Floor(sr * 100f + 0.5f) / 100f:0.00}"); // never culture-dependent, never rounds 4.99 up
+        return lic.Trim();
     }
 
     public static string AbbreviateName(string fullName)

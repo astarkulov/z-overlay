@@ -84,23 +84,41 @@ public sealed class InputTelemetry
 public sealed class FuelTelemetry
 {
     public float FuelLevelLiters { get; set; }
-    public float FuelMaxLiters { get; set; } = 100f;
+    /// <summary>Usable tank (series restriction applied). 0 when unknown — check <see cref="HasTankCapacity"/>.</summary>
+    public float FuelMaxLiters { get; set; }
+    public bool HasTankCapacity { get; set; }
     public float FuelPct { get; set; }
     public float LastLapBurn { get; set; }
     public float AvgLapBurn { get; set; }
+    public float MinLapBurn { get; set; }
     public float MaxLapBurn { get; set; }
+    /// <summary>Burn per lap actually used for the prediction (depends on calc mode / confidence).</summary>
+    public float BurnUsed { get; set; }
+    public int CleanLaps { get; set; }
+    public FuelConfidence Confidence { get; set; }
     public float EstLapsOnFuel { get; set; }
     public float RaceLapsRemaining { get; set; }
+    /// <summary>True for timed races (laps remaining is derived from pace, not counted).</summary>
+    public bool RaceLapsRemainingIsEstimate { get; set; }
+    public bool IsTimedRace { get; set; }
     public float FuelToAddLiters { get; set; }
     public float FuelToAddMinLiters { get; set; }
     public float FuelToAddSafeLiters { get; set; }
     public float FuelSurplusLiters { get; set; }  // + surplus to end, - deficit
+    public float FuelAtFinishLiters { get; set; }
     public float EstRefuelSeconds { get; set; }
+    /// <summary>Stops still needed (−1 = unknown because the tank capacity is unknown).</summary>
     public int PitStopsRemaining { get; set; }
     public float TargetBurnPerLap { get; set; }
+    /// <summary>How much less per lap must be burned to finish without stopping (0 = no saving needed).</summary>
+    public float SaveNeededPerLap { get; set; }
     public bool IsLowFuel { get; set; }
     public bool IsPitWindowOpen { get; set; }
+    public bool PitRequired { get; set; }
+    /// <summary>At least one clean lap measured (confidence Low or Good).</summary>
     public bool HasReliableBurn { get; set; }
+    /// <summary>Any burn figure available (including a partial-lap estimate).</summary>
+    public bool HasBurnEstimate { get; set; }
 }
 
 public sealed class RelativeEntry
@@ -111,12 +129,14 @@ public sealed class RelativeEntry
     public CarBrand Brand { get; set; } = CarBrand.Unknown;
     public string DriverName { get; set; } = "";
     public string ClassColorHex { get; set; } = "#F5A623";
-    public string LicenseText { get; set; } = "A 3.5";
-    public string LicenseColorHex { get; set; } = "#2563EB";
+    public string LicenseText { get; set; } = "";
+    public string LicenseColorHex { get; set; } = "#6B7280";
     public int IRating { get; set; }
     public int ProjectedIRDelta { get; set; }     // race only, same estimate as Standings
     public bool HasIRDelta { get; set; }
     public float GapSeconds { get; set; }         // + ahead, - behind
+    /// <summary>False when the gap is a position-only fallback (EstTime unavailable).</summary>
+    public bool GapFromEstTime { get; set; } = true;
     public float LastLapSeconds { get; set; }
     public float PaceDeltaVsPlayerSec { get; set; } // + slower than you, - faster than you
     public bool HasPaceDelta { get; set; }
@@ -139,12 +159,16 @@ public sealed class StandingsEntry
     public int ClassId { get; set; }
     public string ClassName { get; set; } = "GT3";
     public string ClassColorHex { get; set; } = "#F5A623";
-    public string LicenseText { get; set; } = "A 3.5";
-    public string LicenseColorHex { get; set; } = "#2563EB";
+    public string LicenseText { get; set; } = "";
+    public string LicenseColorHex { get; set; } = "#6B7280";
     public int IRating { get; set; }
     public int ProjectedIRDelta { get; set; }
+    public bool HasIRDelta { get; set; }
     public float GapToLeaderSeconds { get; set; }
     public float IntervalSeconds { get; set; }    // gap to car directly ahead in class
+    /// <summary>False before timing exists (pre-start, no lap yet): show "--", not "+0.0".</summary>
+    public bool HasGap { get; set; }
+    public int LapsCompleted { get; set; }
     public int LapsDown { get; set; }
     public float LastLapSeconds { get; set; }
     public float BestLapSeconds { get; set; }
@@ -196,22 +220,68 @@ public sealed class SessionHeaderTelemetry
     public int CurrentLap { get; set; }
     public int TotalLaps { get; set; }
     public double TimeRemainingSeconds { get; set; }
+    /// <summary>False when iRacing reports an unlimited session clock (lap-limited race, practice without timer).</summary>
+    public bool HasTimeLimit { get; set; } = true;
     public int Incidents { get; set; }
-    public int IncidentLimit { get; set; } = 17;
+    /// <summary>0 = unlimited / unknown.</summary>
+    public int IncidentLimit { get; set; }
     public int OverallSof { get; set; }
-    public float TrackTempC { get; set; }
-    public float AirTempC { get; set; }
+    /// <summary>NaN when not available.</summary>
+    public float TrackTempC { get; set; } = float.NaN;
+    /// <summary>NaN when not available.</summary>
+    public float AirTempC { get; set; } = float.NaN;
     public bool IsWetTrack { get; set; }
     public SessionFlagMask Flags { get; set; }
+}
+
+/// <summary>Where the app is in its lifecycle with respect to the sim. Exactly one state at a time.</summary>
+public enum ConnectionState
+{
+    /// <summary>iRacing shared memory not found.</summary>
+    Disconnected = 0,
+    /// <summary>Shared memory open, waiting for the first fresh frame.</summary>
+    WaitingForTelemetry,
+    /// <summary>Frames stopped arriving (sim crashed / hung). Reconnecting; no stale data is shown.</summary>
+    Reconnecting,
+    /// <summary>In a session but not in the car (menus, loading, out of car).</summary>
+    InSession,
+    InGarage,
+    InPits,
+    OnTrack,
+    /// <summary>Spectator / watching another car through the camera.</summary>
+    Spectating,
+    Replay,
+    /// <summary>A frame could not be processed (logged). The previous good data is not shown.</summary>
+    ProcessingError
+}
+
+public sealed class PipelineDiagnostics
+{
+    public double BuildMicrosAvg { get; set; }
+    public double BuildMicrosMax { get; set; }
+    public long FramesProcessed { get; set; }
+    public long FramesSkippedDuplicate { get; set; }
+    public int Reconnects { get; set; }
+    public int ProcessingErrors { get; set; }
+    public double SourceFps { get; set; }
 }
 
 public sealed class TelemetrySnapshot
 {
     public bool IsConnected { get; set; }
+    /// <summary>True for every non-live source (classic demo, simulation, playback).</summary>
     public bool IsDemo { get; set; }
+    public Sdk.DataSourceKind Source { get; set; } = Sdk.DataSourceKind.Live;
+    /// <summary>Short label of the source (scenario or file name) for the mode indicator.</summary>
+    public string SourceLabel { get; set; } = "";
+    public ConnectionState State { get; set; } = ConnectionState.Disconnected;
     public bool IsOnTrack { get; set; }
     public bool IsDriving { get; set; }
+    /// <summary>Car the relative is centred on: the player while driving, otherwise the camera car.</summary>
+    public int FocusCarIdx { get; set; } = -1;
+    public int PlayerCarIdx { get; set; } = -1;
     public DateTime TimestampUtc { get; set; } = DateTime.UtcNow;
+    public PipelineDiagnostics? Diagnostics { get; set; }
 
     public SessionHeaderTelemetry Session { get; set; } = new();
     public InputTelemetry Inputs { get; set; } = new();

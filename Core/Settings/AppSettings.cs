@@ -33,6 +33,14 @@ public sealed class AppSettings
     public bool ShowOnlyWhenIRacingFocused { get; set; } = true;
     public bool AutoCheckUpdates { get; set; } = true;
 
+    // Offline data sources (used when DemoMode = true). Showcase = classic demo; Scenario = deterministic
+    // simulation through the real pipeline; Playback = recorded *.ahtel file.
+    public string DemoSource { get; set; } = "Showcase";
+    public string DemoScenario { get; set; } = "multiclass";
+    public string PlaybackFile { get; set; } = "";
+    /// <summary>Record live iRacing telemetry to %AppData%\ApexHUD\recordings (opt-in, ~100+ MB per hour).</summary>
+    public bool RecordLiveTelemetry { get; set; }
+
     // Appearance & Typography
     public string UiSkin { get; set; } = "IRacingNative"; // IRacingNative | ApexCarbon
     public double GlobalScale { get; set; } = DefaultGlobalScale();
@@ -95,8 +103,54 @@ public sealed class AppSettings
 
     public Dictionary<string, WidgetLayout> Widgets { get; set; } = CreateDefaultWidgets();
 
-    private static string SettingsPath =>
+    /// <summary>Playback / simulation speed multiplier for offline sources (0.25 .. 16).</summary>
+    public double SimulationSpeed { get; set; } = 1.0;
+
+    /// <summary>Settings file location. Overridable for tests.</summary>
+    public static string SettingsPath { get; set; } =
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "ApexHUD", "settings.json");
+
+    /// <summary>Set when the last <see cref="Load"/> found an unreadable file (it was backed up, defaults used).</summary>
+    public static string? LastLoadProblem { get; private set; }
+
+    /// <summary>Clamps every value into its valid range (protects against hand-edited or damaged files).</summary>
+    public void Sanitize()
+    {
+        static double Fin(double v, double def) => double.IsFinite(v) ? v : def;
+        GlobalScale = Math.Clamp(Fin(GlobalScale, 1.0), 0.6, 2.5);
+        HudFontScale = Math.Clamp(Fin(HudFontScale, 1.05), 0.75, 1.4);
+        BackgroundOpacity = Math.Clamp(Fin(BackgroundOpacity, 0.82), 0.0, 1.0);
+        FuelSafetyMarginLaps = Math.Clamp(Fin(FuelSafetyMarginLaps, 0.5), 0.0, 5.0);
+        SimulationSpeed = Math.Clamp(Fin(SimulationSpeed, 1.0), 0.25, 16.0);
+        RelativeCarsEachSide = Math.Clamp(RelativeCarsEachSide, 1, 6);
+        StandingsMaxRows = Math.Clamp(StandingsMaxRows, 4, 40);
+        if (FuelCalcMode is not ("Avg" or "Last" or "Max")) FuelCalcMode = "Avg";
+        if (DemoSource is not ("Showcase" or "Scenario" or "Playback")) DemoSource = "Showcase";
+        DemoScenario ??= "multiclass";
+        PlaybackFile ??= "";
+        // Only local .ahtel files: a settings file must not make the app open network (UNC) paths at start-up
+        if (PlaybackFile.StartsWith(@"\\", StringComparison.Ordinal) || PlaybackFile.StartsWith("//", StringComparison.Ordinal)
+            || (PlaybackFile.Length > 0 && !PlaybackFile.EndsWith(".ahtel", StringComparison.OrdinalIgnoreCase)))
+            PlaybackFile = "";
+        InputsGraphSeconds = Math.Clamp(Fin(InputsGraphSeconds, 3.5), 1.0, 12.0);
+        InputsGraphWidth = Math.Clamp(Fin(InputsGraphWidth, 240.0), 140.0, 460.0);
+        AllowedMonitorDevices ??= new List<string>();
+        Widgets ??= CreateDefaultWidgets();
+        foreach (var w in Widgets.Values)
+        {
+            if (w == null) continue;
+            w.Left = Fin(w.Left, 60);
+            w.Top = Fin(w.Top, 60);
+            w.Scale = Math.Clamp(Fin(w.Scale, 1.0), 0.4, 3.0);
+            w.Opacity = Math.Clamp(Fin(w.Opacity, 1.0), 0.25, 1.0);
+            w.AnchorX = Math.Clamp(w.AnchorX, 0, 2);
+            w.AnchorY = Math.Clamp(w.AnchorY, 0, 2);
+            w.AnchorGapX = Math.Max(0, Fin(w.AnchorGapX, 0));
+            w.AnchorGapY = Math.Max(0, Fin(w.AnchorGapY, 0));
+        }
+        foreach (var k in Widgets.Where(kv => kv.Value == null).Select(kv => kv.Key).ToList())
+            Widgets.Remove(k);
+    }
 
     private static double DefaultGlobalScale()
     {
@@ -218,20 +272,45 @@ public sealed class AppSettings
                     if (loaded.InputsGraphSeconds < 1.0 || loaded.InputsGraphSeconds > 12.0) loaded.InputsGraphSeconds = 3.5;
                     if (loaded.InputsGraphWidth < 140.0 || loaded.InputsGraphWidth > 460.0) loaded.InputsGraphWidth = 240.0;
 
+                    loaded.Widgets ??= new Dictionary<string, WidgetLayout>();
                     var defaults = CreateDefaultWidgets();
                     foreach (var kv in defaults)
                     {
-                        if (!loaded.Widgets.ContainsKey(kv.Key))
+                        if (!loaded.Widgets.TryGetValue(kv.Key, out var existing) || existing == null)
                             loaded.Widgets[kv.Key] = kv.Value;
                     }
                     if (!json.Contains("HideWhenNotDriving") && loaded.Widgets.TryGetValue("Inputs", out var inpLayout))
                         inpLayout.HideWhenNotDriving = true;
+                    loaded.Sanitize();
+                    LastLoadProblem = null;
                     return loaded;
                 }
+                BackupUnreadable("file contained JSON null");
             }
         }
-        catch { }
-        return new AppSettings();
+        catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException or NotSupportedException or InvalidOperationException)
+        {
+            // Never silently overwrite a damaged file: keep a copy for the user, then start from defaults
+            BackupUnreadable(ex.Message);
+        }
+        var fresh = new AppSettings();
+        fresh.Sanitize();
+        return fresh;
+    }
+
+    private static void BackupUnreadable(string reason)
+    {
+        LastLoadProblem = reason;
+        try
+        {
+            string backup = Path.Combine(Path.GetDirectoryName(SettingsPath)!, $"settings.corrupt-{DateTime.Now:yyyyMMdd-HHmmss}.json");
+            File.Copy(SettingsPath, backup, overwrite: true);
+            ApexHUD.Core.Diagnostics.Log.Error("Settings", $"settings.json unreadable ({reason}); backed up to {backup}, defaults loaded");
+        }
+        catch (Exception ex)
+        {
+            ApexHUD.Core.Diagnostics.Log.Error("Settings", $"settings.json unreadable ({reason}) and backup failed", ex);
+        }
     }
 
     public void Save()
@@ -248,6 +327,9 @@ public sealed class AppSettings
             File.WriteAllText(tmp, json);
             File.Move(tmp, SettingsPath, overwrite: true);
         }
-        catch { }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            ApexHUD.Core.Diagnostics.Log.Warn("Settings", "Saving settings failed: " + ex.Message);
+        }
     }
 }

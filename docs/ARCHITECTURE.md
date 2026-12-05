@@ -1,11 +1,10 @@
 # Z-Overlay (ApexHUD) — Архитектура и документация разработчика
 
-Этот документ содержит полное описание архитектуры, дизайн-системы, потоков данных и всех виджетов **Z-Overlay (ApexHUD)**, чтобы в любой новой сессии можно было мгновенно продолжить разработку без потери контекста.
+Этот документ описывает архитектуру, дизайн-систему, потоки данных и виджеты **Z-Overlay (ApexHUD)**, чтобы в любой новой сессии можно было продолжить разработку без потери контекста. Подробности телеметрии — в [TELEMETRY.md](TELEMETRY.md), тестов — в [TESTING.md](TESTING.md), производительности — в [PERFORMANCE.md](PERFORMANCE.md), ограничения — в [KNOWN_LIMITATIONS.md](KNOWN_LIMITATIONS.md).
 
 - **Репозиторий:** https://github.com/astarkulov/z-overlay (ветка `main`)
-- **Локальный путь проекта:** `C:\Users\Aktan\Documents\ApexHUD`
-- **Стек:** C# / .NET 10 LTS (`net10.0-windows`), WPF + минимальный WinForms (`NotifyIcon`, `Screen.AllScreens`), прямой бинарный ридер Shared Memory iRacing (`IRSDK`) — **0 внешних NuGet-зависимостей**.
-- **Текущая версия:** `v1.2.2`
+- **Стек:** C# / .NET 10 LTS (`net10.0-windows`), WPF + минимальный WinForms (`NotifyIcon`, `Screen.AllScreens`), прямой бинарный ридер Shared Memory iRacing (`IRSDK`). У приложения **0 NuGet-зависимостей**; тестовый проект использует только xUnit.
+- **Текущая версия:** `v1.3.0` (рабочая, не выпущена)
 
 ---
 
@@ -13,84 +12,74 @@
 
 ```text
 ApexHUD/
-├── ApexHUD.csproj                    # Target net6.0-windows, UseWPF + UseWindowsForms, Version, AppIcon
-├── App.xaml / App.xaml.cs            # Точка входа, Single-Instance Mutex + IPC, 60Hz->UI диспетчер, трей, crash.log
-├── Assets/ApexHUD.ico                # Иконка приложения и установщика
-├── Themes/MotorsportTheme.xaml       # Общие стили Control Hub (кнопки, слайдеры, тогглы, шрифты)
-│
+├── ApexHUD.csproj / ApexHUD.sln      # Приложение + тестовый проект tests/ApexHUD.Tests
+├── App.xaml / App.xaml.cs            # Точка входа, Single-Instance, диспетчер снапшотов -> UI, SafeUpdate (изоляция сбоев виджетов),
+│                                     # реакция на смену мониторов/сон, флаги --capture-screenshots / --capture-scenarios
 ├── Core/
-│   ├── Native/Win32.cs               # P/Invoke: WS_EX_TRANSPARENT|NOACTIVATE, RegisterHotKey, Foreground iRacing check, GetCursorPos
-│   ├── Settings/AppSettings.cs       # Модель настроек + загрузка/сохранение %AppData%\ApexHUD\settings.json
-│   ├── Updates/UpdateService.cs      # Автообновление в 1 клик через GitHub Releases API (установщик + portable)
-│   ├── Theme/LabTheme.cs             # Токены и билдеры дизайна «Lab» (чипы, ячейка позиции, полоска класса, теги PIT/OUT/OFF)
+│   ├── Native/Win32.cs               # P/Invoke: click-through, RegisterHotKey, фокус iRacing, GetCursorPos
+│   ├── Settings/AppSettings.cs       # Настройки + Sanitize() + бэкап повреждённого файла (settings.corrupt-*.json)
+│   ├── Updates/UpdateService.cs      # Автообновление через GitHub Releases
+│   ├── Theme/LabTheme.cs             # Токены дизайна «Lab», подписи состояний (StateLabel / ModeLabel / EmptyStateText)
 │   ├── Diagnostics/
-│   │   └── ScreenshotExporter.cs     # Флаг --capture-screenshots: рендер PNG и GIF89a (dirty-rect + NETSCAPE2.0)
+│   │   ├── Log.cs                    # Потокобезопасный файловый лог %AppData%\ApexHUD\apexhud.log (ротация 2 МБ, rate-limit)
+│   │   ├── ScreenshotExporter.cs     # --capture-screenshots: витрина для README (DemoTelemetryProvider)
+│   │   └── ScenarioScreenshots.cs    # --capture-scenarios: визуальный тест всех виджетов на данных симулятора
 │   └── Telemetry/
-│       ├── TelemetrySnapshot.cs      # Все DTO телеметрии (Session, Inputs, Fuel, Relative, Standings, Radar)
-│       ├── TelemetryService.cs       # Поток 60 Гц, бесшовное переключение Live IRSDK <-> Demo Mode
-│       ├── IRacingSdkReader.cs       # Прямое чтение Local\IRSDKMemMapFileName + IRSDKDataValidEvent
-│       ├── IRacingYamlParser.cs      # Парсер SessionInfo YAML (машины, классы, бренды, ResultsPositions)
-│       ├── DemoTelemetryProvider.cs  # 60 Гц симулятор мультикласса GT3+LMP2 в Спа (обгоны, радар, педали)
-│       ├── CornerSpeedTracker.cs     # Трекер 4 последних поворотов (T1..Tn) + снимок быстрого круга лидера класса
-│       ├── FuelTracker.cs            # Расчёт расхода (AVG 5L / LAST / MAX), фильтрация питов, матрица долива
-│       ├── IRatingEstimator.cs       # SOF и прогноз ±iR по формуле Elo iRacing
-│       ├── CarBrand.cs               # Enum + маппинг названий авто iRacing на 19+ брендов
-│       └── FormatHelpers.cs          # Форматирование времён, отрывов, iR (всегда InvariantCulture) + кэш FrozenBrush
-│
-├── Controls/                         # Лёгкие кастомные WPF-контролы (DrawingContext / zero-alloc)
-│   ├── CarBrandIcon.cs               # Векторные логотипы 19+ марок авто
-│   ├── HudMetricIcon.cs              # Векторные микро-иконки (флаг, кубок, секундомер, ключ, шина, молния и т.д.)
-│   ├── InputGraphCanvas.cs           # 60 FPS кольцевой буфер газа/тормоза/сцепления + вертикальные полосы ABS
-│   ├── ShiftLightBar.cs              # 12-сегментный LED шифт-бар с отсечкой
-│   ├── SteeringWheelVisual.cs        # Векторный индикатор угла руля
-│   └── RadarCanvas.cs                # Минималистичный RaceLab-радар (перекрестие, красные крылья, золотой полукруг сзади)
-│
-├── Windows/
-│   ├── OverlayWindowBase.cs          # Базовое окно виджета: click-through, drag, resize за край/угол, 3x3 snap, мультимонитор
-│   ├── StandingsWindow.cs            # Мультикласс Standings + пул строк + GPU-анимации обгонов и вспышек
-│   ├── RelativeWindow.cs             # Relative с SharedSizeGroup авто-шириной и темпом
-│   ├── InputsWindow.cs               # 100% модульный виджет педалей/графика/руля/электроники/4 поворотов
-│   ├── FuelWindow.cs                 # Стратегия топлива (AVG/LAST/MAX, MIN/ADD/SAFE, PIT FILL, SAVE)
-│   ├── RadarWindow.cs                # Обёртка радара + бейджи CAR LEFT / CAR RIGHT / 3 WIDE / REAR + автоскрытие
-│   └── HubWindow.xaml(.cs)           # Центр управления настройками + глобальный хоткей Ctrl+Shift+L
-│
-├── installer/
-│   ├── Z-Overlay.iss                 # Скрипт установщика Inno Setup 6
-│   └── build-installer.ps1           # PowerShell-обёртка для сборки установщика
-│
-└── docs/
-    ├── ARCHITECTURE.md               # Этот файл
-    ├── DEV_AND_RELEASE.md            # Сборка, генерация GIF, релиз на GitHub, грабли и бэклог
-    └── screenshots/                  # Превью PNG и анимированные GIF для README
+│       ├── Sdk/
+│       │   ├── TelemetryFrame.cs     # VarLayout (схема переменных irsdk) + TelemetryFrame (кадр, безопасное чтение по имени)
+│       │   └── ITelemetrySource.cs   # Абстракция источника: Live / Demo / Simulation / Playback
+│       ├── IRacingSdkReader.cs       # ТОЛЬКО IO: Local\IRSDKMemMapFileName + IRSDKDataValidEvent, tick, torn-frame retry
+│       ├── IRacingYamlParser.cs      # SessionInfo YAML: машины, классы, трасса, идентичность сессии; неизвестное = 0/""
+│       ├── SnapshotBuilder.cs        # Единый конвейер кадр -> TelemetrySnapshot (состояния, фокус, Standings, Relative, Fuel, Radar)
+│       ├── Engines/RelativeCalculator.cs # Чистая математика отрывов (мультикласс, S/F, fallback), покрыта тестами
+│       ├── FuelTracker.cs            # Статистика расхода по чистым кругам + уровни уверенности
+│       ├── TelemetryService.cs       # Рабочий поток: выбор источника, stall-детектор, reconnect с backoff, запись, диагностика
+│       ├── Replay/TelemetryRecording.cs  # .ahtel: TelemetryRecorder + TelemetryPlaybackSource
+│       ├── Simulation/RaceSimulator.cs   # Детерминированный симулятор гонки, пишет настоящие кадры формата irsdk
+│       ├── Simulation/ScenarioSource.cs  # ScenarioSource + ScenarioLibrary (13 сценариев)
+│       ├── DemoTelemetryProvider.cs  # Статичная «витрина» для README (не проходит через конвейер)
+│       ├── CornerSpeedTracker.cs, IRatingEstimator.cs, CarBrand.cs, FormatHelpers.cs
+│       └── TelemetrySnapshot.cs      # DTO + ConnectionState + PipelineDiagnostics
+├── Controls/                         # Лёгкие WPF-контролы (DrawingContext)
+├── Windows/                          # OverlayWindowBase (+ бейдж источника данных) и виджеты, HubWindow
+├── tests/ApexHUD.Tests/              # 75 тестов: unit, property, сценарии, сервис, soak, perf
+├── installer/                        # Inno Setup
+└── docs/                             # AUDIT, ARCHITECTURE, TELEMETRY, TESTING, PERFORMANCE, KNOWN_LIMITATIONS, visual-tests/
 ```
 
 ---
 
-## 2. Поток данных (60 Гц -> UI)
+## 2. Поток данных
 
 ```mermaid
 flowchart LR
-    IR["iRacing Shared Memory (60 Hz)\nIRSDKMemMapFileName + YAML"] --> SDK["IRacingSdkReader"]
-    DEMO["DemoTelemetryProvider\n(60 Hz simulation)"] --> SVC["TelemetryService"]
-    SDK --> SVC
-    SVC -->|"SnapshotReady\n(background thread)"| APP["App.OnTelemetrySnapshot\n(Interlocked drop-stale-frame)"]
-    APP -->|"60 Hz"| INP["InputsWindow"]
-    APP -->|"60 Hz"| RAD["RadarWindow"]
-    APP -->|"~15 Hz"| REL["RelativeWindow"]
-    APP -->|"~15 Hz"| FUEL["FuelWindow"]
-    APP -->|"~15 Hz (внутри ~4 Hz)"| STD["StandingsWindow"]
-    APP -->|"~15 Hz"| HUB["HubWindow (статус)"]
+    IR["iRacing shared memory"] --> SDK["IRacingSdkReader (Live)"]
+    SIM["RaceSimulator / ScenarioSource (Simulation)"] --> SRC
+    PB["TelemetryPlaybackSource (.ahtel)"] --> SRC
+    SDK --> SRC{{"ITelemetrySource"}}
+    SRC -->|"TelemetryFrame + YAML"| SVC["TelemetryService (рабочий поток)"]
+    SVC -->|"Build()"| SB["SnapshotBuilder"]
+    SB --> SVC
+    SVC -->|"запись (опц.)"| REC["TelemetryRecorder"]
+    DEMO["DemoTelemetryProvider (витрина)"] --> SVC
+    SVC -->|"SnapshotReady"| APP["App: Interlocked, drop-stale"]
+    APP -->|"SafeUpdate 60 Гц"| W1["Inputs, Radar"]
+    APP -->|"SafeUpdate ~15 Гц"| W2["Relative, Fuel, Standings, Hub"]
 ```
 
-### Ключевые инварианты цикла
-- **Никаких блокировок UI-потока:** `App.OnTelemetrySnapshot` использует `Interlocked.Exchange` — если UI занят, старый кадр просто отбрасывается.
-- **Локаль чисел:** в `App.OnStartup` жёстко выставлены `Thread.CurrentThread.CurrentCulture`, `CurrentUICulture`, `DefaultThreadCurrentCulture`, `DefaultThreadCurrentUICulture` в `CultureInfo.InvariantCulture`. Все числа (`36.6 L`, `BB 54.4%`, `-0.24`, `▼0.4s`) всегда рендерятся с **точкой**, независимо от языка Windows.
-- **Защита от дублей (Single-Instance):** в `App.xaml.cs` используются `Mutex("Local\\ApexHUD_SingleInstance_Mutex_v1")` и два `EventWaitHandle` (`ShowHub` и `Quit`):
-  - повторный запуск той же сборки поднимает окно настроек уже запущенной копии;
-  - запуск новой сборки автоматически просит старую чисто закрыться (с fallback `Kill`), чтобы в трее никогда не было двух копий оверлея.
-- **Автоскрытие вне iRacing:** `App._focusPollTimer` (150 мс) проверяет `Win32.GetForegroundAppState()`. Если `ShowOnlyWhenIRacingFocused = true`, виджеты мгновенно скрываются при `Alt+Tab` (кроме Demo Mode и разблокированного режима, когда фокус на самом `ApexHUD`).
-
----
+### Ключевые инварианты
+- **Один конвейер для всех источников.** Live, симуляция и запись проходят через один и тот же `SnapshotBuilder`. Поэтому сценарные тесты проверяют production-код, а не копию. Исключение — витрина `DemoTelemetryProvider` (только для скриншотов README и демо-режима «Витрина»).
+- **Дубли кадров не публикуются:** `Build()` возвращает `null`, если tick не изменился.
+- **Тяжёлые расчёты** (Standings / Relative / порядок гонки) выполняются раз в `HeavyIntervalFrames = 4` кадра. Inputs, Radar и Fuel — каждый кадр.
+- **Состояния подключения** (`ConnectionState`): Disconnected, WaitingForTelemetry, Reconnecting, InSession, InGarage, InPits, OnTrack, Spectating, Replay, ProcessingError. Определяются в `SnapshotBuilder.ResolveState` и `TelemetryService`.
+- **Stall-детектор:** если источник подключён, но tick не растёт дольше `StallTimeout` (3 с), сервис публикует `Reconnecting`, отключается и переподключается с backoff 1→5 с. Устаревшие данные не показываются.
+- **Ошибка обработки** не выдаётся за «нет подключения»: публикуется `ProcessingError`, исключение уходит в лог, счётчик — в `PipelineDiagnostics`.
+- **Изоляция сбоев виджетов:** все `UpdateData` вызываются через `App.SafeUpdate`. Исключение в одном виджете логируется, виджет пропускает обновления 5 с, остальные работают дальше.
+- **Не-live данные всегда помечены:** бейдж `SIM` / `REPLAY` / `DEMO` под каждым виджетом и метка источника в Hub.
+- **Фокус:** за рулём — машина игрока; при наблюдении или повторе — `CamCarIdx`.
+- **Локаль чисел:** `InvariantCulture` везде (включая лицензию `A 4.99`; найдено тестом под ru-RU).
+- **Single-Instance, автоскрытие вне iRacing** — без изменений относительно v1.2.2 (см. историю git).
+- **Смена мониторов / выход из сна** (`SystemEvents.DisplaySettingsChanged`, `PowerModeChanged`): раскладка виджетов переприменяется и прижимается к видимым границам.
 
 ## 3. Дизайн-система и визуальные стандарты
 
@@ -146,9 +135,12 @@ flowchart LR
   - Формат слота: `[ T14  110/96/99 ]` — **белый** (текущая/последняя мин. скорость), **зелёный** (твой PB в этом повороте), **фиолетовый** (мин. скорость именно обладателя Fastest Lap класса).
 
 ### 4.4 Fuel Strategy (`Windows/FuelWindow.cs` + `FuelTracker.cs`)
-- Компактная карточка `Width = 252 px`.
-- 3 режима расхода: `AVG 5L`, `LAST`, `MAX`.
-- Матрица долива: `MIN (+0L)` | `ADD (+margin)` | `SAFE (+1.5L)`, плюс `PIT FILL ~4.7s` и целевой расход `SAVE: X.XX L/L`.
+- Расход считается только по **чистым кругам** (`FuelTracker`): исключаются круги с питом/доливом, жёлтым флагом, вне гоночного состояния (формационный круг), с телепортом/сбросом и неполный первый круг. Окно — 8 кругов, выбросы за ±12 % от медианы отбрасываются.
+- Режимы расхода: `AVG`, `LAST`, `MAX`. Уровень уверенности в шапке: `NO DATA` → `ESTIMATE` (только эталонный круг iRacing) → `1 LAP · LOW CONF` → `N LAPS` (≥3 чистых кругов). Оценки отмечаются `~`.
+- Гонка на время: оставшиеся круги оцениваются по собственному темпу и помечаются как оценка. Неограниченная сессия → `--`.
+- Неизвестный объём бака (`DriverCarFuelMaxLtr` = 0) → `TANK --`; количество стопов и пит-окно не выдумываются (`STOP NEEDED`).
+- Футер: `PIT FILL ~Ns` (оценка 2.4 л/с) и вторая строка экономии — `NO-STOP: SAVE x → y` (реально, если ≤10 % от расхода) или `NOT REALISTIC`.
+- При наблюдении/повторе карточка показывает `--`: топливо доступно только для машины игрока.
 
 ### 4.5 Radar (`Windows/RadarWindow.cs` + `Controls/RadarCanvas.cs`)
 - Минималистичный стиль **RaceLab** без тёмного круга:
@@ -171,4 +163,5 @@ flowchart LR
 2. Зарегистрировать дефолтную позицию в `AppSettings.CreateDefaultWidgets()` (ключ `"MyWidget"`).
 3. Подключить окно в `App.xaml.cs` (`_myWin = new ...`, добавить в `_overlays`, вызывать `UpdateData` в `ProcessLatestSnapshot` с нужной частотой — 60 Гц или 15 Гц).
 4. Добавить строку виджета в `HubWindow.WidgetDefs` (`Windows/HubWindow.xaml.cs`).
-5. При желании добавить в `Core/Diagnostics/ScreenshotExporter.cs` для автогенерации превью.
+5. Добавить в `Core/Diagnostics/ScenarioScreenshots.cs` (визуальный тест) и при желании в `ScreenshotExporter.cs` (превью README).
+6. Все входные данные брать из `TelemetrySnapshot`; неизвестное значение показывать как `--`, оценку — с `~`.

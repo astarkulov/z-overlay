@@ -219,6 +219,9 @@ public sealed class DemoTelemetryProvider
         return new TelemetrySnapshot
         {
             IsConnected = true,
+            State = ConnectionState.OnTrack,
+            FocusCarIdx = 7,
+            PlayerCarIdx = 7,
             IsDemo = true,
             IsOnTrack = true,
             IsDriving = true,
@@ -292,6 +295,13 @@ public sealed class DemoTelemetryProvider
                 PitStopsRemaining = toAdd > 0.1f ? 1 : 0,
                 TargetBurnPerLap = _fuel / lapsLeftInRace,
                 HasReliableBurn = true,
+                HasBurnEstimate = true,
+                HasTankCapacity = true,
+                BurnUsed = avgBurn,
+                MinLapBurn = Math.Min(lastBurn, avgBurn),
+                CleanLaps = 5,
+                Confidence = FuelConfidence.Good,
+                PitRequired = toAddMin > 0.05f,
                 IsLowFuel = estLapsFuel < 3.0f,
                 IsPitWindowOpen = toAdd > 0.5f && estLapsFuel < 14f
             },

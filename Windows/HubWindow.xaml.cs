@@ -515,6 +515,10 @@ public partial class HubWindow : Window
         try
         {
             DemoModeCheck.IsChecked = _settings.DemoMode;
+            PopulateSourceCombo();
+            SelectSourceComboFromSettings();
+            DemoSourceCombo.IsEnabled = _settings.DemoMode;
+            RecordTelemetryCheck.IsChecked = _settings.RecordLiveTelemetry;
 
             double gs = Math.Clamp(_settings.GlobalScale, 0.70, 2.20);
             QuickScaleSlider.Value = gs;
@@ -608,41 +612,111 @@ public partial class HubWindow : Window
 
     public void UpdateConnectionStatus(TelemetrySnapshot snap)
     {
-        if (snap.IsDemo)
+        // Colour by state; text names the source for non-live data so demo is never mistaken for live.
+        (string accent, string fg) = snap.State switch
         {
-            StatusBadge.Background = FormatHelpers.GetFrozenBrush("#1A3B82F6");
-            StatusBadge.BorderBrush = FormatHelpers.GetFrozenBrush("#443B82F6");
-            StatusDot.Fill = FormatHelpers.GetFrozenBrush("#FF38BDF8");
-            StatusText.Foreground = FormatHelpers.GetFrozenBrush("#FFE0F2FE");
-            StatusText.Text = "Demo 60 Hz";
+            ConnectionState.OnTrack => ("22C55E", "#FFDCFCE7"),
+            ConnectionState.InPits or ConnectionState.InGarage or ConnectionState.InSession
+                or ConnectionState.Spectating or ConnectionState.Replay => ("38BDF8", "#FFE0F2FE"),
+            ConnectionState.ProcessingError => ("EF4444", "#FFFEE2E2"),
+            _ => ("F59E0B", "#FFFEF3C7"),
+        };
+        if (snap.IsDemo && snap.IsConnected) (accent, fg) = ("A78BFA", "#FFEDE9FE");
+
+        StatusBadge.Background = FormatHelpers.GetFrozenBrush("#1A" + accent);
+        StatusBadge.BorderBrush = FormatHelpers.GetFrozenBrush("#44" + accent);
+        StatusDot.Fill = FormatHelpers.GetFrozenBrush("#FF" + accent);
+        StatusText.Foreground = FormatHelpers.GetFrozenBrush(fg);
+
+        string state = snap.State switch
+        {
+            ConnectionState.Disconnected => snap.IsDemo ? "Источник недоступен" : "Ожидание iRacing",
+            ConnectionState.WaitingForTelemetry => "Ожидание телеметрии",
+            ConnectionState.Reconnecting => "Переподключение…",
+            ConnectionState.InSession => "В меню сессии",
+            ConnectionState.InGarage => "В гараже",
+            ConnectionState.InPits => "На пит-лейне",
+            ConnectionState.OnTrack => "За рулём",
+            ConnectionState.Spectating => "Наблюдение",
+            ConnectionState.Replay => "Повтор",
+            ConnectionState.ProcessingError => "Ошибка обработки",
+            _ => snap.State.ToString()
+        };
+        string src = snap.Source switch
+        {
+            Core.Telemetry.Sdk.DataSourceKind.Live => "iRacing",
+            Core.Telemetry.Sdk.DataSourceKind.Demo => "ДЕМО",
+            Core.Telemetry.Sdk.DataSourceKind.Simulation => "СИМ",
+            Core.Telemetry.Sdk.DataSourceKind.Playback => "ЗАПИСЬ",
+            _ => ""
+        };
+        StatusText.Text = $"{src} • {state}";
+
+        var d = snap.Diagnostics;
+        if (d != null)
+        {
+            DiagText.Text = string.Format(CultureInfo.InvariantCulture,
+                "{0:0} fps · сборка {1:0} мкс (max {2:0}) · переподкл. {3} · ошибок {4}",
+                d.SourceFps, d.BuildMicrosAvg, d.BuildMicrosMax, d.Reconnects, d.ProcessingErrors);
+            DiagText.ToolTip = "Журнал: " + (Core.Diagnostics.Log.FilePath ?? "отключён");
         }
-        else if (snap.IsConnected)
+    }
+
+    private void PopulateSourceCombo()
+    {
+        if (DemoSourceCombo.Items.Count > 0) return;
+        DemoSourceCombo.Items.Add(new ComboBoxItem { Content = "Витрина (статичная)", Tag = "Showcase" });
+        foreach (var def in Core.Telemetry.Simulation.ScenarioLibrary.All)
+            DemoSourceCombo.Items.Add(new ComboBoxItem { Content = "Сценарий: " + def.Title, Tag = "Scenario:" + def.Id, ToolTip = def.Description });
+        DemoSourceCombo.Items.Add(new ComboBoxItem { Content = "Воспроизвести запись…", Tag = "Playback" });
+    }
+
+    private void SelectSourceComboFromSettings()
+    {
+        string want = _settings.DemoSource switch
         {
-            if (snap.IsDriving)
+            "Scenario" => "Scenario:" + _settings.DemoScenario,
+            "Playback" => "Playback",
+            _ => "Showcase"
+        };
+        foreach (ComboBoxItem item in DemoSourceCombo.Items)
+            if ((string)item.Tag == want) { DemoSourceCombo.SelectedItem = item; return; }
+        DemoSourceCombo.SelectedIndex = 0;
+    }
+
+    private void DemoSource_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_syncingUi || _settings == null || DemoSourceCombo.SelectedItem is not ComboBoxItem item) return;
+        string tag = (string)item.Tag;
+        if (tag == "Playback")
+        {
+            var dlg = new Microsoft.Win32.OpenFileDialog
             {
-                StatusBadge.Background = FormatHelpers.GetFrozenBrush("#1A22C55E");
-                StatusBadge.BorderBrush = FormatHelpers.GetFrozenBrush("#4422C55E");
-                StatusDot.Fill = FormatHelpers.GetFrozenBrush("#FF22C55E");
-                StatusText.Foreground = FormatHelpers.GetFrozenBrush("#FFDCFCE7");
-                StatusText.Text = "iRacing • За рулём";
-            }
-            else
+                Filter = "ApexHUD telemetry (*.ahtel)|*.ahtel",
+                InitialDirectory = Core.Telemetry.Replay.TelemetryRecorder.DefaultDirectory
+            };
+            if (dlg.ShowDialog(this) != true)
             {
-                StatusBadge.Background = FormatHelpers.GetFrozenBrush("#1A38BDF8");
-                StatusBadge.BorderBrush = FormatHelpers.GetFrozenBrush("#4438BDF8");
-                StatusDot.Fill = FormatHelpers.GetFrozenBrush("#FF38BDF8");
-                StatusText.Foreground = FormatHelpers.GetFrozenBrush("#FFE0F2FE");
-                StatusText.Text = "iRacing • В меню";
+                _syncingUi = true;
+                try { SelectSourceComboFromSettings(); } finally { _syncingUi = false; }
+                return;
             }
+            _settings.PlaybackFile = dlg.FileName;
+            _settings.DemoSource = "Playback";
         }
-        else
+        else if (tag.StartsWith("Scenario:", StringComparison.Ordinal))
         {
-            StatusBadge.Background = FormatHelpers.GetFrozenBrush("#1AF59E0B");
-            StatusBadge.BorderBrush = FormatHelpers.GetFrozenBrush("#44F59E0B");
-            StatusDot.Fill = FormatHelpers.GetFrozenBrush("#FFF59E0B");
-            StatusText.Foreground = FormatHelpers.GetFrozenBrush("#FFFEF3C7");
-            StatusText.Text = "Ожидание iRacing";
+            _settings.DemoSource = "Scenario";
+            _settings.DemoScenario = tag.Substring("Scenario:".Length);
         }
+        else _settings.DemoSource = "Showcase";
+        _onSettingsChanged();
+    }
+
+    private void RecordTelemetry_Click(object sender, RoutedEventArgs e)
+    {
+        _settings.RecordLiveTelemetry = RecordTelemetryCheck.IsChecked == true;
+        _onSettingsChanged();
     }
 
     public void ToggleLock()
@@ -764,6 +838,7 @@ public partial class HubWindow : Window
     private void DemoMode_Click(object sender, RoutedEventArgs e)
     {
         _settings.DemoMode = DemoModeCheck.IsChecked == true;
+        DemoSourceCombo.IsEnabled = _settings.DemoMode;
         _onSettingsChanged();
     }
 

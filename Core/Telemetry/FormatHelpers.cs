@@ -46,6 +46,18 @@ public static class FormatHelpers
             : string.Format(Inv, "{0:0.00}", rem);
     }
 
+    /// <summary>Session clock text: time left for timed sessions, laps left for lap-limited ones, "--" if unknown.</summary>
+    public static string FormatSessionRemaining(SessionHeaderTelemetry s)
+    {
+        if (s.HasTimeLimit) return FormatTimeRemaining(s.TimeRemainingSeconds);
+        if (s.TotalLaps > 0)
+        {
+            int left = Math.Max(0, s.TotalLaps - Math.Max(0, s.CurrentLap) + 1);
+            return s.IsSessionFinished ? "FIN" : string.Format(Inv, "{0} L", Math.Min(left, s.TotalLaps));
+        }
+        return "--";
+    }
+
     public static string FormatTimeRemaining(double seconds)
     {
         if (seconds <= 0.0) return "00:00";

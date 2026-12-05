@@ -87,6 +87,14 @@
                             <CheckBox x:Name="DemoModeCheck" Style="{StaticResource CleanToggle}" Click="DemoMode_Click" Margin="0,0,0,12">
                                 <TextBlock Text="Демо-режим (60 Гц)" FontSize="12" Foreground="#FFCBD5E1" />
                             </CheckBox>
+                            <TextBlock Text="Источник демо-данных" FontSize="10.5" Foreground="#FF64748B" Margin="0,0,0,4" />
+                            <ComboBox x:Name="DemoSourceCombo" Style="{StaticResource DarkComboBox}" SelectionChanged="DemoSource_SelectionChanged" Margin="0,0,0,8"
+                                      ToolTip="Витрина — статичная картинка. Сценарии — детерминированная симуляция гонки в формате irsdk. Запись — воспроизведение .ahtel" />
+                            <CheckBox x:Name="RecordTelemetryCheck" Style="{StaticResource CleanToggle}" Click="RecordTelemetry_Click" Margin="0,0,0,8"
+                                      ToolTip="Записывать живую телеметрию iRacing в %AppData%\ApexHUD\recordings">
+                                <TextBlock Text="Записывать телеметрию" FontSize="12" Foreground="#FFCBD5E1" />
+                            </CheckBox>
+                            <TextBlock x:Name="DiagText" FontSize="10" Foreground="#FF64748B" TextWrapping="Wrap" Margin="0,0,0,10" />
 
                             <Button x:Name="LockButton" Style="{StaticResource ModernPrimaryButton}" Content="Закрепить для гонки" Click="ToggleLock_Click" Margin="0,0,0,7" />
                             <Button Style="{StaticResource ModernButton}" Content="Сбросить позиции" Click="ResetLayout_Click" />
