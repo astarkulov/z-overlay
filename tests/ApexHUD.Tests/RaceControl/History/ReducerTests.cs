@@ -396,6 +396,247 @@ public class ReducerTests
         Assert.Equal(300.0, b.GapSeconds);   // 100 + 200
     }
 
+    // ================================================================ results monotone per entry (DL-021, 05 §7.3, 06 §14.4)
+
+    /// <summary>Laps 1..12, lap 13 lost (SourceLost 1250–1350), lap 14, then a Reconnect gap 1450–1650.</summary>
+    private static Script LostLapsThenReconnect()
+    {
+        var s = new Script();
+        s.Register(Script.TeamA, 0);
+        for (int k = 1; k <= 12; k++) s.Lap(3, k, 100 * k, 100);
+        s.Gap(GapReason.SourceLost, 1250, 1350);
+        s.Lap(3, 14, 1400, 100);
+        s.Gap(GapReason.Reconnect, 1450, 1650);
+        return s;
+    }
+
+    [Fact]
+    public void Stale_results_snapshot_after_a_newer_one_changes_nothing()
+    {
+        var s = LostLapsThenReconnect();
+        s.Results(6, (3, 16));   // after the gap: laps 13, 15, 16 lost
+        var afterV6 = s.Fold();
+        Assert.Equal(3, afterV6.Entries[0].Coverage.BackfilledLaps);
+
+        // v5 reports 15 laps: older than what is known. Before DL-021 it lowered the count to 2.
+        var v5 = s.Results(5, (3, 15));
+        var afterV5 = RaceReducer.Apply(afterV6, in v5);
+        AssertOnlyDuplicateCounted(afterV6, afterV5, "stale v5 after v6");
+        Assert.Equal(afterV6.Entries[0].Coverage, afterV5.Entries[0].Coverage);
+        Assert.Equal(3, afterV5.Entries[0].Coverage.BackfilledLaps);
+        // SC-10 holds: seen 13 + backfilled 3 − base 0 = 16.
+        Assert.Equal(16, afterV5.Entries[0].Laps.Count + afterV5.Entries[0].Coverage.BackfilledLaps - afterV5.Entries[0].Coverage.StartLap);
+    }
+
+    [Fact]
+    public void Repeated_results_snapshot_after_a_reconnect_changes_nothing()
+    {
+        var s = LostLapsThenReconnect();
+        var v6 = s.Results(6, (3, 16));
+        s.Gap(GapReason.Reconnect, 1700, 1800);
+        var afterSecondGap = s.Fold();
+        Assert.Equal(3, afterSecondGap.Entries[0].Coverage.BackfilledLaps);
+        Assert.Equal(3, afterSecondGap.Entries[0].Coverage.GapCount);
+
+        // The same snapshot extracted again after the reconnect (same version, same rows, new Seq).
+        var again = Script.WithSeq(v6, afterSecondGap.LastSeq + 1);
+        var after = RaceReducer.Apply(afterSecondGap, in again);
+        AssertOnlyDuplicateCounted(afterSecondGap, after, "repeat of v6 after reconnect");
+        Assert.Equal(afterSecondGap.Entries[0].Coverage, after.Entries[0].Coverage);
+    }
+
+    [Fact]
+    public void Lost_lap_seen_later_is_no_longer_backfilled_and_results_stay_monotone()
+    {
+        var s = LostLapsThenReconnect();
+        s.Results(6, (3, 16));                                   // backfilled: 13, 15, 16
+        s.Lap(3, 15, 1500, 100, quality: EventQuality.AfterGap);  // lap 15 arrives after all
+        var afterLap15 = s.Fold();
+        s.Lap(3, 17, 1700, 100);                                  // above the reconciled lap 16: not a lost lap
+        var afterLap17 = s.Fold();
+        var v8 = s.Results(8, (3, 17));
+        var afterV8 = s.Fold();
+
+        Assert.Equal(2, afterLap15.Entries[0].Coverage.BackfilledLaps);   // 13, 16
+        Assert.Equal(2, afterLap17.Entries[0].Coverage.BackfilledLaps);
+        Assert.Equal(new[] { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15, 17 }, afterLap17.Entries[0].Laps.Select(l => l.LapNumber));
+        // v8 confirms 17 laps: 15 seen + 2 lost — nothing new, a duplicate in effect.
+        Assert.Equal(1, afterV8.Counters.DuplicatesSkipped);
+        Assert.Equal(2, afterV8.Entries[0].Coverage.BackfilledLaps);
+        Assert.Equal(17, afterV8.Entries[0].Laps.Count + afterV8.Entries[0].Coverage.BackfilledLaps - afterV8.Entries[0].Coverage.StartLap);
+        Assert.Equal(v8.Seq - 1, afterV8.LastSeq);
+    }
+
+    [Fact]
+    public void Late_join_learned_after_results_recounts_lost_laps_against_the_new_base()
+    {
+        var s = new Script();
+        s.Register(Script.TeamA, 4000);
+        s.Lap(3, 41, 4050, 100);
+        s.Gap(GapReason.SourceLost, 4100, 4200);   // lap 42 (4150) lost
+        s.Lap(3, 43, 4250, 100);
+        s.Results(8, (3, 43));                     // base still lap 0: 43 − 2 seen = 41 "lost"
+        var before = s.Fold().Entries[0].Coverage;
+        s.Gap(GapReason.LateJoin, 0, 4000);        // the timeline began at lap 40: base = first lap − 1
+        var atJoin = s.Fold().Entries[0].Coverage;
+        s.Results(8, (3, 43));
+        var after = s.Fold().Entries[0].Coverage;
+
+        Assert.Equal((0, 41), (before.StartLap, before.BackfilledLaps));
+        Assert.Equal((40, 0), (atJoin.StartLap, atJoin.BackfilledLaps));
+        Assert.Equal((40, 1), (after.StartLap, after.BackfilledLaps));   // only lap 42
+    }
+
+    [Fact(Skip = "BLOCKED on CORE-02: a pending results tail (LapsComplete above the last lap seen, no gap yet) is not " +
+        "kept in the contracts v1 projection, so its repeat after a later gap is counted as lost. Needs a per-entry field " +
+        "with the furthest LapsComplete reconciled (proposal in the HIST-01-f1 report).")]
+    public void Repeated_snapshot_with_a_pending_tail_after_a_reconnect_changes_nothing()
+    {
+        var s = new Script();
+        s.Register(Script.TeamA, 0);
+        for (int k = 1; k <= 14; k++) s.Lap(3, k, 100 * k, 100);
+        var v5 = s.Results(5, (3, 15));   // lap 15 may still be pending: nothing lost
+        s.Gap(GapReason.Reconnect, 1450, 1650);
+        var afterGap = s.Fold();
+        Assert.Equal(0, afterGap.Entries[0].Coverage.BackfilledLaps);
+
+        var again = Script.WithSeq(v5, afterGap.LastSeq + 1);
+        AssertOnlyDuplicateCounted(afterGap, RaceReducer.Apply(afterGap, in again), "repeat of v5 with a pending tail");
+    }
+
+    // ================================================================ return after a long absence (06 §14.4, SC-25 core)
+
+    /// <summary>
+    /// 7 h without ApexHUD. Team A (slot 3, chosen by the user) laps 1..10 at 100·k, stint 1 open at the restart.
+    /// Team B (slot 5) laps 1..10 at 100·k + 2, enters the pits at 1050 (visit 1) and is still in the lane at the
+    /// restart. ProcessRestart 1060 → 26260. iRacing restarted too: SessionInfo version 1 after version 40.
+    /// After: results A 262, B 255; A lap 263 at 26300, B lap 256 at 26350.
+    /// </summary>
+    private static Script LongAbsence()
+    {
+        var s = new Script();
+        s.Register(Script.TeamA, 0);
+        s.Register(Script.TeamB, 0);
+        s.Own(0, OwnEntrySource.User, 1);
+        for (int k = 1; k <= 10; k++)
+        {
+            s.Lap(3, k, 100 * k, 100);
+            s.Lap(5, k, 100 * k + 2, 100);
+        }
+        s.Results(40, (3, 10), (5, 10));
+        s.PitIn(5, 1, 1050, 11);
+        s.Gap(GapReason.ProcessRestart, 1060, 26260);
+        s.Own(1, OwnEntrySource.Auto, 26260);   // the router after the restart: the user's choice stands
+        s.Results(1, (3, 262), (5, 255));
+        s.Lap(3, 263, 26300, 100);
+        s.Lap(5, 256, 26350, 100);
+        return s;
+    }
+
+    [Fact]
+    public void Process_restart_after_hours_ends_open_stint_unknown_and_starts_a_partial_one()
+    {
+        var script = LongAbsence();
+        var st = script.Fold();
+        var a = st.Entries[0];
+
+        Assert.Equal(30, script.Events.Count);
+        Assert.Equal(30, st.LastSeq);
+        // v40 only confirms the 10 laps seen by each car: a duplicate in effect. The ignored Auto is applied.
+        Assert.Equal(new HistoryCounters(29, 1, 0), st.Counters);
+        var gap = Assert.Single(st.Gaps);
+        Assert.Equal((GapReason.ProcessRestart, 1060.0, 26260.0), (gap.Reason, gap.From, gap.To));
+        Assert.Equal(0, st.OwnEntryId);
+        Assert.Equal(OwnEntrySource.User, st.OwnEntrySource);
+
+        // Laps of the gap are not created: only counted, without time.
+        Assert.Equal(new[] { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 263 }, a.Laps.Select(l => l.LapNumber));
+        Assert.Equal(CoverageFlags.Gap, a.Coverage.Flags);
+        Assert.Equal(1, a.Coverage.GapCount);
+        Assert.Equal(25200.0, a.Coverage.GapSeconds);
+        Assert.Equal(0, a.Coverage.StartLap);
+        Assert.Equal(252, a.Coverage.BackfilledLaps);   // 262 − 10 seen
+        Assert.Equal(263, a.Laps.Count + a.Coverage.BackfilledLaps - a.Coverage.StartLap);
+        var first = a.Laps[^1];
+        Assert.True(first.Flags.HasFlag(LapFlags.AfterGap));
+        Assert.False(first.Flags.HasFlag(LapFlags.Clean));
+        Assert.Empty(a.Visits);
+
+        Assert.Equal(2, a.Stints.Count);
+        var before = a.Stints[0];
+        Assert.Equal(1, before.StintNumber);
+        Assert.Equal(CoverageFlags.Gap | CoverageFlags.PartialEnd, before.Coverage);
+        Assert.True(double.IsNaN(before.EndTime));   // end unknown
+        Assert.Equal((-1, 0, 10, 9), (before.EndLap, before.EndVisit, before.Laps, before.CleanLaps));
+        Assert.False(RaceReducer.IsOpen(before));
+        var afterGap = a.Stints[1];
+        Assert.Equal(2, afterGap.StintNumber);
+        Assert.Equal(CoverageFlags.PartialStart, afterGap.Coverage);
+        Assert.Equal((0, 26260.0, 262), (afterGap.StartVisit, afterGap.StartTime, afterGap.StartLap));
+        Assert.Equal((1, 0), (afterGap.Laps, afterGap.CleanLaps));
+        Assert.True(RaceReducer.IsOpen(afterGap));
+        Assert.Equal(2, first.StintNumber);
+    }
+
+    [Fact]
+    public void Process_restart_after_hours_ends_open_visit_unknown_and_creates_no_visit_in_the_gap()
+    {
+        var b = LongAbsence().Fold().Entries[1];
+
+        var visit = Assert.Single(b.Visits);
+        Assert.Equal(1, visit.VisitNumber);
+        Assert.Equal(VisitEnd.EndUnknown, visit.End);
+        Assert.True(visit.Quality.HasFlag(EventQuality.Partial));
+        Assert.Equal(1050.0, visit.EntryTime);
+        Assert.True(double.IsNaN(visit.ExitTime));
+
+        Assert.Equal(2, b.Stints.Count);
+        Assert.Equal((1, 1050.0, 11, CoverageFlags.Full), (b.Stints[0].EndVisit, b.Stints[0].EndTime, b.Stints[0].EndLap, b.Stints[0].Coverage));
+        Assert.Equal((0, 26260.0, 255, CoverageFlags.PartialStart), (b.Stints[1].StartVisit, b.Stints[1].StartTime, b.Stints[1].StartLap, b.Stints[1].Coverage));
+        Assert.Equal(1, b.Stints[1].Laps);
+
+        Assert.Equal(245, b.Coverage.BackfilledLaps);   // 255 − 10 seen
+        Assert.Equal(new[] { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 256 }, b.Laps.Select(l => l.LapNumber));
+        // The pit entry at 1050 was before the gap: the first lap after it is not an in-lap.
+        var first = b.Laps[^1];
+        Assert.True(first.Flags.HasFlag(LapFlags.AfterGap));
+        Assert.False(first.Flags.HasFlag(LapFlags.PitIn));
+        Assert.False(first.Flags.HasFlag(LapFlags.PitOut));
+        Assert.Equal(EntryStatus.Running, b.Status);
+    }
+
+    [Fact]
+    public void Process_restart_repeated_gap_and_results_old_or_new_are_duplicates()
+    {
+        var script = LongAbsence();
+        var st = script.Fold();
+        var restartGap = script.Events.Single(e => e.Kind == RaceEventKind.TelemetryGapDetected);
+        var results = script.Events.Where(e => e.Kind == RaceEventKind.ResultsSnapshotObserved).ToList();
+        Assert.Equal(2, results.Count);
+
+        foreach (var e in new[] { restartGap, results[0], results[1] })
+        {
+            // Re-extracted (new Seq): the pre-restart snapshot v40 is stale, the post-restart v1 a repeat.
+            var copy = Script.WithSeq(e, st.LastSeq + 1);
+            AssertOnlyDuplicateCounted(st, RaceReducer.Apply(st, in copy), e.Kind + " seq " + e.Seq);
+        }
+    }
+
+    [Fact]
+    public void Short_gap_does_not_split_the_stint()
+    {
+        var s = new Script();
+        s.Register(Script.TeamA, 0);
+        s.Lap(3, 1, 100, 100);
+        s.Gap(GapReason.SourceLost, 120, 160);
+        s.Lap(3, 2, 200, 100);
+        var en = s.Fold().Entries[0];
+        var st = Assert.Single(en.Stints);
+        Assert.Equal(CoverageFlags.Gap, st.Coverage);
+        Assert.True(RaceReducer.IsOpen(st));
+        Assert.Equal(2, st.Laps);
+    }
+
     // ================================================================ flags and caution
 
     [Fact]

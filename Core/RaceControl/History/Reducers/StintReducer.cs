@@ -148,6 +148,19 @@ internal static class StintReducer
         return ReferenceEquals(stints, en.Stints) ? en : en with { Stints = stints };
     }
 
+    /// <summary>
+    /// A stint that began unseen after the first one (06 §14.4: after a process restart) learns its start lap from its
+    /// first lap: <paramref name="lapsBefore"/> laps were completed when it began. Other stints are returned unchanged.
+    /// </summary>
+    public static EntryHistory SetUnseenStartLap(EntryHistory en, int stintNumber, int lapsBefore)
+    {
+        int i = IndexOf(en, stintNumber);
+        if (i <= 0 || lapsBefore < 0) return en;
+        var st = en.Stints[i];
+        if (st.StartVisit != 0 || st.StartLap >= 0 || st.Laps != 0 || (st.Coverage & CoverageFlags.PartialStart) == 0) return en;
+        return en with { Stints = en.Stints.SetItem(i, st with { StartLap = lapsBefore }) };
+    }
+
     /// <summary>Late join learned after the entry was registered: its first stint began before the history.</summary>
     public static EntryHistory MarkPartialStart(EntryHistory en, int startLap)
     {

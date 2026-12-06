@@ -14,7 +14,9 @@ namespace ApexHUD.Core.RaceControl.History.Reducers;
 /// <item>Late join: laps up to the base lap are never created; the base comes from the first lap seen or the results.</item>
 /// <item>Results never create laps: missing laps are counted in <see cref="HistoryCoverage.BackfilledLaps"/>
 /// ("пропущены, время неизвестно"). The projection keeps no list of reconciled SessionInfo versions (contracts v1),
-/// so a snapshot that changes nothing is treated as the duplicate it is in effect.</item>
+/// so a snapshot that changes nothing is treated as the duplicate it is in effect. The count is monotone per entry:
+/// a stale or repeated row never lowers it (the SessionInfo version is not compared — it restarts with iRacing,
+/// 06 §14.4); a lost lap seen later lowers it by one.</item>
 /// </list>
 /// </summary>
 internal static class LapReducer
@@ -55,10 +57,19 @@ internal static class LapReducer
         if (previous >= 0 && previous != k - 1) flags |= LapFlags.AfterGap;
         if (FlagReducer.CautionDuring(s, lo, hi)) flags |= LapFlags.Caution;
         if (GapReducer.GapDuring(s, lo, hi)) flags |= LapFlags.AfterGap;
-        flags |= PitReducer.PitFlags(en, lo, hi);
+        // Pit flags come only from the part of the window observed after the last gap inside it: a pit transition from
+        // before a gap belongs to a lap that was lost in it (06 §14.4: nothing in a gap is invented).
+        flags |= PitReducer.PitFlags(en, GapReducer.ObservedFrom(s, lo, hi), hi);
 
         bool clean = IsClean(p.Source, p.LapTime, flags);
         if (clean) flags |= LapFlags.Clean;
+
+        // A lap the results already counted as lost (Backfilled) is seen now: it is no longer missing. The hole k was
+        // counted iff the holes up to k fit in BackfilledLaps (the count is "holes up to the reconciled lap").
+        int backfilled = cov.BackfilledLaps;
+        if (backfilled > 0 && cov.StartLap >= 0 && k > cov.StartLap
+            && k - cov.StartLap - (at - CountUpTo(en.Laps, cov.StartLap)) <= backfilled)
+            backfilled--;
 
         int stint = StintReducer.StintFor(en, hi);
         var record = new LapRecord
@@ -79,7 +90,9 @@ internal static class LapReducer
         {
             Laps = en.Laps.Insert(at, record),
             Status = en.Status == EntryStatus.Unknown ? EntryStatus.Running : en.Status,
+            Coverage = backfilled == cov.BackfilledLaps ? cov : cov with { BackfilledLaps = backfilled },
         };
+        en = StintReducer.SetUnseenStartLap(en, stint, k - 1);
         en = StintReducer.CountLap(en, stint, clean);
         return ReducerCommon.Put(s, en, h.SessionTime);
     }
@@ -172,7 +185,12 @@ internal static class LapReducer
 
         int seen = CountUpTo(en.Laps, upper) - CountUpTo(en.Laps, cov.StartLap);
         int missing = Math.Max(0, upper - cov.StartLap - seen);
-        return missing == cov.BackfilledLaps ? en : en with { Coverage = cov with { BackfilledLaps = missing } };
+        // Monotone per entry (DL-021): BackfilledLaps = holes up to the furthest lap reconciled so far, and a lap that
+        // exists never stops existing. A row that would lower the count is older than what is known — a stale snapshot
+        // (v5 after v6) or a repeat after a gap — and changes nothing. The count goes down only when a lost lap is seen
+        // after all (LapCompleted). Not covered without a contract field: a tail above the last lap seen that was still
+        // pending at the first reconciliation is not remembered, so its repeat after a later gap counts it (CORE-02).
+        return missing <= cov.BackfilledLaps ? en : en with { Coverage = cov with { BackfilledLaps = missing } };
     }
 
     /// <summary>Number of laps with a number ≤ <paramref name="lapNumber"/>.</summary>

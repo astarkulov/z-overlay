@@ -12,7 +12,8 @@ namespace ApexHUD.Core.RaceControl.History.Reducers;
 /// stint are closed with "end unknown" and its slot span ends (05 §3.3).</item>
 /// <item>A known key in a different slot moves the entry to that slot (rejoin); a known key in the same slot is a duplicate.</item>
 /// <item><c>OwnEntryId</c> (05 §3.2): set once per timeline by the router (Auto, real participants only — not spectator,
-/// not pace car) or at any time by the user. Nothing else, in particular no camera, changes it.</item>
+/// not pace car) or at any time by the user. After any user decision, including an explicit clear, Auto is ignored.
+/// Nothing else, in particular no camera, changes it.</item>
 /// </list>
 /// </summary>
 internal static class IdentityReducer
@@ -126,8 +127,9 @@ internal static class IdentityReducer
         {
             case OwnEntrySource.Auto:
             {
-                // Once per timeline, and only a real participant (05 §3.2, SC-20).
-                if (s.OwnEntryId is not null) return s;
+                // Once per timeline, and only a real participant (05 §3.2, SC-20). Any decision of the user — a choice or
+                // an explicit clear (EntryId −1, DL-021) — stands: Auto never overrides it, even when it left no entry.
+                if (s.OwnEntryId is not null || s.OwnEntrySource == OwnEntrySource.User) return s;
                 int id = h.EntryId;
                 if (id < 0 || id >= s.Entries.Length) return s;
                 var identity = s.Entries[id].Identity;
