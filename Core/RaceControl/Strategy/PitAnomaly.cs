@@ -1,0 +1,222 @@
+using ApexHUD.Core.RaceControl.Contracts;
+
+namespace ApexHUD.Core.RaceControl.Strategy;
+
+/// <summary>Direction of a stationary-time deviation over the 07 §4.4 threshold (07 §13 П6: both directions count).</summary>
+public enum StationaryDeviation : byte
+{
+    None = 0,
+    /// <summary>Longer than usual: possibly tyres, driver, repair (07 §4.4).</summary>
+    Longer = 1,
+    /// <summary>Shorter than usual: splash, stop-and-go, short top-up — indistinguishable for a rival (07 §4.1).</summary>
+    Shorter = 2,
+}
+
+/// <summary>What a stop was compared with (07 §4.4).</summary>
+public enum StationaryBasis : byte
+{
+    /// <summary>Not evaluated: not a completed Stop, no stationary time, or no baseline yet.</summary>
+    None = 0,
+    /// <summary>The entry's own median: ≥ 3 green Stops without a driver change, threshold max(3 s, 3·σ̂_i).</summary>
+    Entry = 1,
+    /// <summary>The class median: fewer own stops, threshold max(5 s, 3·σ̂_c).</summary>
+    Class = 2,
+    /// <summary>Stop with a driver change of at least <see cref="PitAnomaly.DriverChangeMinSeconds"/>: never an anomaly (07 §12).</summary>
+    DriverChange = 3,
+}
+
+/// <summary>Robust centre and spread of stationary times (07 §1: med, σ̂ = 1.4826·MAD). Unknown: NaN, Count 0.</summary>
+public readonly record struct StationaryBaseline(double Median, double Sigma, int Count)
+{
+    public static StationaryBaseline None => new(double.NaN, double.NaN, 0);
+
+    public bool IsKnown => Count > 0 && double.IsFinite(Median);
+}
+
+/// <summary>
+/// 07 §4.4 verdict for one visit. A hint, never a claim (07 §4.4): "possibly tyres, driver or repair — check". For a
+/// rival the stationary time itself is an inference (07 §4.1), so is the verdict.
+/// </summary>
+public readonly record struct StationaryVerdict
+{
+    public StationaryVerdict() { }
+    public int VisitNumber { get; init; }
+    /// <summary>S of the visit, s.</summary>
+    public double Stationary { get; init; } = double.NaN;
+    /// <summary>The median compared with (S̃_i or S̃_c), s.</summary>
+    public double Reference { get; init; } = double.NaN;
+    /// <summary>σ̂ of the baseline (0 when it has a single value), s.</summary>
+    public double Sigma { get; init; } = double.NaN;
+    /// <summary>Allowed deviation, s.</summary>
+    public double Threshold { get; init; } = double.NaN;
+    /// <summary>S − reference, s (signed).</summary>
+    public double Deviation { get; init; } = double.NaN;
+    public StationaryBasis Basis { get; init; }
+    public StationaryDeviation Kind { get; init; }
+    /// <summary>A driver change is attached to the visit: the probable cause to name in the alert (07 §4.4).</summary>
+    public bool DriverChanged { get; init; }
+    public bool UnderCaution { get; init; }
+
+    /// <summary>The stop was compared with a baseline (or exempted as a driver change).</summary>
+    public bool Evaluated => Basis != StationaryBasis.None;
+    public bool IsAnomaly => Kind != StationaryDeviation.None;
+
+    /// <summary>Alert kind for MATH-02 (04 §7.4); <see cref="AlertKind.Unknown"/> when there is nothing to report.</summary>
+    public AlertKind AlertKind => Kind switch
+    {
+        StationaryDeviation.Longer => AlertKind.StationaryLonger,
+        StationaryDeviation.Shorter => AlertKind.StationaryShorter,
+        _ => AlertKind.Unknown,
+    };
+}
+
+/// <summary>
+/// Stationary-time anomalies of 07 §4.4 with the edge-case rules of 07 §13 (П6): the threshold works in both
+/// directions; anomalous stops do not enter the entry's median S̃_i; a stop with a driver change of at least 30 s is not
+/// an anomaly (07 §12, 03 SDK-10: the swap timer). The verdict is what StopsModel needs to decide that a repair,
+/// penalty or splash-and-dash does not close a full stint (07 §13 cases 9, 14) — pass <see cref="AnomalyTest"/> to
+/// <see cref="StopsModel.CompletedStintsFrom"/>. Visit phases and kinds come from PitStateTracker (07 §4.1), not
+/// re-derived here. Pure functions, no state, no IO.
+/// </summary>
+public static class PitAnomaly
+{
+    /// <summary>Own green Stops without a driver change needed to compare with the entry's own median (07 §4.4).</summary>
+    public const int MinOwnStops = 3;
+    /// <summary>Lower bound of the threshold against the entry's own median, s.</summary>
+    public const double OwnFloorSeconds = 3.0;
+    /// <summary>Lower bound of the threshold against the class median, s.</summary>
+    public const double ClassFloorSeconds = 5.0;
+    /// <summary>Threshold in σ̂ (07 §4.4).</summary>
+    public const double Sigmas = 3.0;
+    /// <summary>Driver swap timer (03 SDK-10): a stop with a driver change at least this long is not an anomaly (07 §12).</summary>
+    public const double DriverChangeMinSeconds = 30.0;
+
+    // ------------------------------------------------------------------ baselines
+
+    /// <summary>Median and σ̂ = 1.4826·MAD of <paramref name="stationary"/> (non-finite values skipped). σ̂ = 0 for one value.</summary>
+    public static StationaryBaseline Baseline(IEnumerable<double> stationary)
+    {
+        var values = new List<double>();
+        foreach (double s in stationary)
+            if (double.IsFinite(s) && s >= 0) values.Add(s);
+        if (values.Count == 0) return StationaryBaseline.None;
+        double median = PaceModel.Median(values);
+        var dev = new double[values.Count];
+        for (int i = 0; i < dev.Length; i++) dev[i] = Math.Abs(values[i] - median);
+        return new StationaryBaseline(median, PaceModel.MadToSigma * PaceModel.Median(dev), values.Count);
+    }
+
+    /// <summary>A completed <c>Stop</c> with a known stationary time — the only visits 07 §4.4 compares.</summary>
+    public static bool IsComparableStop(PitVisit visit) =>
+        visit.Kind == VisitKind.Stop && visit.End == VisitEnd.Completed
+        && double.IsFinite(visit.StationarySeconds) && visit.StationarySeconds >= 0;
+
+    /// <summary>A driver change is attached to the visit (driver before and after known and different, 05 §4.2 <c>DriverChanged</c>).</summary>
+    public static bool HasDriverChange(PitVisit visit) =>
+        visit.DriverBefore >= 0 && visit.DriverAfter >= 0 && visit.DriverBefore != visit.DriverAfter;
+
+    /// <summary>
+    /// Class baseline S̃_c, σ̂_c: green comparable stops of the class entries, with or without a driver change as asked
+    /// (07 §4.3 E[S | type]). Robust statistics, so a few anomalous stops of other entries do not move it much; the
+    /// per-entry exclusion of П6 applies to S̃_i (<see cref="Classify"/>).
+    /// </summary>
+    public static StationaryBaseline ClassBaseline(IEnumerable<EntryHistory> classEntries, bool driverChange = false)
+    {
+        var values = new List<double>();
+        foreach (var entry in classEntries)
+            foreach (var v in entry.Visits)
+                if (IsComparableStop(v) && !v.UnderCaution && HasDriverChange(v) == driverChange)
+                    values.Add(v.StationarySeconds);
+        return Baseline(values);
+    }
+
+    // ------------------------------------------------------------------ verdicts
+
+    /// <summary>
+    /// 07 §4.4 for one stop of <paramref name="stationary"/> seconds. With ≥ <see cref="MinOwnStops"/> own stops in
+    /// <paramref name="own"/>: against S̃_i, threshold max(3 s, 3·σ̂_i); otherwise against <paramref name="classBaseline"/>,
+    /// threshold max(5 s, 3·σ̂_c). A deviation strictly over the threshold is an anomaly in either direction (П6). A
+    /// driver change with S ≥ 30 s is exempt (07 §12). No baseline → not evaluated, never "normal by default".
+    /// </summary>
+    public static StationaryVerdict Evaluate(int visitNumber, double stationary, bool driverChanged,
+        StationaryBaseline own, StationaryBaseline classBaseline, bool underCaution = false)
+    {
+        var verdict = new StationaryVerdict
+        {
+            VisitNumber = visitNumber, Stationary = stationary, DriverChanged = driverChanged, UnderCaution = underCaution,
+        };
+        if (!double.IsFinite(stationary) || stationary < 0) return verdict;
+        if (driverChanged && stationary >= DriverChangeMinSeconds)
+            return verdict with { Basis = StationaryBasis.DriverChange };
+
+        StationaryBasis basis;
+        StationaryBaseline b;
+        double floor;
+        if (own.Count >= MinOwnStops && own.IsKnown) (basis, b, floor) = (StationaryBasis.Entry, own, OwnFloorSeconds);
+        else if (classBaseline.IsKnown) (basis, b, floor) = (StationaryBasis.Class, classBaseline, ClassFloorSeconds);
+        else return verdict;
+
+        double sigma = double.IsFinite(b.Sigma) ? b.Sigma : 0;
+        double threshold = Math.Max(floor, Sigmas * sigma);
+        double deviation = stationary - b.Median;
+        var kind = Math.Abs(deviation) > threshold
+            ? (deviation > 0 ? StationaryDeviation.Longer : StationaryDeviation.Shorter)
+            : StationaryDeviation.None;
+        return verdict with
+        {
+            Reference = b.Median, Sigma = sigma, Threshold = threshold, Deviation = deviation, Basis = basis, Kind = kind,
+        };
+    }
+
+    /// <summary>
+    /// Verdicts for every comparable stop of <paramref name="entry"/> in visit order, each "at the moment of the stop"
+    /// (07 §13 E16): S̃_i is the median of the entry's earlier green stops without a driver change that were not
+    /// anomalous (П6). Other visits get no verdict.
+    /// </summary>
+    public static IReadOnlyList<StationaryVerdict> Classify(EntryHistory entry, StationaryBaseline classBaseline)
+    {
+        var visits = new List<PitVisit>(entry.Visits);
+        visits.Sort((a, b) => a.VisitNumber.CompareTo(b.VisitNumber));
+        var normal = new List<double>();
+        var result = new List<StationaryVerdict>();
+        foreach (var v in visits)
+        {
+            if (!IsComparableStop(v)) continue;
+            bool dc = HasDriverChange(v);
+            var own = normal.Count >= MinOwnStops ? Baseline(normal) : StationaryBaseline.None;
+            var verdict = Evaluate(v.VisitNumber, v.StationarySeconds, dc, own, classBaseline, v.UnderCaution);
+            result.Add(verdict);
+            if (verdict.Evaluated && !verdict.IsAnomaly && !dc && !v.UnderCaution) normal.Add(v.StationarySeconds);
+        }
+        return result;
+    }
+
+    /// <summary>
+    /// The 07 §4.4 test as a predicate for <see cref="StopsModel.CompletedStintsFrom"/>: a visit is anomalous when its
+    /// verdict says so. A stop without a verdict (no baseline yet) is not called anomalous here; StopsModel then treats
+    /// it as an ordinary stop, as 07 §5.2 does before any statistics exist.
+    /// </summary>
+    public static Func<PitVisit, bool> AnomalyTest(IReadOnlyList<StationaryVerdict> verdicts)
+    {
+        var anomalous = new HashSet<int>();
+        foreach (var v in verdicts)
+            if (v.IsAnomaly) anomalous.Add(v.VisitNumber);
+        return visit => anomalous.Contains(visit.VisitNumber);
+    }
+
+    /// <summary>
+    /// Stationary times of the entry's typical stops of one type (07 §4.3 E[S_i | type]): green comparable stops, with
+    /// or without a driver change, that are not anomalous by <paramref name="verdicts"/>.
+    /// </summary>
+    public static IReadOnlyList<double> TypicalStops(EntryHistory entry, IReadOnlyList<StationaryVerdict> verdicts, bool driverChange)
+    {
+        var anomalous = new HashSet<int>();
+        foreach (var v in verdicts)
+            if (v.IsAnomaly) anomalous.Add(v.VisitNumber);
+        var result = new List<double>();
+        foreach (var v in entry.Visits)
+            if (IsComparableStop(v) && !v.UnderCaution && HasDriverChange(v) == driverChange && !anomalous.Contains(v.VisitNumber))
+                result.Add(v.StationarySeconds);
+        return result;
+    }
+}
