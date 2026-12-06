@@ -81,8 +81,10 @@ public class StopsModelTests
         Assert.True(e.ShortStintSeen);
         AssertRange(e.StintCapacity, 27, 27, 28);
         AssertRange(e.StopsRemaining, 2, 2, 3);                 // «2 (2–3)»
-        Assert.Equal(100, e.PitWindowLaps.Lo, 9);               // П10: from lap_now
-        Assert.Equal(117, e.PitWindowLaps.Hi, 9);               // circles 100–117
+        // Changed by the user's decision on П10 (2026-12-06, DL-017; MATH-08): the window no longer starts at lap_now
+        // after a short stint — 07 §13 E16 (a) "было 100–117 → стало 116–117".
+        Assert.Equal(116, e.PitWindowLaps.Lo, 9);
+        Assert.Equal(117, e.PitWindowLaps.Hi, 9);               // circles 116–117
     }
 
     [Fact]
@@ -117,7 +119,9 @@ public class StopsModelTests
 
         var e = StopsModel.ForRival(Rival(3, 114, 36, stints));
         AssertRange(e.StopsRemaining, 1, 2, 3);                 // «2 (1–3)»
-        Assert.Equal(114, e.PitWindowLaps.Lo, 9);               // П10 → from lap_now
+        // Changed by the user's decision on П10 (2026-12-06, DL-017; MATH-08): 114 + max(0, 27 − 25) instead of lap_now
+        // — 07 §13 E16 (b) "было 114–139 → стало 116–139".
+        Assert.Equal(116, e.PitWindowLaps.Lo, 9);
         Assert.Equal(139, e.PitWindowLaps.Hi, 9);               // 114 + max(0, 28 − 3)
     }
 

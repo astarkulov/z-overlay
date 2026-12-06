@@ -71,8 +71,59 @@ public readonly record struct LeaderAtResult
 }
 
 /// <summary>
-/// Progress, actual position, same-point gaps and lapping (07 §2, §3) and the absolute leader by progress (07 §8.1,
-/// 07 §13 case 3, П3). Pure functions over progress values; the official <c>CarIdxPosition</c> never decides anything here.
+/// Display parameters of ranked estimates (07 §13 П4). <see cref="PracticallyEqualSeconds"/> is ε≈: a user setting with
+/// the initial value 1.0 s (DL-023), not a code constant; a heuristic of the display, not a measurement or a confidence
+/// interval. It never replaces the official classification.
+/// </summary>
+public sealed record PositionRules
+{
+    /// <summary>Initial value of ε≈ (07 §13 П4, DL-023), s.</summary>
+    public const double DefaultPracticallyEqualSeconds = 1.0;
+
+    public static PositionRules Default { get; } = new();
+
+    /// <summary>ε≈, s: results closer than this are "practically equal" (≈). Invalid values fall back to the default.</summary>
+    public double PracticallyEqualSeconds { get; init; } = DefaultPracticallyEqualSeconds;
+
+    /// <summary>ε≈ in use: the setting when it is finite and ≥ 0, otherwise <see cref="DefaultPracticallyEqualSeconds"/>.</summary>
+    public double Epsilon => double.IsFinite(PracticallyEqualSeconds) && PracticallyEqualSeconds >= 0
+        ? PracticallyEqualSeconds
+        : DefaultPracticallyEqualSeconds;
+}
+
+/// <summary>
+/// One car of a ranking by a ranged time (07 §7: NT lo/mid/hi, s; the same shape serves a finish time). Hi may be +∞
+/// (unknown strategy, 07 §13 П5). <see cref="TieOrder"/> is the display tie key of П4 (order of the last reliable line
+/// crossing at t: smaller is ahead; −1 none, after all keyed cars, then by <see cref="Id"/>).
+/// </summary>
+public readonly record struct RangedTime
+{
+    public RangedTime() { }
+    public int Id { get; init; } = -1;
+    public int ClassId { get; init; } = -1;
+    public double Lo { get; init; } = double.NaN;
+    public double Mid { get; init; } = double.NaN;
+    public double Hi { get; init; } = double.NaN;
+    public int TieOrder { get; init; } = -1;
+    /// <summary>Robustness carried to the position (07 §9), e.g. the weakest input of NT.</summary>
+    public Strength Strength { get; init; } = Strength.Medium;
+}
+
+/// <summary>Position in class with its range (07 §7, 07 §13 П4, П5): Lo = best, Mid = by the centre, Hi = worst.</summary>
+public readonly record struct RangedRank
+{
+    public RangedRank() { }
+    public int Id { get; init; } = -1;
+    public int ClassId { get; init; } = -1;
+    public RangeCell Position { get; init; } = RangeCell.Unknown;
+    /// <summary>In a group of practically equal results (П4): shown "≈", the order inside is technical, not a prediction.</summary>
+    public bool PracticallyEqual { get; init; }
+}
+
+/// <summary>
+/// Progress, actual position, same-point gaps and lapping (07 §2, §3), the absolute leader by progress (07 §8.1,
+/// 07 §13 case 3, П3) and ranking by ranged times with the rules of 07 §13 П4, П5. Pure functions over progress values;
+/// the official <c>CarIdxPosition</c> never decides anything here.
 /// </summary>
 public static class PositionModel
 {
@@ -291,5 +342,127 @@ public static class PositionModel
             CheckeredLap = (int)Math.Ceiling(bestP - Eps),
             Ambiguous = double.IsFinite(secondP) && bestP - secondP < AmbiguousLeaderLaps,
         };
+    }
+
+    // ------------------------------------------------------------------ ranked ranges (07 §7, 07 §13 П4, П5)
+
+    /// <summary>Times are compared rounded to 0.001 s (07 §13 П4).</summary>
+    public static double RoundTime(double seconds) => double.IsFinite(seconds) ? Math.Round(seconds, 3, MidpointRounding.AwayFromZero) : seconds;
+
+    /// <summary>П4: |a − b| &lt; ε≈ after rounding to 0.001 s. ε≈ comes from <paramref name="rules"/> (a setting, DL-023).</summary>
+    public static bool ArePracticallyEqual(double a, double b, PositionRules? rules = null)
+    {
+        if (!double.IsFinite(a) || !double.IsFinite(b)) return false;
+        return Math.Abs(RoundTime(a) - RoundTime(b)) < (rules ?? PositionRules.Default).Epsilon;
+    }
+
+    /// <summary>
+    /// Positions in class by ranged times (07 §7; 07 §13 П4, П5). Only cars of the same class rank against each other.
+    /// Centre — by Mid ↑ (0.001 s), ties by <see cref="RangedTime.TieOrder"/>, then Id (display only, П4).
+    /// best = 1 + #{j : Hi_j &lt; Lo_i}, worst = 1 + #{j : Lo_j &lt; Hi_i}. An unknown strategy (Hi = +∞) is never
+    /// "certainly ahead" of anyone, its Lo counts in everyone's worst, and its own worst is the last place — a bound,
+    /// while its centre is ranked like any other (П5). A chain of neighbours by the centre closer than ε≈ is a group of
+    /// practically equal results: each member's range covers all positions of the group (П4). If a car of a class has
+    /// no known Lo or Mid, no position of that class is shown (П5: the car is not dropped, which would improve the
+    /// others). Result order = input order.
+    /// </summary>
+    public static RangedRank[] RankRanges(IReadOnlyList<RangedTime> cars, PositionRules? rules = null, Freshness freshness = Freshness.Fresh)
+    {
+        double eps = (rules ?? PositionRules.Default).Epsilon;
+        var result = new RangedRank[cars.Count];
+        for (int i = 0; i < cars.Count; i++) result[i] = new RangedRank { Id = cars[i].Id, ClassId = cars[i].ClassId };
+
+        var byClass = new Dictionary<int, List<int>>();
+        for (int i = 0; i < cars.Count; i++)
+        {
+            if (!byClass.TryGetValue(cars[i].ClassId, out var list)) byClass[cars[i].ClassId] = list = new List<int>();
+            list.Add(i);
+        }
+
+        foreach (var members in byClass.Values)
+        {
+            bool allKnown = true;
+            foreach (int i in members)
+            {
+                var c = cars[i];
+                if (!double.IsFinite(c.Lo) || !double.IsFinite(c.Mid) || double.IsNaN(c.Hi) || c.Lo > c.Mid || c.Mid > c.Hi)
+                {
+                    allKnown = false;
+                    break;
+                }
+            }
+            if (!allKnown) continue;   // the class is not ranked: unknown, never a dropped car
+
+            int n = members.Count;
+            var lo = new double[n];
+            var mid = new double[n];
+            var hi = new double[n];
+            for (int k = 0; k < n; k++)
+            {
+                var c = cars[members[k]];
+                lo[k] = RoundTime(c.Lo);
+                mid[k] = RoundTime(c.Mid);
+                hi[k] = RoundTime(c.Hi);
+            }
+
+            var order = new int[n];
+            for (int k = 0; k < n; k++) order[k] = k;
+            Array.Sort(order, (x, y) =>
+            {
+                int byMid = mid[x].CompareTo(mid[y]);
+                if (byMid != 0) return byMid;
+                int tx = cars[members[x]].TieOrder, ty = cars[members[y]].TieOrder;
+                if ((tx >= 0) != (ty >= 0)) return tx >= 0 ? -1 : 1;
+                if (tx != ty) return tx.CompareTo(ty);
+                return cars[members[x]].Id.CompareTo(cars[members[y]].Id);
+            });
+
+            var center = new int[n];
+            for (int r = 0; r < n; r++) center[order[r]] = r + 1;
+
+            var best = new int[n];
+            var worst = new int[n];
+            for (int k = 0; k < n; k++)
+            {
+                int ahead = 0, maybe = 0;
+                for (int j = 0; j < n; j++)
+                {
+                    if (j == k) continue;
+                    if (hi[j] < lo[k]) ahead++;
+                    if (lo[j] < hi[k]) maybe++;
+                }
+                best[k] = Math.Min(1 + ahead, center[k]);
+                worst[k] = Math.Max(1 + maybe, center[k]);
+            }
+
+            // П4: chains of neighbours by the centre closer than ε≈.
+            var equal = new bool[n];
+            int start = 0;
+            for (int r = 1; r <= n; r++)
+            {
+                bool chained = r < n && Math.Abs(mid[order[r]] - mid[order[r - 1]]) < eps;
+                if (chained) continue;
+                if (r - start >= 2)
+                    for (int g = start; g < r; g++)
+                    {
+                        int k = order[g];
+                        best[k] = Math.Min(best[k], start + 1);
+                        worst[k] = Math.Max(worst[k], r);
+                        equal[k] = true;
+                    }
+                start = r;
+            }
+
+            for (int k = 0; k < n; k++)
+            {
+                int i = members[k];
+                result[i] = result[i] with
+                {
+                    Position = RangeCell.Known(best[k], center[k], worst[k], ValueOrigin.Estimated, freshness, cars[i].Strength),
+                    PracticallyEqual = equal[k],
+                };
+            }
+        }
+        return result;
     }
 }
