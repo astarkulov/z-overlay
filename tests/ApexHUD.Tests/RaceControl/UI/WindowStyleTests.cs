@@ -14,6 +14,7 @@ using ApexHUD.Core.Theme;
 using ApexHUD.Tests.Compliance;
 using ApexHUD.Windows.RaceControl;
 using ApexHUD.Windows.RaceControl.Shell;
+using Forms = System.Windows.Forms;
 
 namespace ApexHUD.Tests.RaceControl.UI;
 
@@ -40,8 +41,18 @@ internal static class Sta
 /// T-UI-01 and T-UI-02 (window part) — 10 §7, 05 §11.1, 02 §7.1 C-06, AC-M-12, AC-M-13. The window is never shown:
 /// it is created on an STA thread, its HWND is made with <c>WindowInteropHelper.EnsureHandle</c> (no Show), styles are
 /// read back from the HWND, then the window is closed. Each test also checks that the HWND stayed invisible.
-/// Expected bounds are the literal monitor rectangles of <see cref="WindowPlacementTests"/>.
 /// </summary>
+/// <remarks>
+/// Three layers of window geometry tests (DL-024):
+/// 1. pure rules with literals — <see cref="WindowPlacementTests"/>;
+/// 2. this class: the window with fake monitors (<see cref="WindowPlacementTests.Three"/>) and the bounds it commands,
+///    <see cref="RaceControlWindow.TargetBounds"/>, against the literal monitor rectangles. The size of the real HWND is
+///    not checked here: Windows caps a window at <see cref="SystemParameters.MaximumWindowTrackWidth"/> ×
+///    <see cref="SystemParameters.MaximumWindowTrackHeight"/> (the virtual screen of this machine plus the frame), so a
+///    fake 2560 × 1440 monitor on a 1920 × 1080 machine gives an HWND 1940 wide — a fact about the machine, not the code;
+/// 3. <see cref="RealDisplayWindowTests"/>: the real monitors of this machine; expectations come from display parameters
+///    the test reads itself (WPF <see cref="SystemParameters"/>, WinForms <c>Screen</c>), and the real HWND is checked.
+/// </remarks>
 public class WindowStyleTests
 {
     private const int WS_EX_TRANSPARENT = 0x00000020;
@@ -67,12 +78,15 @@ public class WindowStyleTests
         Assert.False(Win32.IsWindowVisible(hwnd));
     }
 
-    private static void AssertBounds(Rect expected, Window w)
+    /// <summary>The bounds the window commanded (placement rules applied by the window), not the HWND Windows made of them.</summary>
+    private static void AssertBounds(Rect expected, RaceControlWindow w)
     {
-        Assert.Equal(expected.X, w.Left, 6);
-        Assert.Equal(expected.Y, w.Top, 6);
-        Assert.Equal(expected.Width, w.Width, 6);
-        Assert.Equal(expected.Height, w.Height, 6);
+        var t = w.TargetBounds;
+        Assert.False(t.IsEmpty, "no bounds commanded");
+        Assert.Equal(expected.X, t.X, 6);
+        Assert.Equal(expected.Y, t.Y, 6);
+        Assert.Equal(expected.Width, t.Width, 6);
+        Assert.Equal(expected.Height, t.Height, 6);
     }
 
     // ---------------- T-UI-01: a normal window (C-06) ----------------
@@ -335,7 +349,10 @@ public class WindowStyleTests
             Assert.Equal(RaceControlWindowMode.Fullscreen, w.Mode);
             w.ExitFullscreen();
             Assert.Same(WindowPlacementTests.M3, w.CurrentMonitor);
-            var nb = new Rect(w.Left, w.Top, w.Width, w.Height);
+            // Offset (160, 70) from DISPLAY2's work-area corner → (−1120, 70) on DISPLAY3, then clamped to its work area
+            // (−1280, 0, 1280, 984): w = 1280, x = −1280, y = 70 (≤ 984 − 900 = 84)
+            AssertBounds(new Rect(-1280, 70, 1280, 900), w);
+            var nb = w.TargetBounds;
             Assert.True(WindowPlacementTests.M3.WorkArea.Contains(nb), nb.ToString());
             AssertNeverShown(w, hwnd);
         }
@@ -510,6 +527,191 @@ public class WindowStyleTests
             Assert.Equal(1, created); // the same instance is moved, so its state (selection, scroll) is kept
             w.Shell.SwitchWorkspace(WorkspaceId.Engineer);
             Assert.Equal(2, created); // another slot (Инженер, «Топливо и стинт») has its own view
+        }
+        finally { w.Close(); }
+    });
+}
+
+/// <summary>
+/// T-UI-01…03 on the real display configuration of this machine (10 §7.2–7.5, UX-14), with one monitor or several.
+/// The window uses its own monitor source (<c>MonitorEnumerator.FromSystem</c>); every expectation is built from display
+/// parameters the test reads itself — WPF <see cref="SystemParameters"/> (primary screen, work area, virtual screen,
+/// maximum track size) and WinForms <c>Screen</c> (per-monitor rectangles in pixels) — never from the code under test
+/// and never from the developer's monitor. The HWND is checked with <c>GetWindowRect</c> (existing interop, 02 §4).
+/// The window is never shown.
+/// </summary>
+public class RealDisplayWindowTests
+{
+    /// <summary>Pixels per DIP of this system-aware process, from two independent reads of the primary screen.</summary>
+    private static double Scale => Forms.Screen.PrimaryScreen!.Bounds.Width / SystemParameters.PrimaryScreenWidth;
+
+    private static Rect Dip(System.Drawing.Rectangle px) =>
+        new(px.X / Scale, px.Y / Scale, px.Width / Scale, px.Height / Scale);
+
+    private static (RaceControlWindow Window, IntPtr Hwnd) Real(SavedWindowPlacement? saved = null)
+    {
+        var w = new RaceControlWindow(null, () => saved, null);
+        var hwnd = new WindowInteropHelper(w).EnsureHandle();
+        return (w, hwnd);
+    }
+
+    private static void AssertNeverShown(RaceControlWindow w, IntPtr hwnd)
+    {
+        Assert.False(w.IsVisible);
+        Assert.False(Win32.IsWindowVisible(hwnd));
+    }
+
+    private static void AssertRect(Rect expected, Rect actual, double tol, string what)
+    {
+        Assert.True(Math.Abs(expected.X - actual.X) <= tol && Math.Abs(expected.Y - actual.Y) <= tol
+            && Math.Abs(expected.Width - actual.Width) <= tol && Math.Abs(expected.Height - actual.Height) <= tol,
+            $"{what}: expected {expected}, actual {actual}, tolerance {tol}");
+    }
+
+    /// <summary>The HWND in pixels.</summary>
+    private static System.Drawing.Rectangle WindowRect(IntPtr hwnd)
+    {
+        Assert.True(Win32.GetWindowRect(hwnd, out var r));
+        return System.Drawing.Rectangle.FromLTRB(r.Left, r.Top, r.Right, r.Bottom);
+    }
+
+    /// <summary>
+    /// The window as WPF reports it back from the HWND. The HWND has whole pixels, so a DIP value that is not a whole
+    /// number of pixels comes back within one pixel (1 / <see cref="Scale"/> DIP).
+    /// </summary>
+    private static void AssertRealBounds(Rect expected, Window w, string what) =>
+        AssertRect(expected, new Rect(w.Left, w.Top, w.Width, w.Height), 1 / Scale + 1e-9, what);
+
+    [Fact]
+    public void Monitor_list_matches_the_display_parameters_of_this_machine() => Sta.Run(() =>
+    {
+        var (w, hwnd) = Real();
+        try
+        {
+            var monitors = w.GetMonitors();
+            var screens = Forms.Screen.AllScreens;
+            Assert.Equal(screens.Length, monitors.Count);
+            Assert.Single(monitors, m => m.IsPrimary);
+
+            // Primary: WPF's own reads (SM_CXSCREEN/SM_CYSCREEN, SPI_GETWORKAREA) in DIP; the primary is at (0, 0)
+            var primary = monitors.Single(m => m.IsPrimary);
+            AssertRect(new Rect(0, 0, SystemParameters.PrimaryScreenWidth, SystemParameters.PrimaryScreenHeight), primary.Bounds, 1e-6, "primary bounds");
+            AssertRect(SystemParameters.WorkArea, primary.WorkArea, 1e-6, "primary work area");
+
+            // All monitors together cover exactly the virtual screen
+            var union = Rect.Empty;
+            foreach (var m in monitors) union.Union(m.Bounds);
+            AssertRect(new Rect(SystemParameters.VirtualScreenLeft, SystemParameters.VirtualScreenTop,
+                SystemParameters.VirtualScreenWidth, SystemParameters.VirtualScreenHeight), union, 1e-6, "virtual screen");
+
+            // Each monitor: the same device, its pixel size, and DIP = pixels / scale
+            foreach (var s in screens)
+            {
+                var m = Assert.Single(monitors, x => x.DeviceName == s.DeviceName);
+                Assert.Equal(s.Primary, m.IsPrimary);
+                Assert.Equal(s.Bounds.Width, m.PixelWidth);
+                Assert.Equal(s.Bounds.Height, m.PixelHeight);
+                AssertRect(Dip(s.Bounds), m.Bounds, 1e-6, s.DeviceName + " bounds");
+                AssertRect(Dip(s.WorkingArea), m.WorkArea, 1e-6, s.DeviceName + " work area");
+            }
+            AssertNeverShown(w, hwnd);
+        }
+        finally { w.Close(); }
+    });
+
+    [Fact]
+    public void F11_covers_the_bounds_of_each_real_monitor_and_Esc_returns_to_the_saved_bounds() => Sta.Run(() =>
+    {
+        foreach (var s in Forms.Screen.AllScreens)
+        {
+            // A normal-state rectangle inside this monitor's work area, so the placement keeps it as is (UX-14):
+            // the minimum size 960 × 600 or the whole work area if it is smaller, centred
+            var wa = Dip(s.WorkingArea);
+            double nw = Math.Min(960, wa.Width), nh = Math.Min(600, wa.Height);
+            var normal = new Rect(wa.X + Math.Floor((wa.Width - nw) / 2), wa.Y + Math.Floor((wa.Height - nh) / 2), nw, nh);
+            var (w, hwnd) = Real(new SavedWindowPlacement(s.DeviceName, normal, false, false));
+            try
+            {
+                w.PrepareShow(activate: false);
+                Assert.Equal(s.DeviceName, w.CurrentMonitor!.DeviceName);
+                Assert.Equal(RaceControlWindowMode.Normal, w.Mode);
+                AssertRect(normal, w.TargetBounds, 1e-6, s.DeviceName + " normal target");
+                AssertRealBounds(normal, w, s.DeviceName + " normal HWND");
+
+                Assert.True(w.HandleKey(Key.F11, ModifierKeys.None));
+                Assert.Equal(RaceControlWindowMode.Fullscreen, w.Mode);
+                Assert.Equal(WindowStyle.None, w.WindowStyle);
+                Assert.False(w.Topmost);
+                var bounds = Dip(s.Bounds);
+                AssertRect(bounds, w.TargetBounds, 1e-6, s.DeviceName + " full screen target");
+                // A real monitor always fits the size Windows allows (the virtual screen plus the frame)
+                Assert.True(bounds.Width <= SystemParameters.MaximumWindowTrackWidth && bounds.Height <= SystemParameters.MaximumWindowTrackHeight);
+                // The HWND covers exactly the monitor, taskbar included (10 §7.2): Bounds, not the work area
+                Assert.Equal(s.Bounds, WindowRect(hwnd));
+                AssertRealBounds(bounds, w, s.DeviceName + " full screen HWND");
+
+                Assert.True(w.HandleKey(Key.Escape, ModifierKeys.None));
+                Assert.Equal(RaceControlWindowMode.Normal, w.Mode);
+                Assert.Equal(WindowStyle.SingleBorderWindow, w.WindowStyle);
+                AssertRect(normal, w.TargetBounds, 1e-6, s.DeviceName + " back target");
+                AssertRealBounds(normal, w, s.DeviceName + " back HWND");
+                AssertNeverShown(w, hwnd);
+            }
+            finally { w.Close(); }
+        }
+    });
+
+    [Fact]
+    public void Move_to_monitor_menu_lists_the_real_monitors_and_full_screen_follows() => Sta.Run(() =>
+    {
+        var (w, hwnd) = Real();
+        try
+        {
+            w.PrepareShow(activate: false);
+            var screens = Forms.Screen.AllScreens;
+            var move = w.BuildWindowMenu(w.GetMonitors()).Items.OfType<MenuItem>().Single(i => (string)i.Header == RaceControlWindow.MoveToMonitorHeader);
+            var items = move.Items.OfType<MenuItem>().ToList();
+            // 10 §7.3 label format with the pixel sizes Windows reports for each screen, in the order Windows lists them
+            var expected = screens.Select((s, i) => $"Монитор {i + 1} · {s.Bounds.Width} × {s.Bounds.Height}{(s.Primary ? " · основной" : "")}").ToArray();
+            Assert.Equal(expected, items.Select(i => (string)i.Header).ToArray());
+
+            w.EnterFullscreen(null); // first start: on the primary monitor
+            Assert.Equal(Forms.Screen.PrimaryScreen!.Bounds, WindowRect(hwnd));
+            for (int i = 0; i < screens.Length; i++)
+            {
+                items[i].RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+                Assert.Equal(screens[i].DeviceName, w.CurrentMonitor!.DeviceName);
+                Assert.Equal(RaceControlWindowMode.Fullscreen, w.Mode);
+                AssertRect(Dip(screens[i].Bounds), w.TargetBounds, 1e-6, screens[i].DeviceName + " target");
+                Assert.Equal(screens[i].Bounds, WindowRect(hwnd));
+            }
+            AssertNeverShown(w, hwnd);
+        }
+        finally { w.Close(); }
+    });
+
+    [Fact]
+    public void Windows_caps_a_window_larger_than_the_virtual_screen_but_the_target_keeps_the_monitor_bounds() => Sta.Run(() =>
+    {
+        // DL-024: the cause of 1940 instead of 2560. A fake monitor 1000 DIP wider and higher than the whole virtual
+        // screen of this machine: the window commands its bounds, Windows makes the HWND only as large as the maximum
+        // track size (default WM_GETMINMAXINFO, SM_CXMAXTRACK × SM_CYMAXTRACK) and WPF reports that size back
+        var huge = new Rect(SystemParameters.VirtualScreenLeft, SystemParameters.VirtualScreenTop,
+            SystemParameters.VirtualScreenWidth + 1000, SystemParameters.VirtualScreenHeight + 1000);
+        var fake = new MonitorInfo(@"\\.\FAKE", huge, huge, true, 1, 1);
+        var w = new RaceControlWindow(null, () => null, null, _ => [fake]);
+        var hwnd = new WindowInteropHelper(w).EnsureHandle();
+        try
+        {
+            w.EnterFullscreen(fake);
+            AssertRect(huge, w.TargetBounds, 1e-6, "target");
+            Assert.True(SystemParameters.MaximumWindowTrackWidth < huge.Width && SystemParameters.MaximumWindowTrackHeight < huge.Height);
+            var px = WindowRect(hwnd);
+            Assert.Equal(SystemParameters.MaximumWindowTrackWidth * Scale, px.Width, 1.0);
+            Assert.Equal(SystemParameters.MaximumWindowTrackHeight * Scale, px.Height, 1.0);
+            Assert.Equal(SystemParameters.MaximumWindowTrackWidth, w.Width, 1 / Scale + 1e-9);
+            Assert.Equal(SystemParameters.MaximumWindowTrackHeight, w.Height, 1 / Scale + 1e-9);
+            AssertNeverShown(w, hwnd);
         }
         finally { w.Close(); }
     });

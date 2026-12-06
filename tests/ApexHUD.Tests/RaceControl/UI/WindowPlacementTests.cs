@@ -140,6 +140,18 @@ public class WindowPlacementTests
     }
 
     [Fact]
+    public void Full_screen_and_move_chain_of_the_window_menu()
+    {
+        // The geometry the window applies in WindowStyleTests' menu test, as pure functions (DL-024 layer 1):
+        // full screen is the Bounds of each monitor, never its work area
+        AssertRect(new Rect(1920, -200, 2560, 1440), WindowPlacement.FullscreenBounds(M2));
+        AssertRect(new Rect(-1280, 0, 1280, 1024), WindowPlacement.FullscreenBounds(M3));
+        // M2 → M3: offset from M2's work-area corner (2080 − 1920, −130 + 200) = (160, 70) → (−1120, 70) on M3;
+        // w = min(1600, 1280) = 1280, x = clamp(−1120, −1280, 0 − 1280) = −1280, y = clamp(70, 0, 984 − 900 = 84) = 70
+        AssertRect(new Rect(-1280, 70, 1280, 900), WindowPlacement.MoveToMonitor(new Rect(2080, -130, 1600, 900), M2, M3));
+    }
+
+    [Fact]
     public void Monitor_of_bounds_is_the_largest_overlap_or_the_nearest()
     {
         // Overlap with M1: 120×300 = 36 000; with M2: 280×300 = 84 000 → M2

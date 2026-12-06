@@ -37,6 +37,7 @@ public partial class RaceControlWindow : Window, IRaceControlWindowHost
     private bool _maximizeOnFirstActivation;
     private bool _applyingBounds;
     private Rect _normalBounds = Rect.Empty;
+    private Rect _targetBounds = Rect.Empty;
     private MonitorInfo? _monitor;
 
     /// <param name="shell">Shell state; a new one with defaults (Strategist, Comfortable, 100 %) when null.</param>
@@ -80,6 +81,16 @@ public partial class RaceControlWindow : Window, IRaceControlWindowHost
     /// <summary>The monitor the window is placed on (null before placement).</summary>
     public MonitorInfo? CurrentMonitor => _monitor;
 
+    /// <summary>
+    /// The bounds in DIP the window last asked for (placement, full screen, move to a monitor), or its real bounds after
+    /// the user moved or resized the shown window; empty before placement. This is what the placement rules computed.
+    /// The real HWND may differ: Windows caps a window's size at <c>SM_CXMAXTRACK</c> × <c>SM_CYMAXTRACK</c>
+    /// (<see cref="SystemParameters.MaximumWindowTrackWidth"/>, the virtual screen plus the frame) through the default
+    /// <c>WM_GETMINMAXINFO</c>, and WPF writes the capped size back into <c>Width</c>/<c>Height</c>. Bounds of a
+    /// monitor that really exists always fit; a larger rectangle (a fake monitor in a test) does not.
+    /// </summary>
+    public Rect TargetBounds => _targetBounds;
+
     /// <summary>Takes the latest frame on the UI thread (05 §8). A minimized window does not redraw (10 §7.6).</summary>
     public void ApplyFrame(RaceControlFrame frame) => _vm.ApplyFrame(frame);
 
@@ -98,9 +109,17 @@ public partial class RaceControlWindow : Window, IRaceControlWindowHost
     // ---------------- Monitors and placement (10 §7.3–7.4) ----------------
 
     /// <summary>Monitors in DIP of this window (system-aware process: one device transform for all, 10 §7.5).</summary>
+    /// <remarks>
+    /// Before the first Show the window is not yet the root visual of its source, so
+    /// <c>PresentationSource.FromVisual</c> is null even after <c>EnsureHandle</c>; the transform is taken from the
+    /// <see cref="HwndSource"/> of the HWND instead, otherwise a placement before Show would treat pixels as DIP at a
+    /// Windows scale other than 100 %.
+    /// </remarks>
     public IReadOnlyList<MonitorInfo> GetMonitors()
     {
-        var fromDevice = PresentationSource.FromVisual(this)?.CompositionTarget?.TransformFromDevice ?? Matrix.Identity;
+        var hwnd = new WindowInteropHelper(this).Handle;
+        var source = (hwnd != IntPtr.Zero ? HwndSource.FromHwnd(hwnd) : null) ?? PresentationSource.FromVisual(this);
+        var fromDevice = source?.CompositionTarget?.TransformFromDevice ?? Matrix.Identity;
         return _monitorSource(fromDevice);
     }
 
@@ -247,7 +266,13 @@ public partial class RaceControlWindow : Window, IRaceControlWindowHost
         finally { _applyingBounds = false; }
     }
 
-    private Rect CurrentBounds()
+    /// <summary>
+    /// The window's bounds as the placement rules know them (<see cref="TargetBounds"/>), so the next rule never starts
+    /// from a size Windows capped; read from the window only before the first placement.
+    /// </summary>
+    private Rect CurrentBounds() => _targetBounds.IsEmpty ? ReadBounds() : _targetBounds;
+
+    private Rect ReadBounds()
     {
         double w = double.IsNaN(Width) ? ActualWidth : Width;
         double h = double.IsNaN(Height) ? ActualHeight : Height;
@@ -260,6 +285,7 @@ public partial class RaceControlWindow : Window, IRaceControlWindowHost
         _applyingBounds = true;
         try
         {
+            _targetBounds = r;
             Left = r.X;
             Top = r.Y;
             Width = r.Width;
@@ -270,9 +296,12 @@ public partial class RaceControlWindow : Window, IRaceControlWindowHost
 
     private void TrackNormalBounds()
     {
-        if (_applyingBounds || _maximizeOnFirstActivation) return;
-        if (_mode == RaceControlWindowMode.Normal && WindowState == WindowState.Normal && IsLoaded)
-            _normalBounds = CurrentBounds();
+        if (_applyingBounds || !IsLoaded || WindowState != WindowState.Normal) return;
+        // The shown window was moved or resized by the user (or by Windows): the real bounds are now the known ones
+        _targetBounds = ReadBounds();
+        if (_maximizeOnFirstActivation) return;
+        if (_mode == RaceControlWindowMode.Normal)
+            _normalBounds = _targetBounds;
     }
 
     private void OnStateChanged(object? sender, EventArgs e)
