@@ -226,6 +226,42 @@ public class IdentityTests
         Assert.Equal(OwnEntrySource.User, cleared.OwnEntrySource);
     }
 
+    [Fact]
+    public void T_HIST_09_user_clear_is_not_overridden_by_a_later_auto()
+    {
+        // DL-021: Auto(0), User(−1), Auto(1) — the explicit clear stands; before the fix the last Auto gave OwnEntryId 1.
+        var s = new Script();
+        s.Register(Script.TeamA, 0);
+        s.Register(Script.TeamB, 0);
+        s.Own(0, OwnEntrySource.Auto, 0);
+        s.Own(-1, OwnEntrySource.User, 50);
+        var lateAuto = s.Own(1, OwnEntrySource.Auto, 60);
+        s.Own(0, OwnEntrySource.Auto, 70);
+        var st = s.Fold();
+
+        Assert.Null(st.OwnEntryId);
+        Assert.Equal(OwnEntrySource.User, st.OwnEntrySource);
+        // The ignored Autos are applied events (natural key Seq) without a projection change: counted, not duplicates.
+        Assert.Equal(6, st.Counters.EventsApplied);
+        Assert.Equal(0, st.Counters.DuplicatesSkipped);
+        Assert.DoesNotContain(st.EventLog, x => x.Seq == lateAuto.Seq);
+
+        // A clear before any assignment also stands (the user said "no own car" before the router spoke).
+        var t = new Script();
+        t.Register(Script.TeamA, 0);
+        t.Own(-1, OwnEntrySource.User, 0);
+        t.Own(0, OwnEntrySource.Auto, 1);
+        var st2 = t.Fold();
+        Assert.Null(st2.OwnEntryId);
+        Assert.Equal(OwnEntrySource.User, st2.OwnEntrySource);
+
+        // A new user choice after the clear still applies.
+        s.Own(1, OwnEntrySource.User, 80);
+        var chosen = s.Fold();
+        Assert.Equal(1, chosen.OwnEntryId);
+        Assert.Equal(OwnEntrySource.User, chosen.OwnEntrySource);
+    }
+
     [Theory]
     [InlineData(true, false)]
     [InlineData(false, true)]
