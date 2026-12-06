@@ -178,6 +178,19 @@ public static class PaceModel
         return Strength.Medium;
     }
 
+    /// <summary>
+    /// Seconds from progress <paramref name="progressNow"/> to <paramref name="targetProgress"/> at the current pace
+    /// (07 §6.4: P̂ of the current stint and driver). 07 §13 П11 (г): the lap of a planned stop comes from the stint
+    /// length in laps (<see cref="StopsModel.PlannedStopLaps"/>); the pace only sets when that lap is reached, so a pace
+    /// change moves the time of the stop, not its lap. NaN when an input is unknown or the target is behind.
+    /// </summary>
+    public static double SecondsToProgress(double progressNow, double targetProgress, double pace)
+    {
+        if (!double.IsFinite(progressNow) || !double.IsFinite(targetProgress) || !double.IsFinite(pace) || pace <= 0) return double.NaN;
+        double laps = targetProgress - progressNow;
+        return laps < 0 ? double.NaN : laps * pace;
+    }
+
     /// <summary>Median; NaN for an empty list.</summary>
     public static double Median(IReadOnlyList<double> values)
     {

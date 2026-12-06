@@ -1,0 +1,864 @@
+using System.Collections.Immutable;
+using ApexHUD.Core.RaceControl.Contracts;
+using ApexHUD.Core.RaceControl.Strategy;
+
+namespace ApexHUD.Tests.RaceControl.Strategy;
+
+/// <summary>
+/// MATH-08: the models of MATH-01 under the rules of 07 §13 П5, П7, П10, П11 as decided by the user on 2026-12-06
+/// (DL-017, DL-023) and the return after a long absence (06 §14.4, DL-022). One set per rule. Expected values are the
+/// literals of 07 §13 E14–E23 (oracle (а): hand calculation recomputed by tools/Verify-Oracles.ps1), hand-computed
+/// analytic cases (б, the arithmetic is in the comments) and invariants (в). No expected value is produced by the code
+/// under test.
+/// </summary>
+public class UserRulesTests
+{
+    private static CompletedStint N(double laps) => new(laps, StintEndKind.NormalStop);
+    private static CompletedStint Anomalous(double laps) => new(laps, StintEndKind.AnomalousStop);
+
+    private static RivalStopsInput Rival(double current, double progress, double distance, params CompletedStint[] stints) => new()
+    {
+        Stints = stints,
+        CurrentStintLaps = current,
+        Progress = progress,
+        DistanceToFinish = distance,
+    };
+
+    private static void AssertRange(RangeCell cell, double lo, double mid, double hi)
+    {
+        Assert.True(cell.IsKnown, "expected a known range");
+        Assert.Equal(lo, cell.Lo, 9);
+        Assert.Equal(mid, cell.Mid, 9);
+        Assert.Equal(hi, cell.Hi, 9);
+    }
+
+    private static void AssertWindow(RangeCell window, double lo, double hi)
+    {
+        Assert.True(window.IsKnown, "expected a known window");
+        Assert.Equal(lo, window.Lo, 9);
+        Assert.Equal(hi, window.Hi, 9);
+    }
+
+    private static RuleExplanation Line(StopsEstimate e, StopsRule rule)
+    {
+        var lines = StopsModel.Explain(e, "X");
+        Assert.Contains(lines, l => l.Rule == rule);
+        return lines.First(l => l.Rule == rule);
+    }
+
+    private static RangedTime T(int id, double lo, double mid, double hi, int tie, int cls = 1) =>
+        new() { Id = id, ClassId = cls, Lo = lo, Mid = mid, Hi = hi, TieOrder = tie };
+
+    private static void AssertPosition(RangedRank r, int best, int center, int worst)
+    {
+        Assert.True(r.Position.IsKnown, $"position of {r.Id} expected known");
+        Assert.Equal(best, r.Position.Lo, 9);
+        Assert.Equal(center, r.Position.Mid, 9);
+        Assert.Equal(worst, r.Position.Hi, 9);
+    }
+
+    // ================================================================== П5: unknown strategy (07 §13 E15, DL-017)
+
+    /// <summary>E15 (b) class: O, U1, W, U3 (unknown), U2; last crossing in the order of G: W, O, U1, U3, U2.</summary>
+    private static RangedTime[] E15b(RangedTime u3) =>
+    [
+        T(1, 102, 105, 108, 1),               // O — own car
+        T(2, 107, 110, 176, 2),               // U1
+        T(3, 114, 120, 126, 0),               // W — class leader on track
+        u3,                                   // U3
+        T(5, 152, 155, 158, 4),               // U2
+    ];
+
+    [Fact]
+    [Trait("Rule", "П5")]
+    [Trait("Test", "T-MATH-22")]
+    public void P5_unknown_strategy_is_shown_as_question_with_class_hint_and_open_upper_end()
+    {
+        // E15 (b): U3, a = 10, L_rem = 40, no own and no same-model stints; class 26, 27, 28 (W), 29, 30 (O).
+        var u3 = StopsModel.ForRival(Rival(10, 60, 40) with { ClassFullStints = [26, 27, 28, 29, 30] });
+        Assert.Equal(1, u3.StopsRemaining.Lo, 9);                       // n(30) = ceil(20/30) = 1 — best physically possible
+        Assert.Equal(1, u3.StopsRemaining.Mid, 9);                      // n(28) = ceil(22/28) = 1 — the main estimate
+        Assert.True(double.IsPositiveInfinity(u3.StopsRemaining.Hi));   // pessimistic bound, unbounded → «1 (≥ 1)»
+        Assert.True(u3.StopsRemaining.Flags.HasFlag(ValueFlags.AtLeast));
+        Assert.True(u3.Notes.HasFlag(StopsRuleNotes.UnknownStrategy));  // shown «?»
+        Assert.False(u3.StintCapacity.IsKnown);
+
+        var line = Line(u3, StopsRule.P5);
+        Assert.Contains("?", line.Text);
+        Assert.Contains("не меньше 1", line.Text);
+    }
+
+    [Fact]
+    [Trait("Rule", "П5")]
+    [Trait("Test", "T-MATH-22")]
+    public void P5_E15b_unknown_rival_stays_in_the_ranking_last_place_is_only_its_bound()
+    {
+        // NT (07 §7) of E15 (b): U3 = 65 + 1·60 = 125 [65 + 57 = 122 .. ∞].
+        var r = PositionModel.RankRanges(E15b(T(4, 122, 125, double.PositiveInfinity, 3)));
+        AssertPosition(r[0], 1, 1, 2);   // O — P1, P1–P2
+        AssertPosition(r[1], 1, 2, 5);   // U1 — P2, P1–P5
+        AssertPosition(r[2], 2, 3, 4);   // W — P3, P2–P4
+        AssertPosition(r[3], 2, 4, 5);   // U3 — P4 main, P2 best, P5 pessimistic bound
+        AssertPosition(r[4], 3, 5, 5);   // U2 — P5, P3–P5
+        Assert.DoesNotContain(r, x => x.PracticallyEqual);
+        // Documented errors: "последнее место как основной прогноз" would give U3 P5 and U2 P4.
+        Assert.NotEqual(5, r[3].Position.Mid);
+        Assert.Equal(5, r[4].Position.Mid);
+    }
+
+    [Fact]
+    [Trait("Rule", "П5")]
+    [Trait("Test", "T-MATH-22")]
+    public void P5_E15a_strategy_from_the_same_model()
+    {
+        var r = PositionModel.RankRanges(
+        [
+            T(1, 102, 105, 108, 1), T(2, 107, 110, 176, 2), T(3, 114, 120, 126, 0), T(5, 152, 155, 158, 3),
+        ]);
+        AssertPosition(r[0], 1, 1, 2);   // O — P1, P1–P2
+        AssertPosition(r[1], 1, 2, 4);   // U1 — P2, P1–P4
+        AssertPosition(r[2], 2, 3, 3);   // W — P3, P2–P3
+        AssertPosition(r[3], 3, 4, 4);   // U2 — P4, P3–P4
+    }
+
+    [Fact]
+    [Trait("Rule", "П5")]
+    [Trait("Test", "T-MATH-22")]
+    public void P5_E15b_invariant_unknown_contains_every_known_strategy_and_keeps_the_centres()
+    {
+        // 07 §13 П5 invariant, checked by the script for n = 1…5: NT_U3 = 65 + n·[57..63]. Every other car's range with
+        // the strategy unknown contains its range with any known n, and its centre equals the centre at n = 1 (n_mid).
+        var unknown = PositionModel.RankRanges(E15b(T(4, 122, 125, double.PositiveInfinity, 3)));
+        for (int n = 1; n <= 5; n++)
+        {
+            var known = PositionModel.RankRanges(E15b(T(4, 65 + 57 * n, 65 + 60 * n, 65 + 63 * n, 3)));
+            foreach (int i in new[] { 0, 1, 2, 4 })
+            {
+                Assert.True(unknown[i].Position.Lo <= known[i].Position.Lo, $"n={n}, car {i}: best");
+                Assert.True(unknown[i].Position.Hi >= known[i].Position.Hi, $"n={n}, car {i}: worst");
+                if (n == 1) Assert.Equal(known[i].Position.Mid, unknown[i].Position.Mid);
+            }
+        }
+    }
+
+    [Fact]
+    [Trait("Rule", "П5")]
+    [Trait("Test", "T-MATH-22")]
+    public void P5_a_car_without_any_estimate_hides_its_class_instead_of_being_dropped()
+    {
+        // 07 §13: "соперник без данных не исключается из класса". Dropping U3 would shrink W to P2–P3 (documented error);
+        // with no estimate at all the class gets no net position ("нет", §9). Another class is unaffected.
+        var cars = E15b(T(4, double.NaN, double.NaN, double.NaN, 3)).Append(T(9, 50, 60, 70, 0, cls: 2)).ToArray();
+        var r = PositionModel.RankRanges(cars);
+        for (int i = 0; i < 5; i++) Assert.False(r[i].Position.IsKnown);
+        AssertPosition(r[5], 1, 1, 1);
+    }
+
+    [Fact]
+    [Trait("Rule", "П5")]
+    public void P5_same_model_capacity_has_its_own_explanation()
+    {
+        // E15 (a) U1: garage-ended stint only, a = 14, same model as W (26, 27, 28) → «1 (1–2)».
+        var u1 = StopsModel.ForRival(Rival(14, 60, 40, new CompletedStint(31, StintEndKind.Garage)) with { SameModelFullStints = [26, 27, 28] });
+        AssertRange(u1.StopsRemaining, 1, 1, 2);
+        Assert.True(u1.Notes.HasFlag(StopsRuleNotes.SameModelCapacity));
+        Assert.Contains("той же модели", Line(u1, StopsRule.P5).Text);
+    }
+
+    // ================================================================== П7: stop of unknown purpose (E22, E16 b)
+
+    private static RivalStopsInput E22() => Rival(10, 328, 56, N(24), N(25), N(26), Anomalous(18));
+
+    [Fact]
+    [Trait("Rule", "П7")]
+    public void P7_E22_centre_without_confirmed_refuel_and_no_negative_fuel()
+    {
+        // R: stints 24, 25, 26; last ordinary Stop on lap 300, a 9.0 s anomalous Stop on 318; now 328, L_rem = 56.
+        var e = StopsModel.ForRival(E22());
+        Assert.Equal(10, e.AgeLo, 9);                      // a_lo = 328 − 318
+        Assert.Equal(28, e.AgeHi, 9);                      // a_hi = 328 − 300
+        AssertRange(e.StintCapacity, 24, 25, 26);          // П8 only by a_lo: a_hi = 28 does not raise it
+        AssertRange(e.StopsRemaining, 2, 3, 3);            // «3 (2–3)»
+        AssertWindow(e.PitWindowLaps, 328, 344);           // [328 + max(0, 24 − 28), 328 + max(0, 26 − 10)]
+        Assert.True(e.Notes.HasFlag(StopsRuleNotes.UnknownStop));
+        Assert.True(e.Notes.HasFlag(StopsRuleNotes.MinimalRefuel));      // a_hi 28 > Ŝ 26: "no refuel" impossible
+        Assert.True(e.Notes.HasFlag(StopsRuleNotes.WindowStartsNow));    // justified: 28 ≥ Ŝ_lo = 24
+    }
+
+    [Fact]
+    [Trait("Rule", "П7")]
+    public void P7_E22_scenarios_and_documented_errors()
+    {
+        // Full refuel (a_eff = 10): 2, 2, 2; partial, 9 laps of fuel (a_eff = 19): 2, 2, 3; minimal (a_eff = Ŝ): 3, 3, 3.
+        Assert.Equal(2, StopsModel.StopsFor(26, 10, 56));
+        Assert.Equal(2, StopsModel.StopsFor(25, 10, 56));
+        Assert.Equal(2, StopsModel.StopsFor(24, 10, 56));
+        Assert.Equal(2, StopsModel.StopsFor(26, 19, 56));
+        Assert.Equal(2, StopsModel.StopsFor(25, 19, 56));
+        Assert.Equal(3, StopsModel.StopsFor(24, 19, 56));
+        Assert.Equal(3, StopsModel.StopsFor(26, 26, 56));
+        Assert.Equal(3, StopsModel.StopsFor(25, 25, 56));
+        Assert.Equal(3, StopsModel.StopsFor(24, 24, 56));
+        // Errors of 07 E22: "центр засчитывает заправку" n(25, 10) = 2; "П8 по a_hi" n(25, 28) = 2 in the centre.
+        var e = StopsModel.ForRival(E22());
+        Assert.Equal(3, e.StopsRemaining.Mid);
+        Assert.NotEqual(StopsModel.StopsFor(25, 10, 56), e.StopsRemaining.Mid);
+        Assert.NotEqual(StopsModel.StopsFor(25, 28, 56), e.StopsRemaining.Mid);
+    }
+
+    [Fact]
+    [Trait("Rule", "П7")]
+    public void P7_partial_refuels_lie_inside_the_range_because_n_does_not_decrease_with_the_age()
+    {
+        // Invariant (в): n(Ŝ, a) is non-decreasing in a for 0 ≤ a ≤ Ŝ, so every a_eff in [a_lo, min(a_hi, Ŝ')]
+        // gives a count inside [n_lo, n_hi].
+        foreach (double cap in new[] { 24.0, 25.0, 26.0 })
+        {
+            int previous = -1;
+            for (double a = 10; a <= cap + 1e-9; a += 0.5)
+            {
+                int n = StopsModel.StopsFor(cap, a, 56);
+                Assert.True(n >= previous, $"n({cap}, {a}) decreased");
+                Assert.InRange(n, 2, 3);   // E22: n_lo = 2, n_hi = 3
+                previous = n;
+            }
+        }
+    }
+
+    [Fact]
+    [Trait("Rule", "П7")]
+    public void P7_age_beyond_the_capacity_does_not_change_the_answer_no_negative_fuel()
+    {
+        // Invariant (в): once a_hi exceeds Ŝ', the tank is taken as empty now (a_eff = Ŝ'); a larger a_hi changes nothing.
+        var at28 = StopsModel.ForRival(E22());
+        var at300 = StopsModel.ForRival(Rival(10, 328, 56, N(24), N(25), N(26), Anomalous(290)));
+        Assert.Equal(300, at300.AgeHi, 9);
+        Assert.Equal(at28.StopsRemaining, at300.StopsRemaining);
+        Assert.Equal(at28.PitWindowLaps, at300.PitWindowLaps);
+        Assert.Equal(at28.StintCapacity, at300.StintCapacity);
+    }
+
+    [Fact]
+    [Trait("Rule", "П7")]
+    [Trait("Test", "T-MATH-21")]
+    public void P7_E16b_no_refuel_is_possible_when_the_age_is_below_the_capacity()
+    {
+        // E16 (b): a ∈ 3..25, Ŝ 27/27/28: a_hi = 25 ≤ Ŝ_lo = 27 — the remainder constraint does not fire; «2 (1–3)», 116–139.
+        var e = StopsModel.ForRival(Rival(3, 114, 36,
+            N(27), N(7), N(28), N(27), Anomalous(16), new CompletedStint(3, StintEndKind.DriveThrough), Anomalous(3)));
+        AssertRange(e.StopsRemaining, 1, 2, 3);
+        AssertWindow(e.PitWindowLaps, 116, 139);
+        Assert.True(e.Notes.HasFlag(StopsRuleNotes.UnknownStop));
+        Assert.False(e.Notes.HasFlag(StopsRuleNotes.MinimalRefuel));
+    }
+
+    [Fact]
+    [Trait("Rule", "П7")]
+    public void P7_explanation_names_the_assumption()
+    {
+        var text = Line(StopsModel.ForRival(E22()), StopsRule.P7).Text;
+        Assert.Contains("стоянка неизвестного назначения", text);
+        Assert.Contains("без подтверждённой заправки (допущение): 3", text);
+        Assert.Contains("полностью — 2", text);
+    }
+
+    // ================================================================== П8 (capacity grows with the age, E17)
+
+    [Fact]
+    [Trait("Rule", "П8")]
+    [Trait("Test", "T-MATH-21")]
+    public void P8_E17_capacity_grows_to_the_age_and_has_its_own_explanation()
+    {
+        var e = StopsModel.ForRival(Rival(28, 120, 56, N(26), N(27), N(30)));
+        AssertRange(e.StintCapacity, 28, 28, 30);
+        AssertRange(e.StopsRemaining, 2, 2, 2);
+        AssertWindow(e.PitWindowLaps, 120, 122);
+        Assert.True(e.Notes.HasFlag(StopsRuleNotes.CapacityGrewWithAge));
+        Assert.False(e.Notes.HasFlag(StopsRuleNotes.AgeOverMedian));   // П11 (в) does not change 30 here
+        Assert.Contains("не меньше 28", Line(e, StopsRule.P8).Text);
+    }
+
+    // ================================================================== П10: short stint (E16, DL-017)
+
+    private static readonly CompletedStint[] E16a = [N(27), N(7), N(28), N(27)];
+
+    [Fact]
+    [Trait("Rule", "П10")]
+    [Trait("Test", "T-MATH-21")]
+    public void P10_E16a_short_stint_raises_only_the_upper_bound_and_does_not_move_the_window()
+    {
+        // Y finished 100 laps, L_rem = 50, a = 11; full 27, 28, 27.
+        var e = StopsModel.ForRival(Rival(11, 100, 50, E16a));
+        AssertRange(e.StopsRemaining, 2, 2, 3);              // «2 (2–3)»: n_hi = n(27, 11) + 1
+        AssertWindow(e.PitWindowLaps, 116, 117);             // was 100–117 before DL-017
+        Assert.True(e.Notes.HasFlag(StopsRuleNotes.ShortStintUpperBound));
+        Assert.False(e.Notes.HasFlag(StopsRuleNotes.WindowStartsNow));   // a = 11 < Ŝ_lo = 27: no data to start now
+        // Documented error "короткий стинт — обязательная лишняя остановка": 3 (2–3).
+        Assert.NotEqual(3, e.StopsRemaining.Mid);
+    }
+
+    [Fact]
+    [Trait("Rule", "П10")]
+    [Trait("Test", "T-MATH-21")]
+    public void P10_minimum_centre_and_window_are_the_same_as_without_the_short_stint()
+    {
+        // Metamorphic (в): removing the short stint changes only n_hi, by exactly 1.
+        var with = StopsModel.ForRival(Rival(11, 100, 50, E16a));
+        var without = StopsModel.ForRival(Rival(11, 100, 50, N(27), N(28), N(27)));
+        Assert.Equal(without.StopsRemaining.Lo, with.StopsRemaining.Lo);
+        Assert.Equal(without.StopsRemaining.Mid, with.StopsRemaining.Mid);
+        Assert.Equal(without.StopsRemaining.Hi + 1, with.StopsRemaining.Hi);
+        Assert.Equal(without.PitWindowLaps, with.PitWindowLaps);
+        Assert.Equal(without.StintCapacity, with.StintCapacity);
+    }
+
+    [Theory]
+    [Trait("Rule", "П10")]
+    [Trait("Test", "T-MATH-21")]
+    [InlineData(new double[] { 27, 7, 28, 6, 27 })]           // two short stints (7, 6): median 27, half 13.5
+    [InlineData(new double[] { 27, 7, 28, 6, 27, 5, 27 })]    // three short stints (7, 6, 5): median 27
+    public void P10_several_short_stints_raise_the_upper_bound_once(double[] laps)
+    {
+        // DL-021 review note on MATH-01: +1 once, however many short stints. Full stints stay 27, 28, 27 (Ŝ 27/27/28),
+        // so the expected numbers are those of E16 (a): «2 (2–3)», window 116–117.
+        var stints = laps.Select(N).ToArray();
+        var e = StopsModel.ForRival(Rival(11, 100, 50, stints));
+        Assert.True(e.ShortStints.Count >= 2);
+        AssertRange(e.StintCapacity, 27, 27, 28);
+        AssertRange(e.StopsRemaining, 2, 2, 3);
+        AssertWindow(e.PitWindowLaps, 116, 117);
+    }
+
+    [Fact]
+    [Trait("Rule", "П10")]
+    public void P10_window_starts_now_only_when_the_age_reached_the_lower_capacity()
+    {
+        // E17: a = 28 ≥ Ŝ_lo = 26 → 120–122 starts now; E22: a_hi = 28 ≥ 24 → 328; E16 (a): 11 < 27 → 116.
+        Assert.Equal(120, StopsModel.ForRival(Rival(28, 120, 56, N(26), N(27), N(30))).PitWindowLaps.Lo, 9);
+        Assert.Equal(328, StopsModel.ForRival(E22()).PitWindowLaps.Lo, 9);
+        Assert.Equal(116, StopsModel.ForRival(Rival(11, 100, 50, E16a)).PitWindowLaps.Lo, 9);
+    }
+
+    [Fact]
+    [Trait("Rule", "П10")]
+    public void P10_explanation_says_upper_bound_with_margin_and_window_not_moved()
+    {
+        var text = Line(StopsModel.ForRival(Rival(11, 100, 50, E16a)), StopsRule.P10).Text;
+        Assert.Contains("стинт 7 кругов", text);
+        Assert.Contains("+1 (с запасом)", text);
+        Assert.Contains("окно не сдвинуто", text);
+    }
+
+    // ================================================================== П11 (а)–(и) (E23, E17, E18)
+
+    /// <summary>
+    /// E23: M, first seen on lap 4 (PartialStart). Stints by visits 20, 26, 27, 31 (6 caution laps), 28, 9 (ended by a
+    /// 7.0 s anomalous stop), 20, 35 (gap 150 s, Λ_min = 60 s). Last exit at 200.05, K_fin = 265.
+    /// </summary>
+    private static RivalStopsInput E23(double progress) => new()
+    {
+        Stints =
+        [
+            N(20), N(26), N(27), N(31) with { CautionLaps = 6 }, N(28), Anomalous(9), N(20), N(35) with { GapSeconds = 150 },
+        ],
+        FirstStintStartKnown = false,
+        MinLaneSeconds = 60,
+        CurrentStintLaps = progress - 200.05,
+        Progress = progress,
+        DistanceToFinish = 265 - progress,
+    };
+
+    [Fact]
+    [Trait("Rule", "П11 а")]
+    public void P11a_E23a_only_representative_stints_form_the_capacity()
+    {
+        var e = StopsModel.ForRival(E23(212.05));
+        AssertRange(e.StintCapacity, 26, 27, 28);
+        AssertRange(e.StopsRemaining, 2, 2, 2);              // «2 (2–2)»
+        AssertWindow(e.PitWindowLaps, 226, 228);
+        Assert.Equal(3, e.StintsUsed);
+        Assert.Equal(8, e.StintsCompleted);
+        Assert.Equal(
+            new[]
+            {
+                new ExcludedStint(20, StintExclusion.UnobservedStart),
+                new ExcludedStint(31, StintExclusion.CautionLaps),
+                new ExcludedStint(9, StintExclusion.NotFull),
+                new ExcludedStint(20, StintExclusion.AfterUnknownStop),
+                new ExcludedStint(35, StintExclusion.ObservationGap),
+            },
+            e.ExcludedStints);
+    }
+
+    [Theory]
+    [Trait("Rule", "П11 а")]
+    // 07 §13 E23 (a) table "каждое исключение отдельно": one stint returned into the estimate by mistake.
+    [InlineData("incomplete", 20, 26.5, 28, 2, 2, 3, 220, 228)]
+    [InlineData("caution", 26, 27.5, 31, 2, 2, 2, 226, 231)]
+    [InlineData("afterUnknown", 20, 26.5, 28, 2, 2, 3, 220, 228)]
+    [InlineData("gap", 26, 27.5, 35, 1, 2, 2, 226, 235)]
+    [InlineData("all", 20, 27, 35, 1, 2, 3, 220, 235)]
+    public void P11a_E23a_each_exclusion_separately(string returned, double sLo, double sMid, double sHi,
+        double nLo, double nMid, double nHi, double wLo, double wHi)
+    {
+        var rules = returned switch
+        {
+            "incomplete" => new StopsRules { RequireObservedStart = false },
+            "caution" => new StopsRules { ExcludeCautionLaps = false },
+            "afterUnknown" => new StopsRules { ExcludeAfterUnknownStop = false },
+            "gap" => new StopsRules { ExcludeObservationGaps = false },
+            _ => new StopsRules
+            {
+                RequireObservedStart = false, ExcludeCautionLaps = false, ExcludeAfterUnknownStop = false, ExcludeObservationGaps = false,
+            },
+        };
+        var e = StopsModel.ForRival(E23(212.05), rules);
+        AssertRange(e.StintCapacity, sLo, sMid, sHi);
+        AssertRange(e.StopsRemaining, nLo, nMid, nHi);
+        AssertWindow(e.PitWindowLaps, wLo, wHi);
+    }
+
+    [Fact]
+    [Trait("Rule", "П11 а")]
+    public void P11a_explanation_lists_every_exclusion()
+    {
+        var text = Line(StopsModel.ForRival(E23(212.05)), StopsRule.P11a).Text;
+        Assert.Contains("по 3 стинтам из 8", text);
+        Assert.Contains("неполный (20)", text);
+        Assert.Contains("с жёлтыми кругами (31)", text);
+        Assert.Contains("не полный (9)", text);
+        Assert.Contains("после стоянки неизвестного назначения (20)", text);
+        Assert.Contains("с разрывом данных (35)", text);
+    }
+
+    [Fact]
+    [Trait("Rule", "П11 б")]
+    public void P11b_E23_incomplete_stint_is_a_lower_bound_without_changing_28()
+    {
+        // E23: the first stint (20) is not in the median; as a bound max(28, 20) = 28.
+        var a = StopsModel.Analyze(E23(212.05));
+        Assert.Equal(new double[] { 20 }, a.IncompleteBounds);
+        Assert.Equal(new double[] { 26, 27, 28 }, a.FullStints);
+        Assert.False(StopsModel.ForRival(E23(212.05)).Notes.HasFlag(StopsRuleNotes.IncompleteStintBound));
+    }
+
+    [Fact]
+    [Trait("Rule", "П11 б")]
+    public void P11b_an_incomplete_stint_longer_than_any_representative_raises_the_upper_capacity()
+    {
+        // Analytic (б): first stint 30 laps, start not observed; then 26, 27, 28. a = 12, D = 46, P = 100.
+        // Ŝ = 26/27/30: n_lo = n(30, 12) = ceil((46 − 18)/30) = 1; n_mid = n(27, 12) = ceil(31/27) = 2;
+        // n_hi = n(26, 12) = ceil(32/26) = 2 → «2 (1–2)»; window [100 + 14, 100 + 18] = 114–118.
+        var input = Rival(12, 100, 46, N(30), N(26), N(27), N(28)) with { FirstStintStartKnown = false };
+        var e = StopsModel.ForRival(input);
+        AssertRange(e.ObservedCapacity, 26, 27, 30);
+        AssertRange(e.StopsRemaining, 1, 2, 2);
+        AssertWindow(e.PitWindowLaps, 114, 118);
+        Assert.Contains("не меньше 30", Line(e, StopsRule.P11b).Text);
+
+        // Without the bound (rule off): n_lo = n(28, 12) = ceil(30/28) = 2 → «2 (2–2)», window 114–116.
+        var off = StopsModel.ForRival(input, new StopsRules { IncompleteStintsBoundCapacity = false });
+        AssertRange(off.StopsRemaining, 2, 2, 2);
+        AssertWindow(off.PitWindowLaps, 114, 116);
+
+        // П11 (з): with a gap longer than Λ_min the incomplete stint is no bound — same as without the rule.
+        var gapped = StopsModel.ForRival(input with
+        {
+            Stints = [N(30) with { GapSeconds = 150 }, N(26), N(27), N(28)],
+            MinLaneSeconds = 60,
+        });
+        AssertRange(gapped.StopsRemaining, 2, 2, 2);
+    }
+
+    [Fact]
+    [Trait("Rule", "П11 в")]
+    public void P11v_E23b_stint_longer_than_the_median_widens_only_the_upper_capacity()
+    {
+        // P = 230.05, a = 30 > median 27 and max 28: Ŝ' = 30/30/max(28, 30 + 3) = 33.
+        var e = StopsModel.ForRival(E23(230.05));
+        AssertRange(e.StintCapacity, 30, 30, 33);
+        AssertRange(e.StopsRemaining, 1, 2, 2);              // «2 (1–2)»
+        AssertWindow(e.PitWindowLaps, 230, 233);
+        Assert.True(e.Notes.HasFlag(StopsRuleNotes.AgeOverMedian));
+
+        // Documented error "без расширения (только П8)": «2 (2–2)», window 230–230.
+        var off = StopsModel.ForRival(E23(230.05), new StopsRules { AgeOverMedianWidensUpper = false });
+        AssertRange(off.StopsRemaining, 2, 2, 2);
+        AssertWindow(off.PitWindowLaps, 230, 230);
+    }
+
+    [Fact]
+    [Trait("Rule", "П11 в")]
+    public void P11v_widening_equals_the_upper_capacity_while_the_age_is_not_over_the_median()
+    {
+        // DL-023 property 1 (в): a ≤ Ŝ_mid → Ŝ_hi'. Ŝ_mid = 27, Ŝ_hi = 28; E17: Ŝ_mid = 27, Ŝ_hi = 30 at a = 28 → 30.
+        foreach (double a in new[] { 0.0, 5, 12, 26.5, 27 })
+            Assert.Equal(28, StopsModel.WidenedUpperCapacity(28, 27, a), 9);
+        Assert.Equal(30, StopsModel.WidenedUpperCapacity(30, 27, 28), 9);   // E17
+        Assert.Equal(33, StopsModel.WidenedUpperCapacity(28, 27, 30), 9);   // E23 (b)
+    }
+
+    [Fact]
+    [Trait("Rule", "П11 в")]
+    public void P11v_widening_does_not_decrease_with_the_age_and_is_not_below_it()
+    {
+        // DL-023 properties 2 and 3 (в), over a grid of ages and capacities with Ŝ_hi ≥ Ŝ_mid.
+        foreach (var (hi, mid) in new[] { (28.0, 27.0), (30.0, 27.0), (26.0, 26.0), (40.0, 25.5) })
+        {
+            double previous = double.NegativeInfinity;
+            for (double a = 0; a <= 60; a += 0.25)
+            {
+                double w = StopsModel.WidenedUpperCapacity(hi, mid, a);
+                Assert.True(w >= previous - 1e-12, $"decreased at a = {a} (Ŝ_hi {hi}, Ŝ_mid {mid})");
+                Assert.True(w >= a - 1e-12, $"below the age at a = {a}");
+                Assert.True(w >= hi - 1e-12, $"below Ŝ_hi at a = {a}");
+                previous = w;
+            }
+        }
+    }
+
+    [Fact]
+    [Trait("Rule", "П11 в")]
+    public void P11v_centre_and_lower_bound_do_not_depend_on_the_widening()
+    {
+        // DL-023 property 4 (в): with and without the widening, Ŝ_lo', Ŝ_mid', n_mid, n_hi and the window start agree
+        // for every age; only the upper capacity, n_lo and the window end may differ.
+        var on = StopsRules.Default;
+        var off = new StopsRules { AgeOverMedianWidensUpper = false };
+        for (double a = 0; a <= 45; a += 1.5)
+        {
+            var input = Rival(a, 300 + a, 80, N(26), N(27), N(28));
+            var x = StopsModel.ForRival(input, on);
+            var y = StopsModel.ForRival(input, off);
+            Assert.Equal(y.StintCapacity.Lo, x.StintCapacity.Lo, 9);
+            Assert.Equal(y.StintCapacity.Mid, x.StintCapacity.Mid, 9);
+            Assert.Equal(y.StopsRemaining.Mid, x.StopsRemaining.Mid, 9);
+            Assert.Equal(y.StopsRemaining.Hi, x.StopsRemaining.Hi, 9);
+            Assert.Equal(y.PitWindowLaps.Lo, x.PitWindowLaps.Lo, 9);
+            Assert.Equal(y.PlannedStopLaps, x.PlannedStopLaps);
+            Assert.True(x.StintCapacity.Hi >= y.StintCapacity.Hi - 1e-9);
+        }
+    }
+
+    [Fact]
+    [Trait("Rule", "П11 в")]
+    public void P11v_explanation_matches_the_example_of_07()
+    {
+        var text = Line(StopsModel.ForRival(E23(230.05)), StopsRule.P11v).Text;
+        Assert.Contains("едет 30-й круг при обычных 27 (максимум 28): оценка вместимости до 33 кругов, пит ожидается с круга 231", text);
+    }
+
+    [Fact]
+    [Trait("Rule", "П11 г")]
+    public void P11g_pace_change_moves_the_time_of_the_stop_not_its_lap()
+    {
+        // E23 (b): the stop is on lap 231 from P = 230.05; +1 s/lap of pace → 0.95·1 = 0.95 s later, the lap is the same
+        // (the planned laps take no pace at all).
+        var e = StopsModel.ForRival(E23(230.05));
+        Assert.Equal(231, e.PlannedStopLaps[0]);
+        foreach (double pace in new[] { 100.0, 104.2 })
+        {
+            double shift = PaceModel.SecondsToProgress(230.05, 231, pace + 1) - PaceModel.SecondsToProgress(230.05, 231, pace);
+            Assert.Equal(0.95, shift, 9);
+        }
+        Assert.True(double.IsNaN(PaceModel.SecondsToProgress(230.05, 229, 100)));   // behind: not a time "in the past"
+    }
+
+    [Fact]
+    [Trait("Rule", "П11 е")]
+    public void P11e_E23b_last_planned_stint_is_4_95_laps_and_shown_in_the_explanation()
+    {
+        var e = StopsModel.ForRival(E23(230.05));
+        Assert.Equal(4.95, e.FinalStintLaps, 9);              // 265 − 260.05
+        Assert.True(e.Notes.HasFlag(StopsRuleNotes.ShortFinalStint));
+        Assert.Contains("останется 4.95 круга", Line(e, StopsRule.P11e).Text);
+    }
+
+    [Fact]
+    [Trait("Rule", "П11 е")]
+    public void P11e_stint_after_a_garage_exit_or_an_unknown_stop_is_not_representative()
+    {
+        // Analytic (б): 27, 28, then 31 ended in the garage, then 26 (fuel at its start unknown) → full 27, 28.
+        var garage = StopsModel.Analyze([N(27), N(28), new CompletedStint(31, StintEndKind.Garage), N(26)], true, 5);
+        Assert.Equal(new double[] { 27, 28 }, garage.FullStints);
+        Assert.Contains(new ExcludedStint(26, StintExclusion.AfterUnknownStop), garage.Excluded);
+        // Tow or reset is a stop of unknown purpose (П7): the next stint is not representative either.
+        var tow = StopsModel.Analyze([N(27), N(28), new CompletedStint(12, StintEndKind.TowOrReset), N(25)], true, 5);
+        Assert.Equal(new double[] { 27, 28 }, tow.FullStints);
+        // A drive-through gives no fuel (П6): the fuel stint 20 + 8 = 28 runs from a Stop to a Stop and stays in Ŝ.
+        var dt = StopsModel.Analyze([N(27), new CompletedStint(20, StintEndKind.DriveThrough), N(8)], true, 5);
+        Assert.Equal(new double[] { 27, 28 }, dt.FullStints);
+    }
+
+    [Fact]
+    [Trait("Rule", "П11 и")]
+    public void P11i_planned_stops_never_in_the_past()
+    {
+        // E23 (b): max(231, ceil(200.05 + 30)) = 231 and ceil(200.05 + 60) = 261 (before DL-017: 228, in the past).
+        var b = StopsModel.ForRival(E23(230.05));
+        Assert.Equal(new[] { 231, 261 }, b.PlannedStopLaps);
+        Assert.True(b.Notes.HasFlag(StopsRuleNotes.StopAtNextCrossing));
+        Assert.Contains("круг 231", Line(b, StopsRule.P11i).Text);
+        // E18: Z — ceil(49.95 + 25) = 75 and ceil(49.95 + 50) = 100.
+        var z = StopsModel.ForRival(Rival(62.70 - 49.95, 62.70, 100 - 62.70, N(25), N(25)));
+        Assert.Equal(new[] { 75, 100 }, z.PlannedStopLaps);
+        // E17 and E22 windows start at the current lap, not before it (118 and 324 without max(0, …)).
+        Assert.Equal(120, StopsModel.ForRival(Rival(28, 120, 56, N(26), N(27), N(30))).PitWindowLaps.Lo, 9);
+        Assert.Equal(328, StopsModel.ForRival(E22()).PitWindowLaps.Lo, 9);
+    }
+
+    [Fact]
+    [Trait("Rule", "П11 и")]
+    public void P11i_invariant_window_and_stops_not_before_the_next_crossing()
+    {
+        // Invariant (в) over ages below, at and over the capacity, with and without a stop of unknown purpose.
+        foreach (bool unknownStop in new[] { false, true })
+            for (double a = 0; a <= 45; a += 0.75)
+            {
+                double p = 200.37 + a;
+                var stints = unknownStop
+                    ? new[] { N(26), N(27), N(28), Anomalous(15) }
+                    : new[] { N(26), N(27), N(28) };
+                var e = StopsModel.ForRival(Rival(a, p, 90, stints));
+                int lapNow = (int)Math.Floor(p);
+                if (e.PitWindowLaps.IsKnown) Assert.True(e.PitWindowLaps.Lo >= lapNow, $"window in the past at a = {a}");
+                int previous = lapNow;
+                foreach (int k in e.PlannedStopLaps)
+                {
+                    Assert.True(k > previous, $"planned stop {k} not after {previous} at a = {a}");
+                    previous = k;
+                }
+            }
+    }
+
+    // ================================================================== П11 (з) and the return after a long absence (06 §14.4, DL-022)
+
+    [Fact]
+    [Trait("Rule", "П11 з")]
+    public void P11z_E23_stint_with_a_gap_longer_than_the_shortest_pit_lane_is_not_representative()
+    {
+        var a = StopsModel.Analyze(E23(212.05));
+        Assert.Contains(new ExcludedStint(35, StintExclusion.ObservationGap), a.Excluded);
+        // A gap shorter than Λ_min cannot hide a stop: the same 35 with a 40 s gap would be in Ŝ.
+        var shortGap = E23(212.05) with
+        {
+            Stints = [N(20), N(26), N(27), N(31) with { CautionLaps = 6 }, N(28), Anomalous(9), N(20), N(35) with { GapSeconds = 40 }],
+        };
+        Assert.DoesNotContain(new ExcludedStint(35, StintExclusion.ObservationGap), StopsModel.Analyze(shortGap).Excluded);
+        Assert.True(StopsModel.IsLongGap(double.NaN, 60));     // unknown length: could hide a stop
+        Assert.True(StopsModel.IsLongGap(30, double.NaN));     // unknown Λ_min: could hide a stop
+        Assert.False(StopsModel.IsLongGap(0, 60));
+    }
+
+    [Theory]
+    [Trait("Rule", "П11 з")]
+    // Analytic (б): stints 27, 28, 26 (Ŝ 26/27/28), current stint 20 laps, 5 laps since the gap, D = 100.
+    // Short gap (30 s < Λ_min 60): a = 20 → n(28, 20) = ceil(92/28) = 4, n(27, 20) = ceil(93/27) = 4, n(26, 20) = ceil(94/26) = 4.
+    // Long gap (90 s) or unknown Λ_min: a_lo = 5, a_hi = 20 → n_lo = n(28, 5) = ceil(77/28) = 3, n_mid = n(27, 20) = 4,
+    // n_hi = n(26, 20) = 4.
+    [InlineData(30, 60, 20, 4, 4, 4)]
+    [InlineData(90, 60, 5, 3, 4, 4)]
+    [InlineData(30, double.NaN, 5, 3, 4, 4)]
+    public void P11z_gap_in_the_current_stint_is_a_stop_of_unknown_purpose(double gap, double lane, double ageLo, double nLo, double nMid, double nHi)
+    {
+        var e = StopsModel.ForRival(Rival(20, 120, 100, N(27), N(28), N(26)) with
+        {
+            CurrentGapSeconds = gap, LapsSinceCurrentGap = 5, MinLaneSeconds = lane,
+        });
+        Assert.Equal(ageLo, e.AgeLo, 9);
+        Assert.Equal(20, e.AgeHi, 9);
+        AssertRange(e.StopsRemaining, nLo, nMid, nHi);
+        Assert.Equal(ageLo < 20, e.Notes.HasFlag(StopsRuleNotes.GapInCurrentStint));
+    }
+
+    [Fact]
+    [Trait("Rule", "П11 з")]
+    [Trait("AC", "AC-M-23")]
+    public void Return_after_a_long_absence_gives_a_range_not_zero_and_not_an_improvement()
+    {
+        // 06 §14.4: ApexHUD off for 7 h (25200 s). The last ordinary stop was 250 laps ago, 5 laps since the return,
+        // D = 100, P = 520, Ŝ 26/27/28. a_lo = 5, a_hi = 250 > Ŝ → minimal refuel (П7).
+        // n_lo = n(28, 5) = ceil(77/28) = 3; n_mid = n(27, 27) = ceil(100/27) = 4; n_hi = n(26, 26) = ceil(100/26) = 4.
+        // Window [520 + max(0, 26 − 250), 520 + (28 − 5)] = 520–543.
+        var e = StopsModel.ForRival(Rival(250, 520, 100, N(27), N(28), N(26)) with
+        {
+            CurrentGapSeconds = 25200, LapsSinceCurrentGap = 5, MinLaneSeconds = 60,
+        });
+        AssertRange(e.StopsRemaining, 3, 4, 4);
+        AssertWindow(e.PitWindowLaps, 520, 543);
+        AssertRange(e.StintCapacity, 26, 27, 28);   // 250 laps without data do not prove a 250-lap tank
+        Assert.True(e.Notes.HasFlag(StopsRuleNotes.GapInCurrentStint));
+        Assert.True(e.Notes.HasFlag(StopsRuleNotes.MinimalRefuel));
+        Assert.Contains("разрыв данных", Line(e, StopsRule.P11z).Text);
+        Assert.Contains("время без данных", Line(e, StopsRule.P7).Text);
+    }
+
+    [Fact]
+    [Trait("Rule", "П11 з")]
+    [Trait("AC", "AC-M-23")]
+    public void Stops_of_a_rival_during_the_gap_are_a_range_never_zero()
+    {
+        // 06 §14.4. Analytic (б): 235 laps in the gap, age 10 at its start, Ŝ 26/27/28.
+        // lo = n(28, 10, 235) = ceil((235 − 18)/28) = 8; mid = n(27, 10, 235) = ceil((235 − 17)/27) = 9; hi unbounded («≥ 8»).
+        var cap = RangeCell.Known(26, 27, 28, ValueOrigin.Estimated, Freshness.Fresh, Strength.Strong);
+        var g = StopsModel.StopsDuringGap(235, 10, cap);
+        Assert.Equal(8, g.Lo, 9);
+        Assert.Equal(9, g.Mid, 9);
+        Assert.True(double.IsPositiveInfinity(g.Hi));
+        Assert.True(g.Flags.HasFlag(ValueFlags.AtLeast));
+        // A short gap: n = 0 at the lower end, still "≥ 0" with an open upper end, not an exact 0.
+        var shortGap = StopsModel.StopsDuringGap(5, 10, cap);
+        Assert.Equal(0, shortGap.Lo, 9);
+        Assert.True(double.IsPositiveInfinity(shortGap.Hi));
+        // Unknown laps in the gap or unknown capacity: "?", not 0.
+        Assert.False(StopsModel.StopsDuringGap(double.NaN, 10, cap).IsKnown);
+        Assert.False(StopsModel.StopsDuringGap(235, 10, RangeCell.Unknown).IsKnown);
+        // Unknown age at the gap start: a full tank (the fewest stops): n(28, 0, 235) = ceil(207/28) = 8, n(27, 0, 235) = ceil(208/27) = 8.
+        var noAge = StopsModel.StopsDuringGap(235, double.NaN, cap);
+        Assert.Equal(8, noAge.Lo, 9);
+        Assert.Equal(8, noAge.Mid, 9);
+    }
+
+    [Fact]
+    [Trait("Rule", "П11 з")]
+    [Trait("AC", "AC-M-23")]
+    public void Unknown_after_a_gap_does_not_improve_anyone_in_the_ranking()
+    {
+        // 06 §14.4 "позиция не улучшается за счёт неизвестного": a rival whose stops after the gap are open-ended
+        // (NT hi = +∞) is never certainly ahead, and every other car keeps it in its worst position.
+        var r = PositionModel.RankRanges([T(1, 100, 105, 110, 0), T(2, 90, 120, double.PositiveInfinity, 1), T(3, 130, 135, 140, 2)]);
+        AssertPosition(r[0], 1, 1, 2);   // 1: 2 (lo 90 < 110) may be ahead
+        AssertPosition(r[1], 1, 2, 3);   // 2: last place only as the bound
+        AssertPosition(r[2], 2, 3, 3);   // 3: 1 certainly ahead, 2 possibly
+    }
+
+    [Fact]
+    [Trait("Rule", "П11 з")]
+    public void History_adapter_marks_gaps_caution_laps_partial_start_and_unseen_ends()
+    {
+        // Synthetic history of a return after an absence: stint 1 (27, Stop), stint 2 ended unseen at the gap
+        // (PartialEnd, Gap), stint 3 began after the gap (PartialStart) with 2 caution laps, then the open stint 4.
+        var visits = ImmutableList.Create(
+            new PitVisit { VisitNumber = 1, Kind = VisitKind.Stop, End = VisitEnd.Completed, StationarySeconds = 28 },
+            new PitVisit { VisitNumber = 2, Kind = VisitKind.Stop, End = VisitEnd.Completed, StationarySeconds = 28 });
+        var stints = ImmutableList.Create(
+            new StintRecord { StintNumber = 1, EndVisit = 1, Laps = 27, StartTime = 0, EndTime = 2700 },
+            new StintRecord { StintNumber = 2, StartVisit = 1, Laps = 10, StartTime = 2700, Coverage = CoverageFlags.PartialEnd | CoverageFlags.Gap },
+            new StintRecord { StintNumber = 3, StartVisit = 0, EndVisit = 2, Laps = 20, StartTime = 30000, EndTime = 32000, Coverage = CoverageFlags.PartialStart },
+            new StintRecord { StintNumber = 4, StartVisit = 2, Laps = 3, StartTime = 32030 });
+        var laps = ImmutableList.Create(
+            new LapRecord { LapNumber = 40, StintNumber = 3, Flags = LapFlags.Caution },
+            new LapRecord { LapNumber = 41, StintNumber = 3, Flags = LapFlags.Caution },
+            new LapRecord { LapNumber = 42, StintNumber = 3 });
+        var entry = new EntryHistory(0, new EntryIdentity { Key = new EntryKey { CarIdx = 2 } }, EntryStatus.Running,
+            laps, visits, stints, ImmutableList<DriverSpell>.Empty, TireHistory.Empty, HistoryCoverage.Full);
+        var gaps = new[] { new GapPeriod(GapReason.ProcessRestart, 3800, 29000, 0, 0, 0, 0, 0) };
+
+        var list = StopsModel.CompletedStintsFrom(entry, _ => false, out bool startKnown, gaps);
+        Assert.True(startKnown);
+        Assert.Equal(3, list.Count);
+        Assert.Equal(new CompletedStint(27, StintEndKind.NormalStop), list[0]);
+        Assert.Equal(new CompletedStint(10, StintEndKind.Unknown) { GapSeconds = 25200 }, list[1]);   // 29000 − 3800
+        Assert.Equal(new CompletedStint(20, StintEndKind.NormalStop) { CautionLaps = 2, PartialStart = true }, list[2]);
+
+        // Without gap periods the length is unknown: counted as a gap that could hide a stop.
+        var noPeriods = StopsModel.CompletedStintsFrom(entry, _ => false, out _);
+        Assert.True(double.IsNaN(noPeriods[1].GapSeconds));
+
+        // Only stint 1 (observed race start to a green Stop) is representative: stint 2 ended unseen at the gap,
+        // stint 3 began after it (start not observed, caution laps). The ages restart at the Stop that ended stint 3.
+        var a = StopsModel.Analyze(new RivalStopsInput { Stints = list, CurrentStintLaps = 3, MinLaneSeconds = 60 });
+        Assert.Equal(new double[] { 27 }, a.FullStints);
+        Assert.Equal(
+            new[] { new ExcludedStint(10, StintExclusion.NotFull), new ExcludedStint(20, StintExclusion.UnobservedStart) },
+            a.Excluded);
+        Assert.Equal(new double[] { 20 }, a.IncompleteBounds);   // П11 (б): stint 3 has no gap → a lower bound
+        Assert.Equal(3, a.AgeLo, 9);
+        Assert.Equal(3, a.AgeHi, 9);
+    }
+
+    // ================================================================== П4 ε≈ as a setting (DL-023), E14, E21, E4
+
+    [Fact]
+    [Trait("Rule", "П4")]
+    [Trait("Test", "T-MATH-26")]
+    public void Epsilon_is_a_setting_with_the_initial_value_1_0_s()
+    {
+        Assert.Equal(1.0, PositionRules.Default.PracticallyEqualSeconds, 12);
+        Assert.Equal(1.0, PositionRules.Default.Epsilon, 12);
+        Assert.Equal(2.5, new PositionRules { PracticallyEqualSeconds = 2.5 }.Epsilon, 12);
+        Assert.Equal(1.0, new PositionRules { PracticallyEqualSeconds = double.NaN }.Epsilon, 12);
+        Assert.Equal(1.0, new PositionRules { PracticallyEqualSeconds = -1 }.Epsilon, 12);
+        // E21 (b): 0.30 s apart — practically equal at 1.0, not at 0.2; E13: 1.10 s apart — not at 1.0.
+        Assert.True(PositionModel.ArePracticallyEqual(6015.00, 6015.30));
+        Assert.False(PositionModel.ArePracticallyEqual(6015.00, 6015.30, new PositionRules { PracticallyEqualSeconds = 0.2 }));
+        Assert.False(PositionModel.ArePracticallyEqual(5275.50, 5276.60));
+    }
+
+    [Fact]
+    [Trait("Rule", "П4")]
+    [Trait("Test", "T-MATH-26")]
+    public void E21a_practically_equal_net_times_share_their_positions_and_the_setting_changes_it()
+    {
+        RangedTime[] cars = [T(1, 0, 0, 0, 0), T(2, 0.4, 0.4, 0.4, 1), T(3, 14, 14, 14, 2)];
+        var r = PositionModel.RankRanges(cars);
+        AssertPosition(r[0], 1, 1, 2);   // C1 — P1, P1–P2 «≈»
+        AssertPosition(r[1], 1, 2, 2);   // C2 — P2, P1–P2 «≈»
+        AssertPosition(r[2], 3, 3, 3);   // C3 — P3
+        Assert.True(r[0].PracticallyEqual && r[1].PracticallyEqual && !r[2].PracticallyEqual);
+
+        // ε≈ = 0.3 s (user setting): 0.4 s apart is no longer "≈" — the §7 ranges as they are (documented error at 1.0).
+        var narrow = PositionModel.RankRanges(cars, new PositionRules { PracticallyEqualSeconds = 0.3 });
+        AssertPosition(narrow[0], 1, 1, 1);
+        AssertPosition(narrow[1], 2, 2, 2);
+        Assert.False(narrow[0].PracticallyEqual);
+
+        // Exact equality (C2 also 0): both P1–P2, C1 ahead by the П4 key; never two first places.
+        var exact = PositionModel.RankRanges([T(1, 0, 0, 0, 0), T(2, 0, 0, 0, 1), T(3, 14, 14, 14, 2)]);
+        AssertPosition(exact[0], 1, 1, 2);
+        AssertPosition(exact[1], 1, 2, 2);
+    }
+
+    [Fact]
+    [Trait("Rule", "П4")]
+    [Trait("Test", "T-MATH-26")]
+    public void E14_tie_by_the_line_crossing_order_and_only_inside_the_class()
+    {
+        // GT3: J 120 [114..126], F 90 [87..93], H 120 [117..123]; last crossing J, F, H. GTP: Q 60 [57..63].
+        var r = PositionModel.RankRanges([T(1, 114, 120, 126, 0), T(2, 87, 90, 93, 1), T(3, 117, 120, 123, 2), T(4, 57, 60, 63, 0, cls: 2)]);
+        AssertPosition(r[1], 1, 1, 1);   // F — P1
+        AssertPosition(r[0], 2, 2, 3);   // J — P2, P2–P3 «≈»
+        AssertPosition(r[2], 2, 3, 3);   // H — P3, P2–P3 «≈»
+        AssertPosition(r[3], 1, 1, 1);   // Q ranks only in GTP
+        Assert.True(r[0].PracticallyEqual && r[2].PracticallyEqual && !r[1].PracticallyEqual);
+    }
+
+    [Fact]
+    [Trait("Rule", "П4")]
+    [Trait("Rule", "07 §7")]
+    public void E4_net_order_B_A_D_C_with_ranges()
+    {
+        // 07 §7 E4: A 120 [114..126], B 83 [83..141], C 168 [162..174], D 150 [145..155]; on track A, B, C, D.
+        var r = PositionModel.RankRanges([T(1, 114, 120, 126, 0), T(2, 83, 83, 141, 1), T(3, 162, 168, 174, 2), T(4, 145, 150, 155, 3)]);
+        AssertPosition(r[1], 1, 1, 2);   // B — P1, P1–P2
+        AssertPosition(r[0], 1, 2, 2);   // A — P2, P1–P2
+        AssertPosition(r[3], 3, 3, 3);   // D — P3
+        AssertPosition(r[2], 4, 4, 4);   // C — P4
+    }
+
+    // ================================================================== one line per rule
+
+    [Fact]
+    public void Each_rule_has_its_own_explanation_line()
+    {
+        var lines = StopsModel.Explain(StopsModel.ForRival(E23(230.05)), "M");
+        var rules = lines.Select(l => l.Rule).ToList();
+        Assert.Equal(rules.Distinct().Count(), rules.Count);
+        Assert.Contains(StopsRule.P8, rules);
+        Assert.Contains(StopsRule.P11a, rules);
+        Assert.Contains(StopsRule.P11v, rules);
+        Assert.Contains(StopsRule.P11e, rules);
+        Assert.Contains(StopsRule.P11i, rules);
+        Assert.All(lines, l => Assert.StartsWith("M", l.Text));
+    }
+}
