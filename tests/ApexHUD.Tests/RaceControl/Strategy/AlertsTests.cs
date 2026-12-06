@@ -208,11 +208,39 @@ public class AlertsTests
         };
         var a = Assert.Single(t.Evaluate(Ctx(3, 2, 5000, 1)));
         Assert.Equal((AlertKind.NetPositionChanged, 2.0, 3.0, 77L), (a.Kind, a.Value, a.Reference, a.RelatedSeq));
-        Assert.Single(t.Evaluate(Ctx(2, 3, 5004, 2)));    // back within 10 s: not repeated
-        Assert.Equal(2, t.Evaluate(Ctx(3, 2, 5012, 3)).Length);
-        Assert.Equal(2, t.Evaluate(Ctx(2, 2, 5030, 4)).Length);   // no change, no alert
+        Assert.Single(t.Evaluate(Ctx(2, 3, 5004, 2)));    // a flip within 10 s: held back
+        Assert.Single(t.Evaluate(Ctx(3, 2, 5008, 3)));    // back to the announced P2: nothing to say
+        Assert.Single(t.Evaluate(Ctx(2, 2, 5030, 4)));    // no change, no alert
         // Unknown before is not a change.
         Assert.Null(Alerts.NetPositionChange(h, new EntryStrategy { EntryId = 0 }, Net(0, 2), 5000, 0));
+    }
+
+    [Fact]
+    [Trait("Test", "T-MATH-13")]
+    public void A_net_position_change_inside_the_anti_flap_interval_is_announced_later_not_dropped()
+    {
+        var (h, entries) = Race();
+        var t = new AlertTracker();
+        AlertContext Ctx(double before, double after, double time) => new()
+        {
+            History = h, Entries = entries.SetItem(0, Net(0, after)), PreviousOwn = Net(0, before), Live = Fx.Live(time),
+        };
+        Assert.Single(t.Evaluate(Ctx(3, 2, 5000)));                  // P3 → P2 announced at 5000
+        Assert.Single(t.Evaluate(Ctx(2, 1, 5005)));                  // P2 → P1 at 5005: inside 10 s, held back
+        Assert.Single(t.Evaluate(Ctx(1, 1, 5008)));                  // still P1, still inside 10 s
+        var later = t.Evaluate(Ctx(1, 1, 5010));                     // 10 s after the last announcement, P1 holds
+        Assert.Equal(2, later.Length);
+        Assert.Equal((AlertKind.NetPositionChanged, 1.0, 2.0), (later[1].Kind, later[1].Value, later[1].Reference));
+        Assert.Equal(5010, later[1].SessionTime, 9);
+        Assert.Equal(2, t.Evaluate(Ctx(1, 1, 5030)).Length);         // announced once
+        // An unknown position in between is not a change: P1 → ? → P1 says nothing, P1 → ? → P3 is announced.
+        AlertContext Unknown(double time) => Ctx(1, 1, time) with { Entries = entries.SetItem(0, new EntryStrategy { EntryId = 0 }) };
+        Assert.Equal(2, t.Evaluate(Unknown(5040)).Length);
+        Assert.Equal(2, t.Evaluate(Ctx(1, 1, 5041)).Length);
+        Assert.Equal(2, t.Evaluate(Unknown(5042)).Length);
+        var third = t.Evaluate(Ctx(1, 3, 5043));
+        Assert.Equal(3, third.Length);
+        Assert.Equal((3.0, 1.0), (third[2].Value, third[2].Reference));
     }
 
     [Fact]

@@ -81,6 +81,48 @@ public class StrategyEngineTests
     }
 
     [Fact]
+    public void A_single_trigger_right_after_a_pass_waits_for_the_1_s_minimum_interval()
+    {
+        var time = new FakeTime();
+        double t0 = Seconds(time);
+        var history = new FakeHistoryView(History());
+        var starts = new List<double>();
+        using var engine = new StrategyEngine(history, new FakeLiveView(), time: time,
+            compute: (_, _, _, _) => { starts.Add(Seconds(time) - t0); return Empty; }, logError: NoLog);
+        for (int ms = 0; ms <= 3000; ms += 10)
+        {
+            if (ms == 300) history.Bump();   // one new version 50 ms after the first pass
+            engine.Step();
+            time.Advance(TimeSpan.FromMilliseconds(10));
+        }
+        // First pass at 0.25 s (debounce). The trigger at 0.30 s is debounced to 0.55 s, but the next start is held to
+        // 0.25 + 1 = 1.25 s (05 §8 "минимум 1 с между расчётами"); nothing else is due afterwards.
+        Assert.Equal(2, starts.Count);
+        Assert.Equal(0.25, starts[0], 6);
+        Assert.Equal(1.25, starts[1], 6);
+    }
+
+    [Fact]
+    public void The_schedule_keeps_1_s_between_starts_for_triggers_and_ticks()
+    {
+        // Hand values: a start at 10.0 s; a trigger at 10.05 s is debounced to 10.30 s and held to 11.0 s.
+        var s = new StrategySchedule(StrategySettings.Default);
+        s.Started(10.0);
+        s.Trigger(10.05);
+        Assert.Equal(11.0, s.DueAt(false), 9);
+        Assert.Equal(11.0, s.DueAt(true), 9);
+        // A trigger long after the last start: only the debounce applies (12.0 + 0.25).
+        s.Started(11.0);
+        s.Trigger(12.0);
+        Assert.Equal(12.25, s.DueAt(false), 9);
+        // A faster tick setting cannot beat the minimum interval: 0.1 s tick → still 1 s after the start.
+        var fast = new StrategySchedule(StrategySettings.Default with { Tick = TimeSpan.FromMilliseconds(100) });
+        fast.Started(20.0);
+        Assert.Equal(21.0, fast.DueAt(true), 9);
+        Assert.True(double.IsPositiveInfinity(fast.DueAt(false)));
+    }
+
+    [Fact]
     public void Telemetry_frames_alone_never_drive_the_strategy_faster_than_the_1_Hz_tick()
     {
         var time = new FakeTime();

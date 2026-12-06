@@ -357,17 +357,72 @@ public class NetPositionTests
         AssertPos(r[5], 1, 1, 1);
     }
 
+    [Fact]
+    [Trait("Test", "T-MATH-25")]
+    public void An_unknown_number_of_stops_is_never_zero_and_leaves_the_class_unranked()
+    {
+        // 07 §13 П5: no full stint anywhere in the class → the strategy of the car is unknown → n unknown. That must
+        // never become "0 stops" (it would put the car ahead of everyone who still has to stop): NT unknown, and the
+        // net position of the whole class is not shown ("?").
+        var none = StopsModel.ForRival(new RivalStopsInput
+        {
+            Stints = [new(12, StintEndKind.Garage)], CurrentStintLaps = 10, Progress = 100, DistanceToFinish = 40,
+        });
+        Assert.False(none.StopsRemaining.IsKnown);   // precondition from MATH-01/08: no stints, no class data
+
+        var unknownN = In(4, 65, none.StopsRemaining, R(57, 60, 63), tie: 4);
+        Assert.False(NetPositionModel.Remaining(unknownN).IsKnown);
+        Assert.False(NetPositionModel.NetTime(unknownN).IsKnown);
+        // In the box with a known ρ: ρ alone would be the "n = 0" answer — still unknown.
+        var inBox = unknownN with { OnPitRoad = true, Remainder = R(18, 20, 22) };
+        Assert.False(NetPositionModel.Remaining(inBox).IsKnown);
+        Assert.False(NetPositionModel.NetTime(inBox).IsKnown);
+
+        var inputs = E15a();
+        inputs.Add(unknownN);
+        inputs.Add(In(5, 0, Exact(1), R(57, 60, 63), tie: 0, cls: Gtp));     // another class
+        var r = NetPositionModel.Rank(inputs);
+        Assert.False(r[4].NetTime.IsKnown);
+        Assert.All(r.Where(x => x.ClassId == Gt3), x =>
+        {
+            Assert.False(x.Position.IsKnown);
+            Assert.False(x.NetGap.IsKnown);
+        });
+        AssertPos(r[5], 1, 1, 1);
+    }
+
     // ================================================================== T-MATH-26: cases 6, 12 (E14), 5, 6 (E21 a)
+
+    [Fact]
+    [Trait("Test", "T-MATH-26")]
+    public void Equal_net_times_are_ordered_by_the_tie_key_not_by_the_id_or_the_input_order()
+    {
+        // Hand case: three cars with NT = 100 exactly (G 40 + 1·60). Tie keys 2, 0, 1 against ids 0, 1, 2 and input
+        // order: the П4 key alone gives the centre order id 1, id 2, id 0; all three share P1–P3 ("≈").
+        var l = Exact(60);
+        var r = NetPositionModel.Rank(
+        [
+            In(0, 40, Exact(1), l, tie: 2),
+            In(1, 40, Exact(1), l, tie: 0),
+            In(2, 40, Exact(1), l, tie: 1),
+        ]);
+        AssertPos(r[1], 1, 1, 3);
+        AssertPos(r[2], 1, 2, 3);
+        AssertPos(r[0], 1, 3, 3);
+        Assert.All(r, x => Assert.True(x.PracticallyEqual));
+    }
 
     [Fact]
     [Trait("Test", "T-MATH-26")]
     public void E14_overlapping_ranges_tie_by_the_last_crossing_and_only_inside_the_class()
     {
         var l = R(57, 60, 63);
+        // Ids run against the tie keys (H has a smaller id than J), so the order J, H can only come from the П4 key that
+        // Rank passes on, never from the id fallback.
         var r = NetPositionModel.Rank(
         [
-            In(0, 0, Exact(2), l, tie: 0),              // J — GT3 leader on track
-            In(1, 30, Exact(1), l, tie: 1),             // F
+            In(7, 0, Exact(2), l, tie: 0),              // J — GT3 leader on track
+            In(5, 30, Exact(1), l, tie: 1),             // F
             In(2, 60, Exact(1), l, tie: 2),             // H
             In(3, 0, Exact(1), l, tie: 0, cls: Gtp),    // Q — GTP, not in the GT3 ranking
         ]);

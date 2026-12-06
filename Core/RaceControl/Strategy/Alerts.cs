@@ -17,7 +17,9 @@ public sealed record AlertSettings
     public int MaxKeys { get; init; } = 4096;
     /// <summary>
     /// A net-position change is announced at most once per this many seconds of session time, so a position that
-    /// flips back and forth between two values is not repeated every second (heuristic).
+    /// flips back and forth between two values is not repeated every second (heuristic). A change inside the interval
+    /// is not dropped: it is compared with the last announced position and announced when the interval has passed,
+    /// if it still holds.
     /// </summary>
     public double NetChangeMinIntervalSeconds { get; init; } = 10.0;
     /// <summary>The own pit window "closes" when the fuel lasts at most this many laps: pit this lap (heuristic).</summary>
@@ -54,6 +56,9 @@ public sealed class AlertTracker
     private readonly Dictionary<AlertKind, (bool Active, long Episode)> _conditions = new();
     private long _lastSeq;
     private double _lastNetChangeTime = double.NegativeInfinity;
+    private int _netEntry = -1;
+    private double _announcedNet = double.NaN;
+    private long _netAnnouncements;
 
     public AlertTracker(AlertSettings? settings = null) => Settings = settings ?? AlertSettings.Default;
 
@@ -74,6 +79,9 @@ public sealed class AlertTracker
         _conditions.Clear();
         _lastSeq = 0;
         _lastNetChangeTime = double.NegativeInfinity;
+        _netEntry = -1;
+        _announcedNet = double.NaN;
+        _netAnnouncements = 0;
     }
 
     /// <summary>
@@ -113,15 +121,45 @@ public sealed class AlertTracker
             Condition(AlertKind.FuelSaveNeeded, save, AlertSeverity.Warning, now, h.OwnEntryId ?? -1, fuel.SaveNeededPerLap);
         }
 
-        var net = Alerts.NetPositionChange(h, ctx.PreviousOwn, h.OwnEntryId is int own ? EntryAt(ctx.Entries, own) : null,
-            now, ctx.NetChangeRelatedSeq);
-        if (net is { } change && !(now - _lastNetChangeTime < Settings.NetChangeMinIntervalSeconds))
-        {
-            if (Raise(change)) _lastNetChangeTime = now;
-        }
+        NetChange(ctx, h.OwnEntryId ?? -1, now);
 
         _lastSeq = h.LastSeq;
         return Recent;
+    }
+
+    /// <summary>
+    /// "Чистая позиция изменилась" (04 §7.4) against the last announced position, not the previous snapshot: a flip
+    /// back to the announced value is not a change, and a real change that arrives inside
+    /// <see cref="AlertSettings.NetChangeMinIntervalSeconds"/> is deferred and announced on the first pass after the
+    /// interval if it still holds — never dropped. The baseline is the previous snapshot (else the first known value,
+    /// without an alert); an unknown position is not a change and keeps the baseline.
+    /// </summary>
+    private void NetChange(AlertContext ctx, int own, double now)
+    {
+        if (own != _netEntry)
+        {
+            _netEntry = own;
+            _announcedNet = double.NaN;
+        }
+        var after = own >= 0 ? EntryAt(ctx.Entries, own) : null;
+        if (double.IsNaN(_announcedNet))
+        {
+            if (ctx.PreviousOwn is { NetPosition.IsKnown: true } before && before.EntryId == own)
+                _announcedNet = before.NetPosition.Mid;
+            else
+            {
+                if (after is { NetPosition.IsKnown: true }) _announcedNet = after.NetPosition.Mid;
+                return;
+            }
+        }
+        if (after is not { NetPosition.IsKnown: true }) return;
+        double current = after.NetPosition.Mid;
+        if (current == _announcedNet) return;
+        if (now < _lastNetChangeTime) _lastNetChangeTime = double.NegativeInfinity;   // the session time went back
+        if (now - _lastNetChangeTime < Settings.NetChangeMinIntervalSeconds) return;  // deferred to a later pass
+        Raise(Alerts.NetPositionChange(own, _announcedNet, current, now, ctx.NetChangeRelatedSeq, ++_netAnnouncements));
+        _announcedNet = current;
+        _lastNetChangeTime = now;
     }
 
     private static EntryStrategy? EntryAt(ImmutableArray<EntryStrategy?> entries, int id) =>
@@ -286,13 +324,19 @@ public static class Alerts
         if (before is null || after is null || before.EntryId != after.EntryId) return null;
         if (!before.NetPosition.IsKnown || !after.NetPosition.IsKnown) return null;
         if (before.NetPosition.Mid == after.NetPosition.Mid) return null;
-        return new StrategyAlert
-        {
-            Kind = AlertKind.NetPositionChanged, Severity = AlertSeverity.Info, EntryId = after.EntryId, SessionTime = time,
-            RelatedSeq = relatedSeq, Value = after.NetPosition.Mid, Reference = before.NetPosition.Mid,
-            DedupKey = Key(AlertKind.NetPositionChanged, after.EntryId, h.LastSeq, (long)after.NetPosition.Mid),
-        };
+        return NetPositionChange(after.EntryId, before.NetPosition.Mid, after.NetPosition.Mid, time, relatedSeq, h.LastSeq);
     }
+
+    /// <summary>
+    /// The alert "чистая позиция изменилась": Value = <paramref name="after"/>, Reference = <paramref name="before"/>
+    /// (centres of the net position). <paramref name="occurrence"/> makes the dedup key of each announcement distinct.
+    /// </summary>
+    public static StrategyAlert NetPositionChange(int entryId, double before, double after, double time, long relatedSeq, long occurrence) => new()
+    {
+        Kind = AlertKind.NetPositionChanged, Severity = AlertSeverity.Info, EntryId = entryId, SessionTime = time,
+        RelatedSeq = relatedSeq, Value = after, Reference = before,
+        DedupKey = Key(AlertKind.NetPositionChanged, entryId, occurrence, (long)after),
+    };
 
     /// <summary>Event-log entries with Seq &gt; <paramref name="afterSeq"/>, oldest first.</summary>
     public static IEnumerable<EventLogEntry> NewEvents(RaceHistoryState h, long afterSeq)
