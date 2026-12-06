@@ -141,15 +141,21 @@
 
 ## 6. Проверка графа
 
-После любой правки workflow.json или документов `docs/race-control/`:
+После любой правки workflow.json или документов `docs/race-control/` — одна проверка, последней командой перед коммитом и без конвейера:
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File docs/race-control/tools/Test-Workflow.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File docs/race-control/tools/Check-Plan.ps1
 ```
 
+`Check-Plan.ps1` запускает `New-Backlog.ps1`, `Test-Workflow.ps1` и `Verify-Oracles.ps1` отдельными процессами, полный вывод пишет в журнал, в консоль — строку на каждую проверку и последнюю строку `PLAN CHECK OK` или `PLAN CHECK FAILED`. Код выхода 0 — только если все три вышли с 0. Конвейер вида `| tail -1` в bash без `pipefail` возвращает код `tail`, а не проверки (так в `4c207d6` попал некорректный JSON, DL-027), поэтому вывод проверки короткий и конвейер не нужен.
+
+Негативный контроль (DL-027) — после правки самих проверок:
+
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File docs/race-control/tools/New-Backlog.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File docs/race-control/tools/Check-Plan.ps1 -SelfTest
 ```
+
+Он портит копии во временной папке (некорректная escape-последовательность и обрезанный JSON в workflow.json, изменённое число оракула в 07) и проверяет: ненулевой код выхода проверки напрямую, через конвейер PowerShell и через конвейер bash с `pipefail`; последнюю строку `PLAN CHECK FAILED`; ненулевой код `Test-Workflow.ps1` и `New-Backlog.ps1` по отдельности; положительный контроль на целых копиях. Ловушка конвейера bash без `pipefail` проверяется как документированная: код 0, но последняя строка всё равно `PLAN CHECK FAILED`. Настоящие файлы плана не меняются.
 
 `Test-Workflow.ps1` проверяет:
 - поля и уникальность id;

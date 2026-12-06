@@ -79,7 +79,7 @@ ApexHUD — пассивный внешний процесс: он только 
 - Владение файлами, волны и слияние — [docs/race-control/13-WORKFLOW-DAG.md](docs/race-control/13-WORKFLOW-DAG.md) и [workflow.json](docs/race-control/workflow.json). Два агента не меняют один файл одновременно.
 - Задача меняет только свои файлы. Нужен чужой файл — остановка и вопрос оркестратору.
 - `Core/RaceControl/Contracts/**` меняют только задачи CORE.
-- После правки документов `docs/race-control/` — `docs/race-control/tools/Test-Workflow.ps1` (проверяет и граф, и ссылки). После правки workflow.json — ещё и `New-Backlog.ps1`.
+- После правки документов `docs/race-control/` или workflow.json — `docs/race-control/tools/Check-Plan.ps1` (New-Backlog, Test-Workflow и Verify-Oracles с одним честным кодом выхода), последней командой и без конвейера вроде `| tail` ([13 §6](docs/race-control/13-WORKFLOW-DAG.md)). После правки самих проверок — `Check-Plan.ps1 -SelfTest` (негативный контроль).
 
 ## 8. Поиск и документы
 
