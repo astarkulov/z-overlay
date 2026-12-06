@@ -131,10 +131,17 @@ public enum StopsRule : byte
     P11e = 14,
     P11z = 15,
     P11i = 16,
+    P11g = 17,
 }
 
 /// <summary>One explanation line for one rule (07 §10, 07 §13 table "Проверка и объяснение"). Texts are examples; final wording — 10.</summary>
 public readonly record struct RuleExplanation(StopsRule Rule, string Text);
+
+/// <summary>
+/// П11 (г): a change of the rival's current pace (07 §6.4), s/lap, at progress P. The stop lap does not depend on it; the
+/// explanation says how much later or earlier that lap is reached (07 §13: «пит на круге 231 ожидается на 0.95 с позже»).
+/// </summary>
+public readonly record struct PaceChange(double Progress, double PaceBefore, double PaceNow);
 
 /// <summary>
 /// The rules of 07 §13 П5–П11 as decided by the user on 2026-12-06 (DL-017, DL-023). <see cref="Default"/> is that rule
@@ -691,9 +698,10 @@ public static class StopsModel
 
     /// <summary>
     /// One line per rule that shaped the estimate (07 §13 "Проверка и объяснение"). <paramref name="car"/> is the label
-    /// the UI shows (car number). Texts follow the examples of 07 §13; final wording is 10's.
+    /// the UI shows (car number). Texts follow the examples of 07 §13; final wording is 10's. <paramref name="pace"/>:
+    /// the rival's pace changed since the previous estimate (П11 г) — one line with the time shift of the first planned stop.
     /// </summary>
-    public static IReadOnlyList<RuleExplanation> Explain(StopsEstimate e, string car)
+    public static IReadOnlyList<RuleExplanation> Explain(StopsEstimate e, string car, PaceChange? pace = null)
     {
         var lines = new List<RuleExplanation>();
         var n = e.StopsRemaining;
@@ -738,6 +746,16 @@ public static class StopsModel
             lines.Add(new(StopsRule.P11v,
                 $"{car} едет {F(e.AgeLo)}-й круг при обычных {F(e.ObservedCapacity.Mid)} (максимум {F(e.ObservedCapacity.Hi)}): " +
                 $"оценка вместимости до {F(e.StintCapacity.Hi)} кругов{pit}"));
+        }
+
+        // П11 (г): the planned lap stays, only the time of reaching it moves with the pace.
+        if (pace is { } pc && e.PlannedStopLaps.Count > 0)
+        {
+            int k = e.PlannedStopLaps[0];
+            double shift = PaceModel.SecondsToProgress(pc.Progress, k, pc.PaceNow) - PaceModel.SecondsToProgress(pc.Progress, k, pc.PaceBefore);
+            if (double.IsFinite(shift) && Math.Abs(shift) >= 0.005)
+                lines.Add(new(StopsRule.P11g,
+                    $"Темп {car} изменился: пит на круге {k} ожидается на {F(Math.Abs(shift))} с {(shift > 0 ? "позже" : "раньше")}"));
         }
 
         if ((notes & StopsRuleNotes.ShortFinalStint) != 0)

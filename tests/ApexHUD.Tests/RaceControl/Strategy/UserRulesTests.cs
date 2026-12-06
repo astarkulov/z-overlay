@@ -565,6 +565,24 @@ public class UserRulesTests
     }
 
     [Fact]
+    [Trait("Rule", "П11 г")]
+    public void P11g_pace_change_has_its_own_explanation()
+    {
+        // 07 §13 table: «Темп M изменился: пит на круге 231 ожидается на 0.95 с позже» (E23 b: 231 − 230.05 = 0.95 lap · 1 s).
+        var e = StopsModel.ForRival(E23(230.05));
+        var slower = StopsModel.Explain(e, "M", new PaceChange(230.05, 100.0, 101.0));
+        var line = Assert.Single(slower, l => l.Rule == StopsRule.P11g);
+        Assert.Equal("Темп M изменился: пит на круге 231 ожидается на 0.95 с позже", line.Text);
+        // Faster by 1 s/lap: the same lap, 0.95 s earlier.
+        var faster = StopsModel.Explain(e, "M", new PaceChange(230.05, 101.0, 100.0));
+        Assert.Contains("пит на круге 231 ожидается на 0.95 с раньше", Assert.Single(faster, l => l.Rule == StopsRule.P11g).Text);
+        // No pace change given, or no planned stop: no П11 (г) line.
+        Assert.DoesNotContain(StopsModel.Explain(e, "M"), l => l.Rule == StopsRule.P11g);
+        Assert.DoesNotContain(StopsModel.Explain(e, "M", new PaceChange(230.05, 100.0, 100.0)), l => l.Rule == StopsRule.P11g);
+        Assert.DoesNotContain(StopsModel.Explain(StopsEstimate.Unknown, "M", new PaceChange(230.05, 100.0, 101.0)), l => l.Rule == StopsRule.P11g);
+    }
+
+    [Fact]
     [Trait("Rule", "П11 е")]
     public void P11e_E23b_last_planned_stint_is_4_95_laps_and_shown_in_the_explanation()
     {
@@ -602,6 +620,17 @@ public class UserRulesTests
         // E18: Z — ceil(49.95 + 25) = 75 and ceil(49.95 + 50) = 100.
         var z = StopsModel.ForRival(Rival(62.70 - 49.95, 62.70, 100 - 62.70, N(25), N(25)));
         Assert.Equal(new[] { 75, 100 }, z.PlannedStopLaps);
+        // E17: P = 120 (whole), a = 28 = Ŝ_mid' = max(27, 28), n_mid = 2, p_exit = 120 − 28 = 92:
+        // k_1 = max(120 + 1, ceil(92 + 28) = 120) = 121 — lap 120 is already crossed; k_2 = ceil(92 + 56) = 148.
+        var e17 = StopsModel.ForRival(Rival(28, 120, 56, N(26), N(27), N(30)));
+        Assert.Equal(new[] { 121, 148 }, e17.PlannedStopLaps);
+        Assert.True(e17.Notes.HasFlag(StopsRuleNotes.StopAtNextCrossing));
+        // E22: P = 328 (whole), Ŝ_mid' = 25 (П8 by a_lo only), centre without a confirmed refuel: a_eff = min(28, 25) = 25
+        // (07 E22: "бак пуст сейчас, a_eff = Ŝ"), so the stint is counted from 328 − 25 = 303; n_mid = 3:
+        // k_1 = max(329, ceil(303 + 25) = 328) = 329; k_2 = ceil(303 + 50) = 353; k_3 = ceil(303 + 75) = 378.
+        var e22 = StopsModel.ForRival(E22());
+        Assert.Equal(new[] { 329, 353, 378 }, e22.PlannedStopLaps);
+        Assert.True(e22.Notes.HasFlag(StopsRuleNotes.StopAtNextCrossing));
         // E17 and E22 windows start at the current lap, not before it (118 and 324 without max(0, …)).
         Assert.Equal(120, StopsModel.ForRival(Rival(28, 120, 56, N(26), N(27), N(30))).PitWindowLaps.Lo, 9);
         Assert.Equal(328, StopsModel.ForRival(E22()).PitWindowLaps.Lo, 9);
@@ -611,11 +640,13 @@ public class UserRulesTests
     [Trait("Rule", "П11 и")]
     public void P11i_invariant_window_and_stops_not_before_the_next_crossing()
     {
-        // Invariant (в) over ages below, at and over the capacity, with and without a stop of unknown purpose.
+        // Invariant (в) over ages below, at and over the capacity, with and without a stop of unknown purpose. Fractional
+        // and whole P: with a whole P and the age at Ŝ_mid', ceil(p_exit + Ŝ_mid') is P itself — the lap just crossed.
+        foreach (double fraction in new[] { 0.37, 0.0 })
         foreach (bool unknownStop in new[] { false, true })
-            for (double a = 0; a <= 45; a += 0.75)
+            for (double a = 0; a <= 45; a += 0.25)
             {
-                double p = 200.37 + a;
+                double p = 200 + fraction + a;
                 var stints = unknownStop
                     ? new[] { N(26), N(27), N(28), Anomalous(15) }
                     : new[] { N(26), N(27), N(28) };
