@@ -59,15 +59,22 @@ public static class RaceReducer
             RaceEventKind.RefuelObserved => PitReducer.RefuelObserved(state, in e),
             RaceEventKind.OwnPitServiceObserved => PitReducer.OwnPitServiceObserved(state, in e),
             RaceEventKind.TelemetryGapDetected => GapReducer.TelemetryGapDetected(state, in e),
-            // Not projected by the history core: manual observations and tyres are HIST-02; CarFlagChanged and
-            // StrategySnapshotRecorded are Advanced (CORE-02). They are applied (journaled, counted) without a projection.
-            RaceEventKind.ManualObservationAdded or RaceEventKind.ManualObservationCorrected
-                or RaceEventKind.ManualObservationRetracted or RaceEventKind.ManualObservationReinstated
-                or RaceEventKind.CarFlagChanged or RaceEventKind.StrategySnapshotRecorded => state,
+            RaceEventKind.ManualObservationAdded => ObservationReducer.Added(state, in e),
+            RaceEventKind.ManualObservationCorrected => ObservationReducer.Corrected(state, in e),
+            RaceEventKind.ManualObservationRetracted => ObservationReducer.Retracted(state, in e),
+            RaceEventKind.ManualObservationReinstated => ObservationReducer.Reinstated(state, in e),
+            // Not projected by the history: CarFlagChanged and StrategySnapshotRecorded are Advanced (CORE-02). They are
+            // applied (journaled, counted) without a projection.
+            RaceEventKind.CarFlagChanged or RaceEventKind.StrategySnapshotRecorded => state,
             _ => throw new ArgumentOutOfRangeException(nameof(e), h.Kind, "kind not in the catalog"),
         };
 
         if (next is null) return Duplicate(state);
+
+        // Derived projections (HIST-02): visit binding of marks and tyre history of every entry the event changed and of
+        // the entry an observation event is about.
+        bool observation = ObservationReducer.IsObservationKind(h.Kind);
+        next = TireReducer.Derive(state, next, observation ? ObservationReducer.EntryOfEvent(next, in e) : -1, observation);
 
         return next with
         {
