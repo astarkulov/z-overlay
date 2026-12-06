@@ -60,9 +60,10 @@ public enum Freshness : byte { Fresh = 0, Aging, Stale, Lost }
 | `TimingQuality.Measured` (по позициям машин) | `Computed`, `Fresh` |
 | `TimingQuality.Estimated` (F2Time, EstTime, модель) | `Estimated`, `Fresh` |
 | `TimingQuality.Stale` | происхождение прошлого значения, `Stale` |
-| `TimingQuality.Unavailable` | `Unknown` |
+| `TimingQuality.Unavailable` | `Unknown`; свежесть `Fresh` (уточнение реализации INT-02, 2026-12-06) |
 | `RelativeGapSource.OwnLap`, `SameClassPass` | `Computed` |
 | `RelativeGapSource.ClassReference` | `Estimated` |
+| `RelativeGapSource.ScaledClassReference`, `Distance` | `Estimated` — грубые производные эталона класса, не лучше `ClassReference` (уточнение реализации INT-02, 2026-12-06) |
 | `FuelConfidence.Good / Low / Estimate / None` | `Computed` (Good, Low), `Estimated` (Estimate), `Unknown` (None); уровень уверенности сохраняется как подсказка |
 
 Флаги качества события (`EventQuality`: `Interpolated`, `AfterGap`, `Backfilled`, `Inferred`, `Partial`) — третье, событийное измерение ([05 §4.1](05-SYSTEM-ARCHITECTURE.md)). Они не заменяют происхождение.
