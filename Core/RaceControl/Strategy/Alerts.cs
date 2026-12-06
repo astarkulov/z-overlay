@@ -1,0 +1,325 @@
+using System.Collections.Immutable;
+using ApexHUD.Core.RaceControl.Composition;
+using ApexHUD.Core.RaceControl.Contracts;
+
+namespace ApexHUD.Core.RaceControl.Strategy;
+
+/// <summary>Alert settings (04 §7.4, §10). Thresholds here are display heuristics, not measurements.</summary>
+public sealed record AlertSettings
+{
+    public static AlertSettings Default { get; } = new();
+
+    /// <summary>"Тихий режим" (04 §7.4): Info alerts are consumed (and deduplicated) but not shown.</summary>
+    public bool Quiet { get; init; }
+    /// <summary>Alerts kept in the snapshot, newest last.</summary>
+    public int MaxRecent { get; init; } = 50;
+    /// <summary>Dedup keys remembered; the oldest are forgotten first.</summary>
+    public int MaxKeys { get; init; } = 4096;
+    /// <summary>
+    /// A net-position change is announced at most once per this many seconds of session time, so a position that
+    /// flips back and forth between two values is not repeated every second (heuristic).
+    /// </summary>
+    public double NetChangeMinIntervalSeconds { get; init; } = 10.0;
+    /// <summary>The own pit window "closes" when the fuel lasts at most this many laps: pit this lap (heuristic).</summary>
+    public double WindowClosingLaps { get; init; } = 1.0;
+}
+
+/// <summary>Everything one alert pass looks at. All of it is immutable or owned by the strategy thread.</summary>
+public sealed record AlertContext
+{
+    public required RaceHistoryState History { get; init; }
+    public LiveRaceSample? Live { get; init; }
+    /// <summary>Entries of the snapshot being built (index = EntryId).</summary>
+    public ImmutableArray<EntryStrategy?> Entries { get; init; } = ImmutableArray<EntryStrategy?>.Empty;
+    /// <summary>Own entry of the previous snapshot, for the net-position change.</summary>
+    public EntryStrategy? PreviousOwn { get; init; }
+    /// <summary>07 §4.4 verdict of a visit (entry, visit number), or null when the stop was not evaluated (PIT-03).</summary>
+    public Func<int, int, StationaryVerdict?>? Verdict { get; init; }
+    /// <summary>Event behind the net-position change (the largest contribution of 07 §10), 0 when none.</summary>
+    public long NetChangeRelatedSeq { get; init; }
+}
+
+/// <summary>
+/// Strategy alerts of 04 §7.4: a short line with the reason (kind + numbers, the UI chooses the text) and a link to
+/// the event (<see cref="StrategyAlert.RelatedSeq"/>). Repeats are suppressed: each alert has a deterministic
+/// <see cref="StrategyAlert.DedupKey"/> (kind, entry, visit, event or episode) and is raised once. Conditions
+/// (stale data, recording in memory only, fuel saving …) raise once per episode: again only after the condition
+/// cleared and came back. Not thread-safe: owned by the strategy thread (05 §2). No IO.
+/// </summary>
+public sealed class AlertTracker
+{
+    private readonly HashSet<ulong> _seen = new();
+    private readonly Queue<ulong> _seenOrder = new();
+    private readonly List<StrategyAlert> _recent = new();
+    private readonly Dictionary<AlertKind, (bool Active, long Episode)> _conditions = new();
+    private long _lastSeq;
+    private double _lastNetChangeTime = double.NegativeInfinity;
+
+    public AlertTracker(AlertSettings? settings = null) => Settings = settings ?? AlertSettings.Default;
+
+    public AlertSettings Settings { get; set; }
+
+    /// <summary>History events up to this Seq were already looked at.</summary>
+    public long LastSeq => _lastSeq;
+
+    /// <summary>Alerts raised so far that are shown (quiet mode hides Info), newest last, at most <see cref="AlertSettings.MaxRecent"/>.</summary>
+    public ImmutableArray<StrategyAlert> Recent => _recent.ToImmutableArray();
+
+    /// <summary>Forget everything (new timeline).</summary>
+    public void Reset()
+    {
+        _seen.Clear();
+        _seenOrder.Clear();
+        _recent.Clear();
+        _conditions.Clear();
+        _lastSeq = 0;
+        _lastNetChangeTime = double.NegativeInfinity;
+    }
+
+    /// <summary>
+    /// One pass over new history events and the current state; returns the alerts to show. A history that went
+    /// backwards (rewind, new timeline) restarts the event scan without repeating alerts already raised.
+    /// </summary>
+    public ImmutableArray<StrategyAlert> Evaluate(AlertContext ctx, CancellationToken cancellation = default)
+    {
+        var h = ctx.History;
+        if (h.LastSeq < _lastSeq) _lastSeq = 0;
+        long from = _lastSeq;
+
+        var rivals = Alerts.StrategicRivals(h, ctx.Entries);
+        foreach (var a in Alerts.RivalPitEntries(h, from, rivals)) Raise(a);
+        cancellation.ThrowIfCancellationRequested();
+        foreach (var a in Alerts.StationaryAnomalies(h, from, ctx.Verdict, Alerts.RivalsOfOwnClass(h))) Raise(a);
+        foreach (var a in Alerts.HistoryGaps(h, from)) Raise(a);
+
+        // Conditions, once per episode.
+        var live = ctx.Live;
+        double now = live?.SessionTime ?? h.LastSessionTime;
+        Condition(AlertKind.DataStale, live is { Freshness: Freshness.Stale }, AlertSeverity.Warning, now);
+        Condition(AlertKind.DataLost, live is { Freshness: Freshness.Lost }, AlertSeverity.Critical, now);
+        Condition(AlertKind.HistoryStopped, h.Runtime.Stopped, AlertSeverity.Critical, now);
+        Condition(AlertKind.RecordingMemoryOnly, h.Runtime.Recording == RecordingState.MemoryOnly, AlertSeverity.Warning, now,
+            value: (double)h.Runtime.MemoryOnlyReason);
+
+        if (live is not null)
+        {
+            var fuel = live.OwnFuel;
+            var w = Alerts.OwnWindow(fuel, Settings.WindowClosingLaps);
+            Condition(AlertKind.OwnPitWindowOpens, w == OwnWindowState.Open || w == OwnWindowState.Closing, AlertSeverity.Info, now,
+                h.OwnEntryId ?? -1, fuel.RaceLapsRemaining);
+            Condition(AlertKind.OwnPitWindowCloses, w == OwnWindowState.Closing, AlertSeverity.Warning, now,
+                h.OwnEntryId ?? -1, fuel.LapsOnFuel);
+            bool save = StopsModel.IsUsable(fuel) && double.IsFinite(fuel.SaveNeededPerLap) && fuel.SaveNeededPerLap > 0;
+            Condition(AlertKind.FuelSaveNeeded, save, AlertSeverity.Warning, now, h.OwnEntryId ?? -1, fuel.SaveNeededPerLap);
+        }
+
+        var net = Alerts.NetPositionChange(h, ctx.PreviousOwn, h.OwnEntryId is int own ? EntryAt(ctx.Entries, own) : null,
+            now, ctx.NetChangeRelatedSeq);
+        if (net is { } change && !(now - _lastNetChangeTime < Settings.NetChangeMinIntervalSeconds))
+        {
+            if (Raise(change)) _lastNetChangeTime = now;
+        }
+
+        _lastSeq = h.LastSeq;
+        return Recent;
+    }
+
+    private static EntryStrategy? EntryAt(ImmutableArray<EntryStrategy?> entries, int id) =>
+        id >= 0 && id < entries.Length ? entries[id] : null;
+
+    private void Condition(AlertKind kind, bool active, AlertSeverity severity, double time, int entryId = -1, double value = double.NaN)
+    {
+        _conditions.TryGetValue(kind, out var c);
+        if (active && !c.Active)
+        {
+            long episode = c.Episode + 1;
+            _conditions[kind] = (true, episode);
+            Raise(new StrategyAlert
+            {
+                Kind = kind, Severity = severity, EntryId = entryId, SessionTime = time, Value = value,
+                DedupKey = Alerts.Key(kind, entryId, episode, 0),
+            });
+        }
+        else if (!active && c.Active) _conditions[kind] = (false, c.Episode);
+    }
+
+    /// <summary>Raises <paramref name="alert"/> unless its key was seen. Returns true when it is new.</summary>
+    public bool Raise(StrategyAlert alert)
+    {
+        if (!_seen.Add(alert.DedupKey)) return false;
+        _seenOrder.Enqueue(alert.DedupKey);
+        while (_seenOrder.Count > Math.Max(1, Settings.MaxKeys)) _seen.Remove(_seenOrder.Dequeue());
+        if (Settings.Quiet && alert.Severity == AlertSeverity.Info) return true;
+        _recent.Add(alert);
+        int max = Math.Max(1, Settings.MaxRecent);
+        if (_recent.Count > max) _recent.RemoveRange(0, _recent.Count - max);
+        return true;
+    }
+}
+
+/// <summary>State of the own pit window from the FuelTracker values (07 §5.1, 04 §7.4).</summary>
+public enum OwnWindowState : byte
+{
+    /// <summary>Fuel data not usable, or no stop left.</summary>
+    Unknown = 0,
+    /// <summary>A stop now would need an extra stop later.</summary>
+    NotYet = 1,
+    Open = 2,
+    /// <summary>Open and the fuel lasts at most <see cref="AlertSettings.WindowClosingLaps"/>: pit this lap.</summary>
+    Closing = 3,
+}
+
+/// <summary>Detection rules of the 04 §7.4 alerts. Pure functions over immutable inputs.</summary>
+public static class Alerts
+{
+    /// <summary>
+    /// Strategic rivals (04 §7.4): the watchlist plus the cars of the own class within
+    /// <see cref="ObservationQueue.RivalNetPositionWindow"/> net positions of ours (the same rule as the observation
+    /// queue, INT-02). Without an own entry — the watchlist only.
+    /// </summary>
+    public static IReadOnlySet<int> StrategicRivals(RaceHistoryState h, ImmutableArray<EntryStrategy?> entries)
+    {
+        var set = new HashSet<int>(h.Watchlist);
+        if (h.OwnEntryId is not int own || h.EntryAt(own) is not { } ownEntry) return set;
+        set.Remove(own);
+        var ownStrategy = own < entries.Length ? entries[own] : null;
+        if (ownStrategy is null || !ownStrategy.NetPosition.IsKnown) return set;
+        double ownNet = ownStrategy.NetPosition.Mid;
+        foreach (var e in h.Entries)
+        {
+            if (e.EntryId == own || e.Identity.ClassId != ownEntry.Identity.ClassId) continue;
+            var s = e.EntryId < entries.Length ? entries[e.EntryId] : null;
+            if (s is { NetPosition.IsKnown: true } && Math.Abs(s.NetPosition.Mid - ownNet) <= ObservationQueue.RivalNetPositionWindow)
+                set.Add(e.EntryId);
+        }
+        return set;
+    }
+
+    /// <summary>Entries of the own class other than ours (all entries when the own entry is unknown): whose stops are compared.</summary>
+    public static IReadOnlySet<int>? RivalsOfOwnClass(RaceHistoryState h)
+    {
+        if (h.OwnEntryId is not int own || h.EntryAt(own) is not { } ownEntry) return null;
+        var set = new HashSet<int>(h.Watchlist);
+        foreach (var e in h.Entries)
+            if (e.EntryId != own && e.Identity.ClassId == ownEntry.Identity.ClassId) set.Add(e.EntryId);
+        set.Remove(own);
+        return set;
+    }
+
+    /// <summary>Rival from the watchlist or a strategic rival entered the pit lane: one alert per visit, linked to <c>PitEntered</c>.</summary>
+    public static IEnumerable<StrategyAlert> RivalPitEntries(RaceHistoryState h, long afterSeq, IReadOnlySet<int> rivals)
+    {
+        foreach (var e in NewEvents(h, afterSeq))
+        {
+            if (e.Kind != RaceEventKind.PitEntered || !rivals.Contains(e.EntryId)) continue;
+            yield return new StrategyAlert
+            {
+                Kind = AlertKind.RivalPitEntry, Severity = AlertSeverity.Info, EntryId = e.EntryId, SessionTime = e.SessionTime,
+                RelatedSeq = e.Seq, Value = e.VisitNumber, DedupKey = Key(AlertKind.RivalPitEntry, e.EntryId, e.VisitNumber, 0),
+            };
+        }
+    }
+
+    /// <summary>
+    /// A rival's stop much longer or shorter than usual (07 §4.4 threshold, PIT-03 verdict): Value = S, Reference = the
+    /// median compared with; the UI says "возможно шины или пилот — проверьте", never asserts. Linked to
+    /// <c>PitVisitCompleted</c>. <paramref name="entries"/> null — all entries.
+    /// </summary>
+    public static IEnumerable<StrategyAlert> StationaryAnomalies(RaceHistoryState h, long afterSeq,
+        Func<int, int, StationaryVerdict?>? verdict, IReadOnlySet<int>? entries)
+    {
+        if (verdict is null) yield break;
+        foreach (var e in NewEvents(h, afterSeq))
+        {
+            if (e.Kind != RaceEventKind.PitVisitCompleted || e.EntryId < 0) continue;
+            if (entries is not null && !entries.Contains(e.EntryId)) continue;
+            if (verdict(e.EntryId, e.VisitNumber) is not { IsAnomaly: true } v) continue;
+            var kind = v.AlertKind;
+            if (kind == AlertKind.Unknown) continue;
+            yield return new StrategyAlert
+            {
+                Kind = kind, Severity = AlertSeverity.Warning, EntryId = e.EntryId, SessionTime = e.SessionTime,
+                RelatedSeq = e.Seq, Value = v.Stationary, Reference = v.Reference,
+                DedupKey = Key(kind, e.EntryId, e.VisitNumber, 0),
+            };
+        }
+    }
+
+    /// <summary>A new history gap (05 §7.4): HistoryGap, or ChannelOverflow for a channel overflow. Value = gap length, s.</summary>
+    public static IEnumerable<StrategyAlert> HistoryGaps(RaceHistoryState h, long afterSeq)
+    {
+        foreach (var g in h.Gaps)
+        {
+            if (g.Seq <= afterSeq) continue;
+            var kind = g.Reason == GapReason.ChannelOverflow ? AlertKind.ChannelOverflow : AlertKind.HistoryGap;
+            yield return new StrategyAlert
+            {
+                Kind = kind, Severity = AlertSeverity.Warning, SessionTime = g.From, RelatedSeq = g.Seq,
+                Value = double.IsFinite(g.To) && double.IsFinite(g.From) ? g.To - g.From : double.NaN,
+                Reference = (double)g.Reason,
+                DedupKey = Key(kind, -1, g.Seq, 0),
+            };
+        }
+    }
+
+    /// <summary>
+    /// The own pit window from the FuelTracker values only (07 §5.1: REUSE, no second fuel formula): with n stops left
+    /// and a full tank lasting C = tank / burn laps, a stop now still reaches the finish with n − 1 more stops when
+    /// n·C ≥ laps left — the window is open; it is closing when the fuel lasts at most <paramref name="closingLaps"/>.
+    /// Unusable fuel data or no stop left → <see cref="OwnWindowState.Unknown"/>.
+    /// </summary>
+    public static OwnWindowState OwnWindow(in OwnFuelSample fuel, double closingLaps)
+    {
+        if (!StopsModel.IsUsable(fuel) || fuel.PitStopsRemaining <= 0) return OwnWindowState.Unknown;
+        double tankLaps = fuel.TankLiters / fuel.BurnPerLap;
+        if (!(tankLaps > 0)) return OwnWindowState.Unknown;
+        if (fuel.PitStopsRemaining * tankLaps < fuel.RaceLapsRemaining) return OwnWindowState.NotYet;
+        return double.IsFinite(fuel.LapsOnFuel) && fuel.LapsOnFuel <= closingLaps ? OwnWindowState.Closing : OwnWindowState.Open;
+    }
+
+    /// <summary>
+    /// The own net position changed by the centre (07 §7): Value = new, Reference = old, linked to the event behind the
+    /// largest contribution of 07 §10. Unknown before or after → no alert (unknown is not a change).
+    /// </summary>
+    public static StrategyAlert? NetPositionChange(RaceHistoryState h, EntryStrategy? before, EntryStrategy? after, double time, long relatedSeq)
+    {
+        if (before is null || after is null || before.EntryId != after.EntryId) return null;
+        if (!before.NetPosition.IsKnown || !after.NetPosition.IsKnown) return null;
+        if (before.NetPosition.Mid == after.NetPosition.Mid) return null;
+        return new StrategyAlert
+        {
+            Kind = AlertKind.NetPositionChanged, Severity = AlertSeverity.Info, EntryId = after.EntryId, SessionTime = time,
+            RelatedSeq = relatedSeq, Value = after.NetPosition.Mid, Reference = before.NetPosition.Mid,
+            DedupKey = Key(AlertKind.NetPositionChanged, after.EntryId, h.LastSeq, (long)after.NetPosition.Mid),
+        };
+    }
+
+    /// <summary>Event-log entries with Seq &gt; <paramref name="afterSeq"/>, oldest first.</summary>
+    public static IEnumerable<EventLogEntry> NewEvents(RaceHistoryState h, long afterSeq)
+    {
+        var log = h.EventLog;
+        int i = log.Count;
+        while (i > 0 && log[i - 1].Seq > afterSeq) i--;
+        for (; i < log.Count; i++) yield return log[i];
+    }
+
+    /// <summary>Deterministic dedup key: FNV-1a over the kind and three numbers.</summary>
+    public static ulong Key(AlertKind kind, long a, long b, long c)
+    {
+        ulong hash = 14695981039346656037UL;
+        Mix(ref hash, (ulong)kind);
+        Mix(ref hash, (ulong)a);
+        Mix(ref hash, (ulong)b);
+        Mix(ref hash, (ulong)c);
+        return hash;
+    }
+
+    private static void Mix(ref ulong hash, ulong value)
+    {
+        for (int i = 0; i < 8; i++)
+        {
+            hash ^= (byte)(value >> (8 * i));
+            hash *= 1099511628211UL;
+        }
+    }
+}
