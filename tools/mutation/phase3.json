@@ -1,0 +1,312 @@
+[
+  {
+    "id": "stops-ceil-to-floor",
+    "target": "12 §6: ceil -> floor in the remaining stops",
+    "stage": "MVP",
+    "description": "n(S, a) rounds the stops down: a car that needs 2.4 tanks is told 2 stops",
+    "file": "Core/RaceControl/Strategy/StopsModel.cs",
+    "find": "return x <= Eps ? 0 : (int)Math.Ceiling(x / s - Eps);",
+    "replace": "return x <= Eps ? 0 : (int)Math.Floor(x / s - Eps);",
+    "tests": "FullyQualifiedName~ApexHUD.Tests.RaceControl.Strategy|FullyQualifiedName~ApexHUD.Tests.RaceControl.Pit|FullyQualifiedName~ApexHUD.Tests.RaceControl.Scenarios.MvpScenarioTests|FullyQualifiedName~ApexHUD.Tests.RaceControl.Mutations"
+  },
+  {
+    "id": "stops-plus-one",
+    "target": "12 §6: +1 in the remaining stops",
+    "stage": "MVP",
+    "description": "n(S, a) counts one stop more than needed whenever a stop is left",
+    "file": "Core/RaceControl/Strategy/StopsModel.cs",
+    "find": "return x <= Eps ? 0 : (int)Math.Ceiling(x / s - Eps);",
+    "replace": "return x <= Eps ? 0 : (int)Math.Ceiling(x / s - Eps) + 1;",
+    "tests": "FullyQualifiedName~ApexHUD.Tests.RaceControl.Strategy|FullyQualifiedName~ApexHUD.Tests.RaceControl.Pit|FullyQualifiedName~ApexHUD.Tests.RaceControl.Scenarios.MvpScenarioTests|FullyQualifiedName~ApexHUD.Tests.RaceControl.Mutations"
+  },
+  {
+    "id": "stops-short-stint-plus-one-always",
+    "target": "12 §6: +1 in the remaining stops (П10 applied without a short stint)",
+    "stage": "MVP",
+    "description": "П10: the upper bound n_hi gets +1 even when no short stint was seen",
+    "file": "Core/RaceControl/Strategy/StopsModel.cs",
+    "find": "else nHi = StopsFor(sLo2, ageHiEff, d, grow) + (shortSeen ? 1 : 0);",
+    "replace": "else nHi = StopsFor(sLo2, ageHiEff, d, grow) + 1;",
+    "tests": "FullyQualifiedName~ApexHUD.Tests.RaceControl.Strategy|FullyQualifiedName~ApexHUD.Tests.RaceControl.Pit|FullyQualifiedName~ApexHUD.Tests.RaceControl.Scenarios.MvpScenarioTests|FullyQualifiedName~ApexHUD.Tests.RaceControl.Mutations"
+  },
+  {
+    "id": "net-time-sign",
+    "target": "12 §6: sign in NT = G + R",
+    "stage": "MVP",
+    "description": "NT = R - G: the gap is subtracted instead of added, a car far behind looks ahead",
+    "file": "Core/RaceControl/Strategy/NetPositionModel.cs",
+    "find": "return RangeCell.Known(input.Gap + r.Lo, input.Gap + r.Mid, input.Gap + r.Hi, ValueOrigin.Estimated,",
+    "replace": "return RangeCell.Known(r.Lo - input.Gap, r.Mid - input.Gap, r.Hi - input.Gap, ValueOrigin.Estimated,",
+    "tests": "FullyQualifiedName~ApexHUD.Tests.RaceControl.Strategy|FullyQualifiedName~ApexHUD.Tests.RaceControl.Pit|FullyQualifiedName~ApexHUD.Tests.RaceControl.Scenarios.MvpScenarioTests|FullyQualifiedName~ApexHUD.Tests.RaceControl.Mutations"
+  },
+  {
+    "id": "finish-by-class-leader",
+    "target": "12 §6: checkered flag rule (own class leader instead of the absolute one)",
+    "stage": "MVP",
+    "description": "K_fin of every car is taken from the leader of its own class, not from the absolute leader (07 §8.1, 07 §13 case 3)",
+    "file": "Core/RaceControl/Strategy/StrategyEngine.cs",
+    "find": "double kFin = FinishLap(c, leaderFinish);",
+    "replace": "double kFin = FinishLap(c, LeaderFinishSeconds(cd.Cars, live, settings));",
+    "tests": "FullyQualifiedName~ApexHUD.Tests.RaceControl.Strategy|FullyQualifiedName~ApexHUD.Tests.RaceControl.Pit|FullyQualifiedName~ApexHUD.Tests.RaceControl.Scenarios.MvpScenarioTests|FullyQualifiedName~ApexHUD.Tests.RaceControl.Mutations"
+  },
+  {
+    "id": "finish-crossing-ge-to-gt",
+    "target": "12 §6: first crossing >= -> >",
+    "stage": "MVP",
+    "description": "A lap crossing exactly at the checkered flag time no longer finishes the car by itself (>= becomes >)",
+    "file": "Core/RaceControl/History/Reducers/LapReducer.cs",
+    "find": "if (!(crossing < flag)) return true;",
+    "replace": "if (crossing > flag) return true;",
+    "tests": "FullyQualifiedName~ApexHUD.Tests.RaceControl.History|FullyQualifiedName~ApexHUD.Tests.RaceControl.Scenarios.MvpScenarioTests|FullyQualifiedName~ApexHUD.Tests.RaceControl.Mutations"
+  },
+  {
+    "id": "pitloss-reference-current-lap",
+    "target": "12 §6: sector reference from the current lap instead of the previous one",
+    "stage": "MVP",
+    "description": "R_sec is read over [p_in, p_out] of the pit lap itself instead of [p_in - 1, p_out - 1] of the previous lap",
+    "file": "Core/RaceControl/Strategy/PitLossModel.cs",
+    "find": "if (!timing.TryCleanPassSeconds(carIdx, entryProgress - 1, exitProgress - 1, out double s)) return false;",
+    "replace": "if (!timing.TryCleanPassSeconds(carIdx, entryProgress, exitProgress, out double s)) return false;",
+    "tests": "FullyQualifiedName~ApexHUD.Tests.RaceControl.Strategy|FullyQualifiedName~ApexHUD.Tests.RaceControl.Pit|FullyQualifiedName~ApexHUD.Tests.RaceControl.Scenarios.MvpScenarioTests|FullyQualifiedName~ApexHUD.Tests.RaceControl.Mutations"
+  },
+  {
+    "id": "pace-outlier-band-sigma-only",
+    "target": "12 §6: outlier band max(3σ, 0.015c) -> 3σ",
+    "stage": "MVP",
+    "description": "The outlier band loses its 1.5 % floor: with a tight spread ordinary laps are thrown out",
+    "file": "Core/RaceControl/Strategy/PaceModel.cs",
+    "find": "double band = Math.Max(OutlierSigmas * sigma0, OutlierFraction * c0);",
+    "replace": "double band = OutlierSigmas * sigma0;",
+    "tests": "FullyQualifiedName~ApexHUD.Tests.RaceControl.Strategy|FullyQualifiedName~ApexHUD.Tests.RaceControl.Pit|FullyQualifiedName~ApexHUD.Tests.RaceControl.Scenarios.MvpScenarioTests|FullyQualifiedName~ApexHUD.Tests.RaceControl.Mutations"
+  },
+  {
+    "id": "tire-age-lower-bound",
+    "target": "12 §6: lower bound of the tyre age",
+    "stage": "MVP",
+    "description": "The lower end L - lap(v_unk) of a tyre age range is one lap too high (the age is overstated)",
+    "file": "Core/RaceControl/History/Reducers/TireReducer.cs",
+    "find": "double lo = lapsNow - basis.UncertainLap;",
+    "replace": "double lo = lapsNow - basis.UncertainLap + 1;",
+    "tests": "FullyQualifiedName~ApexHUD.Tests.RaceControl.History|FullyQualifiedName~ApexHUD.Tests.RaceControl.Scenarios.MvpScenarioTests|FullyQualifiedName~ApexHUD.Tests.RaceControl.Mutations"
+  },
+  {
+    "id": "lap-key-same-source-replaces",
+    "target": "12 §6: natural key of idempotency (laps)",
+    "stage": "MVP",
+    "description": "A repeat of lap (EntryId, k) with the same time source is applied again instead of being a duplicate",
+    "file": "Core/RaceControl/History/Reducers/LapReducer.cs",
+    "find": "if (p.Source <= old.Source || !double.IsFinite(p.LapTime) || p.LapTime <= 0) return null;",
+    "replace": "if (p.Source < old.Source || !double.IsFinite(p.LapTime) || p.LapTime <= 0) return null;",
+    "tests": "FullyQualifiedName~ApexHUD.Tests.RaceControl.History|FullyQualifiedName~ApexHUD.Tests.RaceControl.Scenarios.MvpScenarioTests|FullyQualifiedName~ApexHUD.Tests.RaceControl.Mutations"
+  },
+  {
+    "id": "gap-key-reason-only",
+    "target": "12 §6: natural key of idempotency (gaps)",
+    "stage": "MVP",
+    "description": "The natural key of a gap loses its start time: a second gap of the same reason is dropped as a duplicate",
+    "file": "Core/RaceControl/History/Reducers/GapReducer.cs",
+    "find": "if (gaps[i].Reason == p.Reason && ReducerCommon.SameTime(gaps[i].From, p.FromSessionTime)) return null;",
+    "replace": "if (gaps[i].Reason == p.Reason) return null;",
+    "tests": "FullyQualifiedName~ApexHUD.Tests.RaceControl.History|FullyQualifiedName~ApexHUD.Tests.RaceControl.Scenarios.MvpScenarioTests|FullyQualifiedName~ApexHUD.Tests.RaceControl.Mutations"
+  },
+  {
+    "id": "journal-crc-not-checked",
+    "target": "12 §6: CRC check",
+    "stage": "MVP",
+    "description": "The journal reader no longer compares the batch CRC: a damaged payload is decoded as if it were whole",
+    "file": "Core/RaceControl/Storage/JournalReader.cs",
+    "find": "if (Crc32.Compute(payload) != crc) return Info(JournalStopReason.CrcMismatch);",
+    "replace": "_ = crc;",
+    "tests": "FullyQualifiedName~ApexHUD.Tests.RaceControl.Storage|FullyQualifiedName~ApexHUD.Tests.RaceControl.Mutations"
+  },
+  {
+    "id": "journal-length-unbounded",
+    "target": "12 §6: journal packet length not checked before allocation",
+    "stage": "MVP",
+    "description": "The batch length loses its 1 MiB upper bound: a forged length up to the file size is allocated and read",
+    "file": "Core/RaceControl/Storage/JournalFormat.cs",
+    "find": "if (length < PayloadPrefixBytes || length > MaxPayloadBytes) return BatchLengthCheck.OutOfRange;",
+    "replace": "if (length < PayloadPrefixBytes) return BatchLengthCheck.OutOfRange;",
+    "tests": "FullyQualifiedName~ApexHUD.Tests.RaceControl.Storage|FullyQualifiedName~ApexHUD.Tests.RaceControl.Mutations"
+  },
+  {
+    "id": "router-horizon-exclusive",
+    "target": "12 §6: boundary of the horizon H",
+    "stage": "MVP",
+    "description": "After a playback loop an event exactly at the horizon is applied again (<= becomes <)",
+    "file": "Core/RaceControl/History/TimelineRouter.cs",
+    "find": "if (end <= slot.Horizon)",
+    "replace": "if (end < slot.Horizon)",
+    "tests": "FullyQualifiedName~ApexHUD.Tests.RaceControl.History|FullyQualifiedName~ApexHUD.Tests.RaceControl.Scenarios.MvpScenarioTests|FullyQualifiedName~ApexHUD.Tests.RaceControl.Mutations"
+  },
+  {
+    "id": "own-entry-from-camera",
+    "target": "12 §6: OwnEntryId from the camera",
+    "stage": "MVP",
+    "description": "The automatic 'our team' follows CamCarIdx when the camera shows a car (SC-21)",
+    "file": "Core/RaceControl/History/TimelineRouter.cs",
+    "find": "int carIdx = sample.PlayerCarIdx;",
+    "replace": "int carIdx = sample.CameraCarIdx >= 0 ? sample.CameraCarIdx : sample.PlayerCarIdx;",
+    "tests": "FullyQualifiedName~ApexHUD.Tests.RaceControl.History|FullyQualifiedName~ApexHUD.Tests.RaceControl.Scenarios.MvpScenarioTests|FullyQualifiedName~ApexHUD.Tests.RaceControl.Mutations"
+  },
+  {
+    "id": "channel-overflow-no-marker",
+    "target": "12 §6: channel overflow without a marker",
+    "stage": "MVP",
+    "description": "The accumulated overflow gap is closed but its TelemetryGapDetected{ChannelOverflow} marker is never written",
+    "file": "Core/RaceControl/Extraction/RaceEventChannel.cs",
+    "find": "if (!_openGap.IsEmpty) PutMarker(ref t, CloseOpenGap());",
+    "replace": "if (!_openGap.IsEmpty) CloseOpenGap();",
+    "tests": "FullyQualifiedName~ApexHUD.Tests.RaceControl.Channel|FullyQualifiedName~ApexHUD.Tests.RaceControl.Scenarios.LossBoundaryScenarioTests|FullyQualifiedName~ApexHUD.Tests.RaceControl.History.HistoryEngineTests|FullyQualifiedName~ApexHUD.Tests.RaceControl.Mutations"
+  },
+  {
+    "id": "channel-complete-loses-gap",
+    "target": "12 §6: gap marker lost when the source closes",
+    "stage": "MVP",
+    "description": "Complete() drops the open gap instead of handing it over as the final gap",
+    "file": "Core/RaceControl/Extraction/RaceEventChannel.cs",
+    "find": "if (!_openGap.IsEmpty) _closedGaps.Enqueue(CloseOpenGap());\n            var final = new AccumulatedGap[_closedGaps.Count];",
+    "replace": "if (!_openGap.IsEmpty) CloseOpenGap();\n            var final = new AccumulatedGap[_closedGaps.Count];",
+    "tests": "FullyQualifiedName~ApexHUD.Tests.RaceControl.Channel|FullyQualifiedName~ApexHUD.Tests.RaceControl.Scenarios.LossBoundaryScenarioTests|FullyQualifiedName~ApexHUD.Tests.RaceControl.History.HistoryEngineTests|FullyQualifiedName~ApexHUD.Tests.RaceControl.Mutations"
+  },
+  {
+    "id": "rho-negative",
+    "target": "12 §6: remainder of the current pit goes negative",
+    "stage": "MVP",
+    "description": "ρ = E[LL] - lost without max(0, ...): a stop longer than expected gives back time (07 §13 case 2)",
+    "file": "Core/RaceControl/Strategy/PitLossModel.cs",
+    "find": "            Math.Max(0, expectedLaneLoss.Lo - lost),\n            Math.Max(0, expectedLaneLoss.Mid - lost),\n            Math.Max(0, expectedLaneLoss.Hi - lost),",
+    "replace": "            expectedLaneLoss.Lo - lost,\n            expectedLaneLoss.Mid - lost,\n            expectedLaneLoss.Hi - lost,",
+    "tests": "FullyQualifiedName~ApexHUD.Tests.RaceControl.Strategy|FullyQualifiedName~ApexHUD.Tests.RaceControl.Pit|FullyQualifiedName~ApexHUD.Tests.RaceControl.Scenarios.MvpScenarioTests|FullyQualifiedName~ApexHUD.Tests.RaceControl.Mutations"
+  },
+  {
+    "id": "rho-counted-twice",
+    "target": "12 §6: remainder of the current pit counted twice",
+    "stage": "MVP",
+    "description": "R = 2·ρ + n·E[L]: the remainder of the visit the car is in is added twice",
+    "file": "Core/RaceControl/Strategy/NetPositionModel.cs",
+    "find": "double lo = rLo + cLo, mid = rMid + cMid, hi = rHi + cHi;",
+    "replace": "double lo = 2 * rLo + cLo, mid = 2 * rMid + cMid, hi = 2 * rHi + cHi;",
+    "tests": "FullyQualifiedName~ApexHUD.Tests.RaceControl.Strategy|FullyQualifiedName~ApexHUD.Tests.RaceControl.Pit|FullyQualifiedName~ApexHUD.Tests.RaceControl.Scenarios.MvpScenarioTests|FullyQualifiedName~ApexHUD.Tests.RaceControl.Mutations"
+  },
+  {
+    "id": "current-pit-also-in-stops",
+    "target": "12 §6: remainder of the current pit counted twice (П1: n from p_out)",
+    "stage": "MVP",
+    "description": "A car in the pit gets its stops from its progress now, not from p_out: the stop it is making is also left in n besides ρ",
+    "file": "Core/RaceControl/Strategy/StrategyEngine.cs",
+    "find": "double stopsProgress = c.InPit ? ExpectedExit(c.OpenVisit!, cd) : c.Progress;",
+    "replace": "double stopsProgress = c.Progress;",
+    "tests": "FullyQualifiedName~ApexHUD.Tests.RaceControl.Strategy|FullyQualifiedName~ApexHUD.Tests.RaceControl.Pit|FullyQualifiedName~ApexHUD.Tests.RaceControl.Scenarios.MvpScenarioTests|FullyQualifiedName~ApexHUD.Tests.RaceControl.Mutations"
+  },
+  {
+    "id": "unknown-strategy-zero-upper",
+    "target": "12 §6: unknown rival strategy counted as 0 stops",
+    "stage": "MVP",
+    "description": "П5: with only the class stints (strategy unknown) n_hi is 0 instead of unbounded '?'",
+    "file": "Core/RaceControl/Strategy/StopsModel.cs",
+    "find": "nHi = double.PositiveInfinity; // П5: unbounded",
+    "replace": "nHi = 0; // П5: unbounded",
+    "tests": "FullyQualifiedName~ApexHUD.Tests.RaceControl.Strategy|FullyQualifiedName~ApexHUD.Tests.RaceControl.Pit|FullyQualifiedName~ApexHUD.Tests.RaceControl.Scenarios.MvpScenarioTests|FullyQualifiedName~ApexHUD.Tests.RaceControl.Mutations"
+  },
+  {
+    "id": "no-basis-zero-stops",
+    "target": "12 §6: unknown rival strategy counted as 0 stops",
+    "stage": "MVP",
+    "description": "Without any representative stint (no basis) the rival gets '0 stops' instead of unknown",
+    "file": "Core/RaceControl/Strategy/StopsModel.cs",
+    "find": "if (basis == StopsBasis.None) return known with { Notes = notes };",
+    "replace": "if (basis == StopsBasis.None) return known with { Notes = notes, StopsRemaining = RangeCell.Known(0, 0, 0, ValueOrigin.Estimated, input.Freshness, Strength.Weak) };",
+    "tests": "FullyQualifiedName~ApexHUD.Tests.RaceControl.Strategy|FullyQualifiedName~ApexHUD.Tests.RaceControl.Pit|FullyQualifiedName~ApexHUD.Tests.RaceControl.Scenarios.MvpScenarioTests|FullyQualifiedName~ApexHUD.Tests.RaceControl.Mutations"
+  },
+  {
+    "id": "short-stint-in-full-average",
+    "target": "12 §6: short stint enters the average of full stints",
+    "stage": "MVP",
+    "description": "П6, П10: a representative stint below the short fraction of the median is kept among the full stints",
+    "file": "Core/RaceControl/Strategy/StopsModel.cs",
+    "find": "if (c < rules.ShortStintFraction * median - Eps)",
+    "replace": "if (false && c < rules.ShortStintFraction * median - Eps)",
+    "tests": "FullyQualifiedName~ApexHUD.Tests.RaceControl.Strategy|FullyQualifiedName~ApexHUD.Tests.RaceControl.Pit|FullyQualifiedName~ApexHUD.Tests.RaceControl.Scenarios.MvpScenarioTests|FullyQualifiedName~ApexHUD.Tests.RaceControl.Mutations"
+  },
+  {
+    "id": "repair-stint-in-full-average",
+    "target": "12 §6: repair stint enters the average of full stints",
+    "stage": "MVP",
+    "description": "П11 а: a stint that ended with an anomalous (repair) stop or a stop of unknown purpose counts as full",
+    "file": "Core/RaceControl/Strategy/StopsModel.cs",
+    "find": "if (s.End != StintEndKind.NormalStop || s.UnderCaution) reason = StintExclusion.NotFull;",
+    "replace": "if (s.UnderCaution) reason = StintExclusion.NotFull;",
+    "tests": "FullyQualifiedName~ApexHUD.Tests.RaceControl.Strategy|FullyQualifiedName~ApexHUD.Tests.RaceControl.Pit|FullyQualifiedName~ApexHUD.Tests.RaceControl.Scenarios.MvpScenarioTests|FullyQualifiedName~ApexHUD.Tests.RaceControl.Mutations"
+  },
+  {
+    "id": "sec-broadcast-message-in-race-control",
+    "target": "security (AGENTS.md §1, 02 §7.1 C-02): a command sent to the sim",
+    "stage": "MVP",
+    "description": "Race Control code declares the iRacing broadcast message (camera, replay, pit commands): the first step of writing into the sim",
+    "file": "Core/RaceControl/RaceControlHost.cs",
+    "find": "public sealed class RaceControlHost : IDisposable\n{\n    private static string? _defaultJournalRoot;",
+    "replace": "public sealed class RaceControlHost : IDisposable\n{\n    internal const string SimCommand = \"IRSDK_BROADCASTMSG\";\n    private static string? _defaultJournalRoot;",
+    "tests": "FullyQualifiedName~ApexHUD.Tests.Compliance|FullyQualifiedName~ApexHUD.Tests.RaceControl.Mutations"
+  },
+  {
+    "id": "sec-second-sdk-reader",
+    "target": "security (AGENTS.md §6): a second SDK reader",
+    "stage": "MVP",
+    "description": "The Race Control host creates its own IRacingSdkReader next to the one of TelemetryService",
+    "file": "Core/RaceControl/RaceControlHost.cs",
+    "find": "public sealed class RaceControlHost : IDisposable\n{\n    private static string? _defaultJournalRoot;",
+    "replace": "public sealed class RaceControlHost : IDisposable\n{\n    internal static IDisposable OwnReader() => new IRacingSdkReader();\n    private static string? _defaultJournalRoot;",
+    "tests": "FullyQualifiedName~ApexHUD.Tests.Compliance|FullyQualifiedName~ApexHUD.Tests.RaceControl.Mutations"
+  },
+  {
+    "id": "sec-process-start-in-race-control",
+    "target": "security (AGENTS.md §1, 02 §7.1 C-09): a new process launch",
+    "stage": "MVP",
+    "description": "Race Control code starts another process (outside the 02 §4.4 places)",
+    "file": "Core/RaceControl/RaceControlHost.cs",
+    "find": "public sealed class RaceControlHost : IDisposable\n{\n    private static string? _defaultJournalRoot;",
+    "replace": "public sealed class RaceControlHost : IDisposable\n{\n    internal static void OpenFolder(string path) => Process.Start(\"explorer.exe\", path)?.Dispose();\n    private static string? _defaultJournalRoot;",
+    "tests": "FullyQualifiedName~ApexHUD.Tests.Compliance|FullyQualifiedName~ApexHUD.Tests.RaceControl.Mutations"
+  },
+  {
+    "id": "sec-network-in-race-control",
+    "target": "privacy (AGENTS.md §1, §2; 02 §7.1 C-08): data leaves the computer",
+    "stage": "MVP",
+    "description": "The journal writer gets an HTTP client: Race Control data could be sent off the machine",
+    "file": "Core/RaceControl/Storage/JournalWriter.cs",
+    "find": "    private readonly string _directory;\n",
+    "replace": "    private static readonly System.Net.Http.HttpClient Upload = new();\n    internal static System.Net.Http.HttpClient Uploader => Upload;\n    private readonly string _directory;\n",
+    "tests": "FullyQualifiedName~ApexHUD.Tests.Compliance|FullyQualifiedName~ApexHUD.Tests.RaceControl.Mutations"
+  },
+  {
+    "id": "priv-diagnostics-leak-subsession-id",
+    "target": "privacy (AGENTS.md §2, 06 §9): an id in the diagnostic report",
+    "stage": "MVP",
+    "description": "The Race Control section of the diagnostic report shows the race SubSessionId (in place of the last Seq)",
+    "file": "Core/Diagnostics/DiagnosticReport.cs",
+    "find": "LastSeq = current.LastSeq,",
+    "replace": "LastSeq = current.Timeline.RaceKey.SubSessionId,",
+    "tests": "FullyQualifiedName~ApexHUD.Tests.RaceControl.Integration.DiagnosticSection|FullyQualifiedName~ApexHUD.Tests.RaceControl.Mutations"
+  },
+  {
+    "id": "priv-recording-on-by-default",
+    "target": "privacy (04 §10, AGENTS.md §1 'new place of writing'): recording without the user's choice",
+    "stage": "MVP",
+    "description": "History recording to disk is on by default instead of off until the user enables it",
+    "file": "Core/Settings/RaceControlSettings.cs",
+    "find": "public string HistoryRecording { get; set; } = nameof(HistoryRecordingMode.Off);",
+    "replace": "public string HistoryRecording { get; set; } = nameof(HistoryRecordingMode.LiveRaces);",
+    "tests": "FullyQualifiedName~ApexHUD.Tests.RaceControl.Integration.SettingsMigrationV4Tests|FullyQualifiedName~ApexHUD.Tests.RaceControl.Integration.HostRecordingMvpTests|FullyQualifiedName~ApexHUD.Tests.RaceControl.UI.RecordingStatusTests|FullyQualifiedName~ApexHUD.Tests.RaceControl.Mutations"
+  },
+  {
+    "id": "window-topmost",
+    "target": "AGENTS.md §6, 02 §7.1 C-06: the Race Control window is an ordinary window",
+    "stage": "MVP",
+    "description": "The Race Control window is created topmost (stays over the sim like an overlay)",
+    "file": "Windows/RaceControl/RaceControlWindow.xaml",
+    "find": "Topmost=\"False\"",
+    "replace": "Topmost=\"True\"",
+    "tests": "FullyQualifiedName~ApexHUD.Tests.RaceControl.UI.WindowStyleTests|FullyQualifiedName~ApexHUD.Tests.RaceControl.Mutations"
+  }
+]
