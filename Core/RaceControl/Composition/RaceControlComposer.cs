@@ -86,42 +86,24 @@ public sealed class RaceControlComposer
     }
 
     /// <summary>
-    /// Tyre age in laps as a range (07 §5.4) from the per-wheel basis of the history at lap <paramref name="lapsNow"/>:
-    /// no uncertain visit after the known change → exact; with one → [L − lap(v_unk), L − lap(v_known)]; no known change →
-    /// open upper end ("≥ n", <see cref="ValueFlags.AtLeast"/>); nothing known → Unknown ("?"). The row value is the
-    /// envelope over the four wheels; one unknown wheel makes it Unknown. Mid = lower bound (no central estimate).
+    /// Tyre age in laps (07 §5.4) as a cell. The age itself is HIST-02's <see cref="TireReducer.Age"/> — the only
+    /// implementation of the 07 §5.4 formula (DL-025, INT-02-f1); this only maps its kind to the cell: Exact → exact,
+    /// Strong; Range → [lo, hi], Medium; AtLeast → "≥ n" (<see cref="ValueFlags.AtLeast"/>, open upper end), Weak;
+    /// Unknown → <see cref="RangeCell.Unknown"/> ("?"). "≥ 0" carries no information and is Unknown, never 0 (AC-M-05).
+    /// Mid = lower bound (no central estimate).
     /// </summary>
     public static RangeCell TireAge(TireHistory tires, double lapsNow, Freshness freshness)
     {
         ArgumentNullException.ThrowIfNull(tires);
-        if (!double.IsFinite(lapsNow) || lapsNow < 0) return RangeCell.Unknown;
-        double lo = double.PositiveInfinity, hi = double.NegativeInfinity;
-        foreach (var b in (ReadOnlySpan<WheelAgeBasis>)[tires.FrontLeft, tires.FrontRight, tires.RearLeft, tires.RearRight])
+        var age = TireReducer.Age(tires, lapsNow);
+        return age.Kind switch
         {
-            if (!WheelAge(b, lapsNow, out double wLo, out double wHi)) return RangeCell.Unknown;
-            lo = Math.Min(lo, wLo);
-            hi = Math.Max(hi, wHi);
-        }
-        if (double.IsPositiveInfinity(hi))
-            return RangeCell.Known(lo, lo, hi, ValueOrigin.Computed, freshness, Strength.Weak, ValueFlags.AtLeast);
-        return RangeCell.Known(lo, lo, hi, ValueOrigin.Computed, freshness, lo == hi ? Strength.Strong : Strength.Medium);
-    }
-
-    private static bool WheelAge(WheelAgeBasis b, double laps, out double lo, out double hi)
-    {
-        lo = hi = double.NaN;
-        if (b.KnownChangeLap >= 0)
-        {
-            if (b.KnownChangeLap > laps) return false;
-            hi = laps - b.KnownChangeLap;
-            lo = b.UncertainLap > b.KnownChangeLap && b.UncertainLap <= laps ? laps - b.UncertainLap : hi;
-            return true;
-        }
-        int from = b.UncertainLap >= 0 ? b.UncertainLap : b.HistoryStartLap;
-        if (from < 0 || from > laps) return false;
-        lo = laps - from;
-        hi = double.PositiveInfinity;
-        return true;
+            TireAgeKind.Exact => RangeCell.Known(age.Low, age.Low, age.High, ValueOrigin.Computed, freshness, Strength.Strong),
+            TireAgeKind.Range => RangeCell.Known(age.Low, age.Low, age.High, ValueOrigin.Computed, freshness, Strength.Medium),
+            TireAgeKind.AtLeast when age.Low > 0 =>
+                RangeCell.Known(age.Low, age.Low, double.PositiveInfinity, ValueOrigin.Computed, freshness, Strength.Weak, ValueFlags.AtLeast),
+            _ => RangeCell.Unknown,
+        };
     }
 
     // ------------------------------------------------------------------------------------------------ rows
@@ -248,7 +230,7 @@ public sealed class RaceControlComposer
             PitLoss = lastDone != null ? PitLoss(ctx, lastDone, es, rowF) : ValueCell.Unknown,
             StopsRemaining = es != null ? OriginMapping.Degrade(es.StopsRemaining, stratCap) : RangeCell.Unknown,
             PitWindowLaps = es != null ? OriginMapping.Degrade(es.PitWindowLaps, stratCap) : RangeCell.Unknown,
-            TireAgeLaps = TireAgeCell(history, en, lastVisit, lapsNow, rowF),
+            TireAgeLaps = TireAgeCell(ctx, en, lastVisit, lapsNow, rowF),
             TireCompound = car is { TireCompound: >= 0 } tc ? OriginMapping.Cell(tc.TireCompound, ValueOrigin.Measured, rowF) : ValueCell.Unknown,
 
             Status = Status(en, car),
@@ -379,17 +361,45 @@ public sealed class RaceControlComposer
     }
 
     /// <summary>
-    /// LT-26: tyre age range (07 §5.4), plus "ждёт ✎" (<see cref="ValueFlags.AwaitingMark"/>) while the last stop has no
-    /// mark and no known tyre outcome (04 §6.2 "не видели ≠ не делали").
+    /// LT-26: tyre age range (07 §5.4, from HIST-02), plus "ждёт ✎" (<see cref="ValueFlags.AwaitingMark"/>) while the last
+    /// stop has no mark and no known tyre outcome (04 §6.2 "не видели ≠ не делали").
+    /// <para>
+    /// Return after a gap (06 §14.4, DL-025): a tyre basis obtained before a history gap (not LateJoin) is Stale until a
+    /// visit after the gap brings a new mark or confirmation. The value stays HIST-02's: after a gap that split the stint
+    /// it is "?" until the lap of the return is known, then a range (or "≥ n"); the composer does not widen or guess it.
+    /// </para>
     /// </summary>
-    private static RangeCell TireAgeCell(RaceHistoryState history, EntryHistory en, PitVisit? last, double lapsNow, Freshness f)
+    private static RangeCell TireAgeCell(Context ctx, EntryHistory en, PitVisit? last, double lapsNow, Freshness f)
     {
-        var cell = TireAge(en.Tires, lapsNow, f);
+        var history = ctx.History;
+        var tf = ctx.GapSince(TireBasisTime(en)) ? OriginMapping.Worst(f, Freshness.Stale) : f;
+        var cell = TireAge(en.Tires, lapsNow, tf);
         if (last == null || last.Kind != VisitKind.Stop || ObservationQueue.HasActiveObservation(history, last)) return cell;
         foreach (var o in en.Tires.Visits)
             if (o.VisitNumber == last.VisitNumber && (o.FrontLeft | o.FrontRight | o.RearLeft | o.RearRight) != TyreChangeOutcome.Unknown)
                 return cell;
         return cell with { Flags = cell.Flags | ValueFlags.AwaitingMark };
+    }
+
+    /// <summary>
+    /// Last moment the tyre basis of the entry was observed: the latest known moment of its last visit (marks and
+    /// confirmations belong to visits), else the start of its coverage. Unknown → −∞, so any gap makes the basis Stale.
+    /// An observation break that split the stint is not a new observation of the tyres and does not refresh the basis.
+    /// </summary>
+    private static double TireBasisTime(EntryHistory en)
+    {
+        double t = double.NaN;
+        if (!en.Visits.IsEmpty)
+        {
+            var v = en.Visits[^1];
+            foreach (double x in (ReadOnlySpan<double>)[v.EntryTime, v.StallStart, v.StallEnd, v.ExitTime])
+                if (double.IsFinite(x) && (double.IsNaN(t) || x > t)) t = x;
+        }
+        else
+        {
+            t = double.IsFinite(en.Coverage.StartSessionTime) ? en.Coverage.StartSessionTime : en.FirstSeenSessionTime;
+        }
+        return double.IsFinite(t) ? t : double.NegativeInfinity;
     }
 
     private static bool InPitOrGarage(LivePitPhase phase) =>
