@@ -2,8 +2,10 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
+using System.Threading;
 using ApexHUD.Core.Diagnostics;
 using ApexHUD.Core.RaceControl.Contracts;
+using ApexHUD.Core.RaceControl.Extraction;
 using ApexHUD.Core.Telemetry.Engines;
 using ApexHUD.Core.Telemetry.Sdk;
 using ApexHUD.Core.Telemetry.TrackMap;
@@ -35,8 +37,9 @@ public sealed class BuildOptions
     /// <summary>
     /// Extract Race Control events into <see cref="SnapshotBuilder.Events"/> (05 §5). True only while
     /// <c>RaceControlHost</c> runs; a recording indexer uses its own builder. When false, <c>Build</c> behaves and
-    /// allocates exactly as without Race Control (R-01). Extraction itself arrives with TEL-03; until then the buffer
-    /// stays empty in both modes.
+    /// allocates exactly as without Race Control (R-01) and the buffer stays empty. When true, every frame also yields
+    /// the history events of 05 §4.2 (<c>RaceEventExtractor</c>, TEL-03) and every heavy tick a
+    /// <see cref="SnapshotBuilder.LiveSample"/>.
     /// </summary>
     public bool EmitRaceEvents { get; set; }
 }
@@ -77,6 +80,57 @@ public sealed class SnapshotBuilder
     /// emits events allocates nothing for it.
     /// </summary>
     public RaceEventBuffer Events => _events ??= new RaceEventBuffer();
+
+    /// <summary>Test seam: a builder whose frame buffer holds <paramref name="eventBufferCapacity"/> drafts (overflow tests).</summary>
+    internal SnapshotBuilder(int eventBufferCapacity) : this() => _events = new RaceEventBuffer(eventBufferCapacity);
+
+    // Race Control extraction (TEL-03): created on the first Build with EmitRaceEvents, so a builder that never emits
+    // allocates nothing for it and runs exactly the phase 2 path.
+    private sealed class RaceControlParts(RaceTimingTracker timing, PitStateTracker pits)
+    {
+        public readonly RaceEventExtractor Extractor = new(timing, pits);
+        public readonly LiveRaceSampleBuilder Sample = new();
+        public readonly double[] Progress = new double[MaxCars];
+        public readonly bool[] ProgressComputed = new bool[MaxCars];
+        public readonly int[] FastRepairs = new int[MaxCars];
+    }
+
+    private RaceControlParts? _rc;
+    private bool _emitting;
+    private LiveRaceSample? _liveSample;
+
+    /// <summary>
+    /// Source stamp of the extracted events (05 §7.2): generation, connection, playback epoch and history space, set by
+    /// <c>TelemetryService</c>. <see cref="RaceEventSource.Replay"/> is replaced per frame by the frame's replay mode
+    /// (<see cref="ReplayModeDetector"/>).
+    /// </summary>
+    public RaceEventSource EventSource { get; set; }
+
+    /// <summary>
+    /// Latest <see cref="LiveRaceSample"/> (05 §5), replaced on every heavy tick while <see cref="BuildOptions.EmitRaceEvents"/>
+    /// is set; null before the first one. Published with a volatile write; the object is never changed after it.
+    /// </summary>
+    public LiveRaceSample? LiveSample => Volatile.Read(ref _liveSample);
+
+    /// <summary>Drafts refused by the full frame buffer since this builder was created (05 §5, §7.5).</summary>
+    public long RaceEventOverflowTotal { get; private set; }
+
+    /// <summary>Replay mode of the last frame built with <see cref="BuildOptions.EmitRaceEvents"/>.</summary>
+    public ReplayMode LastReplayMode { get; private set; }
+
+    /// <summary>The extractor, once Race Control was switched on (tests and diagnostics).</summary>
+    internal RaceEventExtractor? Extractor => _rc?.Extractor;
+
+    /// <summary>
+    /// Race gap of <paramref name="behind"/> to <paramref name="ahead"/> by the phase 2 rule (<see cref="TimeBehind"/>):
+    /// for <c>LiveRaceSampleBuilder</c>, which must not repeat it.
+    /// </summary>
+    internal TimingQuality LiveTimeBehind(int ahead, int behind, out double seconds)
+    {
+        var (s, q) = TimeBehind(ahead, behind);
+        seconds = q == TimingQuality.Unavailable ? double.NaN : s;
+        return q;
+    }
 
     /// <summary>Track map learner owned by the telemetry service (null = no track map). Telemetry thread only.</summary>
     public TrackMapLearner? MapLearner { get; set; }
@@ -182,7 +236,7 @@ public sealed class SnapshotBuilder
 
         if (problem == null && parsed != null)
         {
-            ApplyIdentityChanges(parsed);
+            ApplyIdentityChanges(parsed, version);
             _meta = parsed;
             _metaVersion = version;
             Diagnostics.YamlParsedVersion = version;
@@ -233,6 +287,8 @@ public sealed class SnapshotBuilder
         _fuelTracker.Reset();
         _cornerTracker.Reset();
         ResetSessionState();
+        // Race Control: the open timeline is forgotten without events; the service reports the source change (05 §5)
+        _rc?.Extractor.Reset();
     }
 
     /// <summary>
@@ -262,6 +318,7 @@ public sealed class SnapshotBuilder
         _overallSof = 0;
         _overallSofPartial = false;
         _frameIndex = 0;
+        _rc?.Sample.Reset();
     }
 
     /// <summary>
@@ -293,10 +350,34 @@ public sealed class SnapshotBuilder
 
     private TelemetrySnapshot BuildCore(TelemetryFrame f, BuildOptions opt)
     {
+        // Race Control (TEL-03): everything below that touches _rc runs only with EmitRaceEvents
+        RaceControlParts? rc = null;
+        RaceEventSource rcSource = default;
+        if (opt.EmitRaceEvents)
+        {
+            rc = _rc ??= new RaceControlParts(_timing, _pits);
+            if (!_emitting)
+            {
+                // Switched on (again): nothing extracted while off is guessed, and stale refuel fills are dropped
+                rc.Extractor.Reset();
+                rc.Sample.Reset();
+                while (_fuelTracker.TryTakeRefuelObservation(out _)) { }
+            }
+            LastReplayMode = rc.Sample.Replay.Classify(f);
+            rcSource = EventSource with { Replay = LastReplayMode };
+        }
+        else if (_emitting)
+        {
+            Volatile.Write(ref _liveSample, null); // switched off: no stale sample stays published
+        }
+        _emitting = rc != null;
+
         int sessionNum = f.ReadInt("SessionNum");
         var key = (_meta.SubSessionId, _meta.SessionId, sessionNum);
         if (key != _sessionKey)
         {
+            // The old timeline ends with the old session's laps and positions (arrays still hold the last frame)
+            rc?.Extractor.OnSessionChanging(Events, in rcSource, _carPosition, _carClassPosition);
             bool newEvent = key.Item1 != _sessionKey.Sub || key.Item2 != _sessionKey.Sess;
             if (newEvent)
             {
@@ -336,9 +417,19 @@ public sealed class SnapshotBuilder
         double sessionTime = f.ReadDouble("SessionTime");
         _timing.Update(sessionTime, _carLap, _carLapDistPct, _carTrackSurface);
         LearnClassProfiles();
-        _pits.Update(sessionTime, _carTrackSurface, _carOnPitRoad, _carLap, _carLapDistPct, _meta.TrackLengthMeters,
-            new PlayerPitInputs(playerIdx, isInGarage, f.ReadBool("PitstopActive"), f.ReadFloat("PlayerCarTowTime"),
-                f.Has("PlayerCarInPitStall") ? f.ReadBool("PlayerCarInPitStall") : null));
+        var pitInputs = new PlayerPitInputs(playerIdx, isInGarage, f.ReadBool("PitstopActive"), f.ReadFloat("PlayerCarTowTime"),
+            f.Has("PlayerCarInPitStall") ? f.ReadBool("PlayerCarInPitStall") : null);
+        if (rc == null)
+        {
+            _pits.Update(sessionTime, _carTrackSurface, _carOnPitRoad, _carLap, _carLapDistPct, _meta.TrackLengthMeters, pitInputs);
+        }
+        else
+        {
+            // Same phases and counters; the visit transitions go to the extractor's scratch buffer (PIT-01)
+            _pits.Update(sessionTime, _carTrackSurface, _carOnPitRoad, _carLap, _carLapDistPct, _meta.TrackLengthMeters, pitInputs,
+                rc.Extractor.PitScratch, sessionNum);
+            rc.Sample.TrackPhases(sessionTime, _pits, playerIdx, isInGarage);
+        }
 
         bool playerIsSpectator = playerIdx < 0 || playerIdx >= MaxCars
             || (_meta.DriversByIdx.TryGetValue(playerIdx, out var pmeta) && pmeta.IsSpectator == 1);
@@ -437,6 +528,27 @@ public sealed class SnapshotBuilder
             if (opt.LearnRefuelRate) RefuelRates?.Record(carPath, measuredRate);
         }
 
+        if (rc != null)
+        {
+            var events = Events;
+            rc.Extractor.Extract(new ExtractionFrame
+            {
+                SessionTime = sessionTime,
+                SessionNum = sessionNum,
+                SessionState = sessionState,
+                SessionFlags = (uint)flags,
+                IsRaceSession = isRaceSession,
+                PlayerCarIdx = playerIdx,
+                LapCompleted = _carLapCompleted,
+                TrackSurface = _carTrackSurface,
+                LapDistPct = _carLapDistPct,
+                LastLapTime = _carLastLap,
+                Position = _carPosition,
+                ClassPosition = _carClassPosition,
+            }, _meta, _metaVersion != int.MinValue, _metaVersion, _fuelTracker, events, in rcSource);
+            RaceEventOverflowTotal += events.OverflowCount;
+        }
+
         if (heavy)
         {
             if (isRaceSession) ComputeRaceClassPositions(sessionState, sessionNum);
@@ -445,6 +557,10 @@ public sealed class SnapshotBuilder
             _standings = BuildStandings(focusIdx, sessionNum, opt.StandingsMaxRows, isRaceSession, sessionState, out _overallSof, out _overallSofPartial);
             _relative = BuildRelative(focusIdx, opt.RelativeCarsEachSide, isRaceSession);
             if (MapLearner != null) _mapCars = BuildTrackMapCars(focusIdx, isRaceSession);
+
+            if (rc != null)
+                Volatile.Write(ref _liveSample, BuildLiveSample(rc, f, sessionTime, sessionNum, sessionType, sessionState, (uint)flags,
+                    isRaceSession, timeRemain, camIdx, playerIsSpectator ? null : fuel, in rcSource));
         }
         UpdateTrackMap(f, opt, sessionTime, lapDistPct, currentLap, isOnTrack, isDriving, onPitRoad);
 
@@ -604,7 +720,7 @@ public sealed class SnapshotBuilder
     /// Entry identity of a SessionInfo driver row: the team in team racing (a driver swap keeps the car's history),
     /// otherwise the driver. AI and rows without IDs fall back to name + car number (only compared, never logged).
     /// </summary>
-    private static long IdentityOf(YamlDriverMeta d, bool teamRacing)
+    internal static long IdentityOf(YamlDriverMeta d, bool teamRacing)
     {
         if (teamRacing && d.TeamId > 0) return (1L << 40) | (uint)d.TeamId;
         if (d.UserId > 0 && !d.IsAi) return (2L << 40) | (uint)d.UserId;
@@ -615,15 +731,19 @@ public sealed class SnapshotBuilder
     /// Called with every accepted SessionInfo before it replaces the current one: a CarIdx that now belongs to a
     /// different entry loses everything accumulated for the previous one (timing, pit history, start position).
     /// A different event (subsession / session id) is not compared: its state is reset by the session key anyway.
+    /// While Race Control extracts events, every row also goes to the extractor with the same identity
+    /// (<c>EntryRegistered</c>, <c>EntryIdentityChanged</c>, <c>DriverChanged</c>; 05 §5).
     /// </summary>
-    private void ApplyIdentityChanges(YamlSessionMeta next)
+    private void ApplyIdentityChanges(YamlSessionMeta next, int version)
     {
         bool sameEvent = _meta.SubSessionId == next.SubSessionId && _meta.SessionId == next.SessionId;
+        var extractor = _emitting ? _rc?.Extractor : null;
         foreach (var d in next.DriversByIdx.Values)
         {
             int i = d.CarIdx;
             if ((uint)i >= MaxCars) continue;
             long id = IdentityOf(d, next.IsTeamRacing);
+            extractor?.OnSessionInfoRow(d, id, sameEvent, next.IsTeamRacing, version);
             long old = _carIdentity[i];
             _carIdentity[i] = id;
             if (!sameEvent || old == 0 || old == id) continue;
@@ -631,6 +751,7 @@ public sealed class SnapshotBuilder
             Diagnostics.CarIdxReassignments++;
             Log.Info("Session", $"CarIdx {i} now belongs to another entry: its timing, pit and position history was reset");
         }
+        extractor?.OnSessionInfoApplied();
     }
 
     /// <summary>Forgets everything accumulated about one car.</summary>
@@ -647,6 +768,57 @@ public sealed class SnapshotBuilder
         _hasIrDelta[i] = false;
         _hasPrevLapRel[i] = false;
         _lapRelHeld[i] = 0;
+        _rc?.Sample.ResetCar(i);
+    }
+
+    /// <summary>
+    /// <see cref="LiveRaceSample"/> of this heavy tick (TEL-03). Progress and class order are those just computed for the
+    /// race order (<see cref="GetRaceProgress"/>, <see cref="ComputeRaceClassPositions"/>); outside a race the timing
+    /// tracker's progress is used as is, and there is no race order.
+    /// </summary>
+    private LiveRaceSample BuildLiveSample(RaceControlParts rc, TelemetryFrame f, double sessionTime, int sessionNum,
+        string sessionType, int sessionState, uint flags, bool isRaceSession, double timeRemain, int camIdx,
+        FuelTelemetry? fuel, in RaceEventSource source)
+    {
+        for (int i = 0; i < MaxCars; i++)
+        {
+            if (isRaceSession)
+            {
+                rc.Progress[i] = _lastProgress[i];
+                rc.ProgressComputed[i] = true;
+            }
+            else
+            {
+                rc.ProgressComputed[i] = _timing.TryProgress(i, out double p, out _);
+                rc.Progress[i] = rc.ProgressComputed[i] ? p : double.NaN;
+            }
+        }
+        bool hasRepairs = f.ReadIntArray("CarIdxFastRepairsUsed", rc.FastRepairs, -1);
+        return rc.Sample.Build(new LiveSampleFrame
+        {
+            SessionTime = sessionTime,
+            SessionNum = sessionNum,
+            SessionType = _meta.SessionTypesByNum.ContainsKey(sessionNum) ? sessionType : "",
+            SessionState = sessionState,
+            SessionFlags = flags,
+            IsRaceSession = isRaceSession,
+            TimeRemain = timeRemain,
+            LapsRemain = f.ReadInt("SessionLapsRemainEx", 32767),
+            CameraCarIdx = camIdx,
+            LapDistPct = _carLapDistPct,
+            LapCompleted = _carLapCompleted,
+            Position = _carPosition,
+            ClassPosition = _carClassPosition,
+            LastLapTime = _carLastLap,
+            BestLapTime = _carBestLap,
+            OnPitRoad = _carOnPitRoad,
+            TrackSurface = _carTrackSurface,
+            TireCompound = _carTireCompound,
+            FastRepairsUsed = hasRepairs ? rc.FastRepairs : ReadOnlySpan<int>.Empty,
+            RaceProgress = rc.Progress,
+            ProgressComputed = rc.ProgressComputed,
+            LiveClassPosition = _liveClassPos,
+        }, _meta, this, _pits, fuel, LastReplayMode, in source);
     }
 
     /// <summary>1-based starting class position: QualifyResultsInfo grid, else results of the last qualifying session.</summary>
@@ -734,7 +906,7 @@ public sealed class SnapshotBuilder
         }
     }
 
-    private static string DisplayName(YamlDriverMeta meta)
+    internal static string DisplayName(YamlDriverMeta meta)
         => !string.IsNullOrWhiteSpace(meta.UserName) ? meta.UserName
             : !string.IsNullOrWhiteSpace(meta.AbbrevName) ? meta.AbbrevName
             : $"Car #{meta.CarNumber}";
