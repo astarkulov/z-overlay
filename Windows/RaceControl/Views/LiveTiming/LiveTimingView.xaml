@@ -1,0 +1,88 @@
+<UserControl x:Class="ApexHUD.Windows.RaceControl.Views.LiveTiming.LiveTimingView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:theme="clr-namespace:ApexHUD.Core.Theme"
+             AutomationProperties.AutomationId="rc-s02"
+             AutomationProperties.Name="Тайминг"
+             Background="{x:Static theme:LabWorkspace.Panel}"
+             Foreground="{x:Static theme:LabTheme.Text}"
+             FontFamily="Bahnschrift, Segoe UI, Segoe UI Symbol"
+             UseLayoutRounding="True"
+             SnapsToDevicePixels="True">
+    <!-- S-02 Advanced Live Timing (10 §4): toolbar with class filter, watchlist, preset and columns; the table; legend -->
+    <UserControl.Resources>
+        <!-- Flat button of the section (same look as RcFlatButton of the window; the view also works outside it) -->
+        <Style x:Key="LtFlatButton" TargetType="Button">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="Foreground" Value="{x:Static theme:LabWorkspace.TextSecondary}"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Padding" Value="8,0"/>
+            <Setter Property="Margin" Value="0,0,4,0"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Frame" Background="{TemplateBinding Background}"
+                                BorderBrush="Transparent" BorderThickness="2" CornerRadius="3" MinHeight="24">
+                            <ContentPresenter Margin="{TemplateBinding Padding}"
+                                              HorizontalAlignment="Center"
+                                              VerticalAlignment="{TemplateBinding VerticalContentAlignment}"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Frame" Property="Background" Value="{x:Static theme:LabWorkspace.Hover}"/>
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="Frame" Property="BorderBrush" Value="{x:Static theme:LabTheme.Gold}"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Opacity" Value="0.55"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </UserControl.Resources>
+
+    <DockPanel LastChildFill="True">
+        <!-- Toolbar 36 / 40 / 44 by density (09 §5, 10 §2.2) -->
+        <Border x:Name="Toolbar" DockPanel.Dock="Top"
+                Background="{x:Static theme:LabWorkspace.Panel}"
+                BorderBrush="{x:Static theme:LabWorkspace.Line}" BorderThickness="0,0,0,1"
+                MinHeight="{DynamicResource rc.ToolbarHeight}">
+            <DockPanel LastChildFill="True" Margin="6,0">
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                    <Button x:Name="PresetButton" Style="{StaticResource LtFlatButton}"
+                            AutomationProperties.AutomationId="rc-s02-preset" Click="PresetButton_Click">
+                        <TextBlock x:Name="PresetText" FontSize="{DynamicResource rc.LabelFontSize}"/>
+                    </Button>
+                    <Button x:Name="ColumnsButton" Style="{StaticResource LtFlatButton}"
+                            AutomationProperties.AutomationId="rc-s02-columns" Click="ColumnsButton_Click">
+                        <TextBlock Text="Колонки" FontSize="{DynamicResource rc.LabelFontSize}"/>
+                    </Button>
+                </StackPanel>
+                <StackPanel x:Name="FilterPanel" Orientation="Horizontal" VerticalAlignment="Center"/>
+            </DockPanel>
+        </Border>
+
+        <!-- Legend of the signs (10 §2.2): origin by sign, not only by colour (AC-UX-06) -->
+        <Border x:Name="LegendBar" DockPanel.Dock="Bottom"
+                Background="{x:Static theme:LabWorkspace.Panel}"
+                BorderBrush="{x:Static theme:LabWorkspace.Line}" BorderThickness="0,1,0,0" Padding="8,3">
+            <WrapPanel x:Name="LegendPanel" Orientation="Horizontal"/>
+        </Border>
+
+        <!-- Command not accepted (10 §10): the star stays as it was -->
+        <Border x:Name="ErrorBar" DockPanel.Dock="Top" Visibility="Collapsed" Padding="8,3"
+                Background="{x:Static theme:LabWorkspace.PanelHeader}"
+                BorderBrush="{x:Static theme:LabWorkspace.Warning}" BorderThickness="0,0,0,1">
+            <TextBlock x:Name="ErrorText" Foreground="{x:Static theme:LabWorkspace.Warning}"
+                       FontSize="{DynamicResource rc.TextFontSize}" TextWrapping="Wrap"/>
+        </Border>
+
+        <Border x:Name="GridHost"/>
+    </DockPanel>
+</UserControl>
