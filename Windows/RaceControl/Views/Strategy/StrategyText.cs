@@ -1,5 +1,6 @@
 using System.Globalization;
 using ApexHUD.Core.RaceControl.Contracts;
+using ApexHUD.Core.RaceControl.Strategy;
 
 namespace ApexHUD.Windows.RaceControl.Views.Strategy;
 
@@ -198,7 +199,8 @@ public static class StrategyText
                                             (double.IsFinite(a.Value) ? $" · до финиша ≈ {Int(a.Value)} кр" : ""),
             AlertKind.OwnPitWindowCloses => "Наше окно пита закрывается: топлива на " +
                                              (double.IsFinite(a.Value) ? a.Value.ToString("0.0", Inv) : Dash) + " кр — пит на этом круге",
-            AlertKind.FuelSaveNeeded => $"Топливо: чтобы доехать до финиша без ещё одной остановки, экономить {LitresPerLap(a.Value)} л/кр",
+            // 07 §5.1, DL-044, DL-046: the needed saving to the planned stop on lap K (Reference) or to the finish, an estimate
+            AlertKind.FuelSaveNeeded => "Топливо: " + Alerts.FuelSaveText(in a),
             AlertKind.NetPositionChanged => $"Наша чистая позиция (с учётом питов) P{Int(a.Reference)} → P{Int(a.Value)} · оценка",
             AlertKind.DataStale => "Данные устарели: источник не обновляется — значения последние известные",
             AlertKind.DataLost => "Нет данных: источник потерян — история ждёт возвращения",

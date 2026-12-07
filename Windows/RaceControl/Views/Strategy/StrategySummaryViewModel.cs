@@ -32,6 +32,23 @@ public enum PlanTone : byte
     Unknown = 3,
 }
 
+/// <summary>What the fuel tile knows of the needed saving of 07 §5.1 (DL-046): see <see cref="StrategySummaryViewModel.CurrentFuelSave"/>.</summary>
+public enum FuelSaveState : byte
+{
+    /// <summary>No FuelSaveNeeded alert for the stint being driven.</summary>
+    None = 0,
+    /// <summary>The alert of this stint, its target still ahead: s = <see cref="StrategyAlert.Value"/>.</summary>
+    Current = 1,
+    /// <summary>An alert of this stint that no longer matches the plan: s is unknown.</summary>
+    Outdated = 2,
+}
+
+/// <summary>The state of the needed saving and the alert it comes from (default when none).</summary>
+public readonly record struct FuelSaveFocus(FuelSaveState State, StrategyAlert Alert)
+{
+    public static FuelSaveFocus None => default;
+}
+
 /// <summary>One «почему изменилось» line (07 §10): time, text, sign of the shift (+ good for us).</summary>
 public sealed record ChangeLine(string Time, string Text, string Shift, int Sign);
 
@@ -137,7 +154,8 @@ public sealed class StrategySummaryViewModel
         RowModel? ownModel = own is { } oo && rows.TryGetValue(oo, out var om) ? om : null;
         Stops = StopsTile(ownStrategy, f.Live, own != null, s != null);
         NextPit = NextPitTile(ownStrategy, f.Live, own != null, s != null);
-        Fuel = FuelTile(f.Live, ownModel, own != null);
+        var save = own is { } so && f.Live != null ? CurrentFuelSave(s, h, so, f.Live.OwnFuel, ownModel) : FuelSaveFocus.None;
+        Fuel = FuelTile(f.Live, own != null, s != null, save);
         UpdateChanges(s, h);
 
         RenderedSelectionVersion = _selection.Version;
@@ -328,10 +346,13 @@ public sealed class StrategySummaryViewModel
     }
 
     /// <summary>
-    /// Q6 (10 §2.2): «✓ не экономить» or «экономить X л/кр до круга N». From the measured fuel of our car (FuelTracker,
-    /// 01 §3): only the player's car has fuel data, so a crew member or a spectator sees «—» with the reason (L-05).
+    /// Q6 (10 §2.2): «✓ не экономить» or «экономить X л/кр» to the planned stop on lap K or to the finish. X is the
+    /// needed saving s of 07 §5.1 (DL-044, DL-046) — the value of the strategy's FuelSaveNeeded alert
+    /// (<see cref="CurrentFuelSave"/>), never the phase-2 <c>SaveNeededPerLap</c>: the tile and the alert show one number.
+    /// It is an estimate of what is needed, not a promise that it can be achieved. The fuel itself is measured on our car
+    /// only (FuelTracker, 01 §3), so a crew member or a spectator sees «—» with the reason (L-05).
     /// </summary>
-    public static PlanTile FuelTile(LiveRaceSample? live, RowModel? ownRow, bool hasOwn)
+    public static PlanTile FuelTile(LiveRaceSample? live, bool hasOwn, bool hasStrategy, FuelSaveFocus save)
     {
         const string title = "Топливо";
         if (!hasOwn) return new(title, StrategyText.Dash, "наша команда не выбрана", PlanTone.Unknown);
@@ -341,13 +362,19 @@ public sealed class StrategySummaryViewModel
             return new(title, StrategyText.Dash, "расход виден только пилоту за рулём", PlanTone.Unknown);
         if (fuel.Confidence == FuelConfidence.None || !double.IsFinite(fuel.BurnPerLap))
             return new(title, StrategyText.Dash, "мало кругов для расхода", PlanTone.Unknown);
-        if (fuel.PitStopsRemaining == 0 && double.IsFinite(fuel.SaveNeededPerLap) && fuel.SaveNeededPerLap > 0)
+        if (save.State == FuelSaveState.Current)
         {
-            string lap = ownRow != null && ownRow.Laps.IsKnown && double.IsFinite(fuel.RaceLapsRemaining)
-                ? " · ≈ круг " + StrategyText.Int(ownRow.Laps.Value + fuel.RaceLapsRemaining)
-                : "";
-            return new(title, "экономить " + StrategyText.LitresPerLap(fuel.SaveNeededPerLap) + " л/кр", "до финиша" + lap, PlanTone.Action);
+            var a = save.Alert;
+            string to = IsPlannedStopTarget(a)
+                ? "до пита на круге " + StrategyText.Int(a.Reference)
+                : "до финиша";
+            return new(title, "экономить " + StrategyText.LitresPerLap(a.Value) + " л/кр", to + " · оценка", PlanTone.Action);
         }
+        // The alert of this stint no longer matches the plan, and the strategy raises it once per episode: unknown, not «✓».
+        if (save.State == FuelSaveState.Outdated)
+            return new(title, StrategyText.Dash, "план изменился после алерта экономии", PlanTone.Unknown);
+        // The saving comes from the strategy only: before its first computation there is no answer to Q6.
+        if (!hasStrategy) return new(title, StrategyText.Dash, "стратегия ещё не посчитана", PlanTone.Unknown);
         if (fuel.PitStopsRemaining == 0)
             return new(title, "✓ не экономить", "до финиша хватает", PlanTone.Good);
         string laps = double.IsFinite(fuel.LapsOnFuel)
@@ -355,6 +382,49 @@ public sealed class StrategySummaryViewModel
             : "до пита";
         return new(title, "✓ не экономить", laps, PlanTone.Good);
     }
+
+    /// <summary>
+    /// The needed saving s of 07 §5.1 for the tile (DL-046), read from the snapshot and never recomputed here. The
+    /// snapshot carries s only in the FuelSaveNeeded alert, which the strategy raises once per episode (value at that
+    /// moment) and keeps in <see cref="StrategySnapshot.Alerts"/>. The newest such alert is:
+    /// <list type="bullet">
+    /// <item>none — there is no alert, or our car pitted after it (on pit road the alert condition clears, so a saving
+    /// needed in the new stint comes as a new alert);</item>
+    /// <item>current — it is ours and its target is still ahead: the planned stop lap K (Reference) is not completed
+    /// and the target kind matches the stops left (to a stop while n_own ≥ 1, to the finish while n_own = 0);</item>
+    /// <item>outdated — otherwise (lap K passed without a pit, the target kind changed, another own entry, unknown
+    /// visit time): the episode may still be on without a new alert, so the tile shows «—», not «✓».</item>
+    /// </list>
+    /// </summary>
+    public static FuelSaveFocus CurrentFuelSave(StrategySnapshot? s, RaceHistoryState? h, int own, in OwnFuelSample fuel, RowModel? ownRow)
+    {
+        if (s == null || s.Alerts.IsDefaultOrEmpty) return FuelSaveFocus.None;
+        int at = -1;
+        for (int i = s.Alerts.Length - 1; i >= 0; i--)
+            if (s.Alerts[i].Kind == AlertKind.FuelSaveNeeded) { at = i; break; }
+        if (at < 0) return FuelSaveFocus.None;
+        var a = s.Alerts[at];
+        if (!double.IsFinite(a.Value) || !(a.Value > 0)) return FuelSaveFocus.None;
+        if (!double.IsFinite(a.SessionTime)) return new(FuelSaveState.Outdated, a);
+        if (h?.EntryAt(own) is { Visits.Count: > 0 } entry)
+        {
+            var visit = entry.Visits[^1];
+            double t = double.IsFinite(visit.EntryTime) ? visit.EntryTime : visit.ExitTime;
+            if (!double.IsFinite(t)) return new(FuelSaveState.Outdated, a);
+            if (t > a.SessionTime) return FuelSaveFocus.None;   // we pitted after the alert: its stint is over
+        }
+        if (a.EntryId != own) return new(FuelSaveState.Outdated, a);
+        if (IsPlannedStopTarget(a))
+        {
+            if (fuel.PitStopsRemaining < 1) return new(FuelSaveState.Outdated, a);
+            if (ownRow is { Laps.IsKnown: true } row && row.Laps.Value >= a.Reference) return new(FuelSaveState.Outdated, a);
+        }
+        else if (fuel.PitStopsRemaining != 0) return new(FuelSaveState.Outdated, a);
+        return new(FuelSaveState.Current, a);
+    }
+
+    /// <summary>The alert measures the saving to the planned stop on lap K = Reference (07 §5.1), else to the finish.</summary>
+    public static bool IsPlannedStopTarget(in StrategyAlert a) => double.IsFinite(a.Reference) && a.Reference > 0;
 
     // ---------------------------------------------------------------- «почему изменилось» (Q8, 07 §10)
 
