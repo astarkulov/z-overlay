@@ -25,6 +25,9 @@ namespace ApexHUD.Core.Diagnostics;
 /// Triggered via: ApexHUD.exe --capture-scenarios "path\to\dir" (exit code 1 when a check of the Hub pages failed).
 /// With the key <see cref="RaceControlCapture.SectionsFlag"/> (read from <see cref="Environment.GetCommandLineArgs"/>, so
 /// App.xaml.cs is unchanged) it draws the Race Control sections instead (<see cref="RaceControlCapture"/>, QA-13).
+/// With the key <see cref="RaceControlCapture.WindowFlag"/> (QA-05, same way) it draws the whole Race Control window
+/// (<see cref="RaceControlCapture.CaptureWindow"/>, 12 §8) and then measures the UI cost of the overlays without and with
+/// the window open for PERF-03 (<see cref="MeasureOverlayCostWithRaceControl"/>, <c>ui-cost-racecontrol.txt</c>).
 /// The simulator has no XY geometry, so the track map panel uses a fixed test outline (<see cref="FixtureOutline"/>)
 /// written to a temporary map store and loaded through the production store → learner → builder path. The cars on
 /// it are the simulator's cars placed by the builder; the outline itself is a rendering fixture, not a learned map.
@@ -37,8 +40,12 @@ public static class ScenarioScreenshots
     public static int CaptureAll(string outputDir)
     {
         // --capture-scenarios <dir> --racecontrol-sections: the Race Control sections only (QA-13, 12 §8)
-        if (RaceControlCapture.IsRequested(Environment.GetCommandLineArgs()))
+        var args = Environment.GetCommandLineArgs();
+        if (RaceControlCapture.IsRequested(args))
             return RaceControlCapture.CaptureSections(outputDir);
+        // --capture-scenarios <dir> --racecontrol: the whole window (QA-05, 12 §8) and the overlay cost with it (PERF-03)
+        if (RaceControlCapture.IsWindowRequested(args))
+            return CaptureRaceControl(outputDir);
 
         Directory.CreateDirectory(outputDir);
         Log.FilePath = null;
@@ -600,7 +607,135 @@ public static class ScenarioScreenshots
     /// and each snapshot is timed together with WPF measure / arrange (UpdateLayout) of all six. Not included: WPF
     /// rendering on its render thread, the GPU, DWM composition. Writes ui-cost.txt.
     /// </summary>
-    private static void MeasureWidgetUpdates(string outputDir, TrackMapStore store)
+    private static void MeasureWidgetUpdates(string outputDir, TrackMapStore store) =>
+        File.WriteAllLines(Path.Combine(outputDir, "ui-cost.txt"), MeasureOverlays(store, null).Lines());
+
+    /// <summary>
+    /// QA-05 for PERF-03: draws the Race Control window (<see cref="RaceControlCapture.CaptureWindow"/>), then measures the
+    /// overlays' UI cost per snapshot (<see cref="MeasureOverlays"/>) without the window, with it, and without it again (the
+    /// second baseline shows the drift of the machine), and writes <c>ui-cost-racecontrol.txt</c>. Returns the exit code
+    /// of the window capture (1 also when the measurement failed). The default folders are replaced for the measurement too.
+    /// </summary>
+    private static int CaptureRaceControl(string outputDir)
+    {
+        int code = RaceControlCapture.CaptureWindow(outputDir);
+        if (code == RaceControlCapture.RefusedExitCode) return code;
+        Log.FilePath = null;
+        using var dirs = HarnessDirectories.Redirect("rcw-cost");
+        string file = Path.Combine(outputDir, "ui-cost-racecontrol.txt");
+        try
+        {
+            File.WriteAllLines(file, MeasureOverlayCostWithRaceControl(new TrackMapStore(Path.Combine(dirs.Root, "trackmaps"))));
+        }
+        catch (Exception ex)
+        {
+            File.WriteAllLines(file, ["FAILED: the measurement did not finish — " + ex.GetType().Name + ": " + ex.Message]);
+            code = 1;
+        }
+        return code;
+    }
+
+    /// <summary>
+    /// T-PERF-10 (B-09, B-10, B-11), class A on the machine that runs it: the overlay measurement of
+    /// <see cref="MeasureOverlays"/> three times — without Race Control, with the whole window fed at 4 Hz on the same UI
+    /// thread (<see cref="RaceControlUiLoad"/>), without it again. B-09 is the growth of the overlays' p99; B-10 the
+    /// dispatcher chunks of the window; B-11 the largest pace series after decimation.
+    /// </summary>
+    internal static List<string> MeasureOverlayCostWithRaceControl(TrackMapStore store)
+    {
+        var before = MeasureOverlays(store, null);
+        OverlayCost with;
+        int applied, points;
+        List<double> apply, ops;
+        using (var load = RaceControlUiLoad.Start(store))
+        {
+            with = MeasureOverlays(store, load);
+            applied = load.Applied;
+            points = load.MaxChartPoints;
+            apply = load.ApplyMicroseconds;
+            ops = load.OperationMicroseconds;
+        }
+        var after = MeasureOverlays(store, null);
+
+        double p99Base = Math.Max(before.P99, after.P99);
+        int over4 = ops.Count(x => x > 4000);
+        var lines = new List<string>
+        {
+            "UI cost of the overlays without and with the Race Control window (QA-05 → PERF-03, T-PERF-10). Measured, class A on this machine; not a soak (class B).",
+            "Overlays: multiclass scenario, 60 s at 60 Hz after a 10 s warm-up, six overlays, WPF measure/arrange included (as ui-cost.txt).",
+            $"Race Control: the whole window (Strategist, 1920 × 1080, Comfortable) on SC-14 after 1 h, a frame every {RaceControlUiLoad.FramesPerCompose} snapshots (4 Hz); simulator, history, strategy and composition run untimed (other threads in the app).",
+            "The window is laid out in a hidden presentation source (DL-024): DWM composition, the GPU and the WPF render thread are not in these numbers.",
+            "",
+            "overlays without the window (1st):  " + Stats(before.All),
+            "overlays with the window:           " + Stats(with.All),
+            "overlays without the window (2nd):  " + Stats(after.All),
+            string.Create(CultureInfo.InvariantCulture, $"B-09: p99 with the window − larger baseline p99 = {with.P99 - p99Base:0} µs (budget +1000 µs)"),
+            "",
+            $"Race Control frames applied: {applied}",
+            "ApplyFrame call:                    " + Stats(apply),
+            "dispatcher operations after a frame: " + Stats(ops),
+            string.Create(CultureInfo.InvariantCulture, $"B-10: operations over 4 ms: {over4} of {ops.Count} (budget: p99 ≤ 4 ms per chunk)"),
+            string.Create(CultureInfo.InvariantCulture, $"B-11: largest pace series after decimation: {points} points (budget ≤ {ApexHUD.Windows.RaceControl.Controls.Charts.ChartDecimation.MaxPointsPerSeries})"),
+            "",
+            BuildLine(),
+        };
+        return lines;
+    }
+
+    private static string BuildLine()
+    {
+#if DEBUG
+        const string build = "Debug";
+#else
+        const string build = "Release";
+#endif
+        return $"build {build}, {Environment.ProcessorCount} logical CPUs, {System.Runtime.InteropServices.RuntimeInformation.OSDescription}, {System.Runtime.InteropServices.RuntimeInformation.FrameworkDescription}";
+    }
+
+    private static string Stats(List<double> v)
+    {
+        if (v.Count == 0) return "no frames";
+        var s = v.OrderBy(x => x).ToArray();
+        double P(double p) => s[Math.Clamp((int)Math.Ceiling(p * s.Length) - 1, 0, s.Length - 1)];
+        return string.Create(CultureInfo.InvariantCulture,
+            $"n={s.Length} mean={s.Average():0} p50={P(0.50):0} p95={P(0.95):0} p99={P(0.99):0} max={s[^1]:0} µs");
+    }
+
+    /// <summary>The overlays' cost per snapshot of one measurement run.</summary>
+    private sealed class OverlayCost
+    {
+        public List<double> All { get; } = new(4000);
+        public List<double> Heavy { get; } = new(1000);
+        public List<double> Light { get; } = new(3000);
+        public long Allocated { get; set; }
+        public Dictionary<string, (double Us, long Bytes, int Calls)> Parts { get; } = new();
+
+        public double P99 => All.Count == 0 ? double.NaN : All.OrderBy(x => x).ElementAt(Math.Max(0, (int)Math.Ceiling(0.99 * All.Count) - 1));
+
+        /// <summary>The lines of <c>ui-cost.txt</c> (phase 2 format).</summary>
+        public List<string> Lines()
+        {
+            var lines = new List<string>
+            {
+                "UI-thread cost per snapshot (measured): multiclass scenario, 60 s at 60 Hz after a 10 s warm-up, six overlays, WPF measure/arrange included",
+                "all snapshots:                       " + Stats(All),
+                "with Relative/Fuel/Standings/Map:    " + Stats(Heavy),
+                "badges + Inputs + Radar only:        " + Stats(Light),
+                string.Create(CultureInfo.InvariantCulture, $"UI allocations: {(All.Count == 0 ? 0 : Allocated / All.Count)} bytes per snapshot (mean)"),
+                string.Create(CultureInfo.InvariantCulture, $"p99 = {P99 / 16667.0 * 100:0.0} % of the 16.7 ms frame at 60 Hz"),
+                "not included: WPF render thread, GPU, DWM composition, effect on iRacing FPS",
+                BuildLine(),
+                "per step (mean per call):"
+            };
+            foreach (var (key, v) in Parts.OrderByDescending(p => p.Value.Bytes))
+                lines.Add(string.Create(CultureInfo.InvariantCulture,
+                    $"  {key,-30} {v.Us / v.Calls,8:0.0} µs  {v.Bytes / v.Calls,8} B   ({v.Calls} calls)"));
+            return lines;
+        }
+    }
+
+    /// <param name="raceControl">QA-05: the Race Control window fed between the snapshots (its work is not in the overlay times).</param>
+    private static OverlayCost MeasureOverlays(TrackMapStore store, RaceControlUiLoad? raceControl)
     {
         var settings = new AppSettings
         {
@@ -629,12 +764,13 @@ public static class ScenarioScreenshots
         stageWin.Show();
 
         const int warmUp = 600; // 10 s: JIT, row pools, track map
-        var all = new List<double>(4000);
-        var heavy = new List<double>(1000);
-        var light = new List<double>(3000);
+        var cost = new OverlayCost();
+        var all = cost.All;
+        var heavy = cost.Heavy;
+        var light = cost.Light;
         long allocated = 0;
         int n = 0;
-        var parts = new Dictionary<string, (double Us, long Bytes, int Calls)>();
+        var parts = cost.Parts;
         try
         {
             RunScenario(new Shot("ui-cost", "multiclass", 70), store, s =>
@@ -685,6 +821,8 @@ public static class ScenarioScreenshots
                     allocated += a1 - a0;
                 }
                 n++;
+                // QA-05: the Race Control window takes its frames between the overlay snapshots, on the same UI thread
+                raceControl?.Frame();
             });
         }
         finally
@@ -692,37 +830,8 @@ public static class ScenarioScreenshots
             stageWin.Close();
             foreach (var w in windows) w.Close();
         }
-
-        static string Stats(List<double> v)
-        {
-            if (v.Count == 0) return "no frames";
-            var s = v.OrderBy(x => x).ToArray();
-            double P(double p) => s[Math.Clamp((int)Math.Ceiling(p * s.Length) - 1, 0, s.Length - 1)];
-            return string.Create(CultureInfo.InvariantCulture,
-                $"n={s.Length} mean={s.Average():0} p50={P(0.50):0} p95={P(0.95):0} p99={P(0.99):0} max={s[^1]:0} µs");
-        }
-#if DEBUG
-        const string build = "Debug";
-#else
-        const string build = "Release";
-#endif
-        double p99 = all.Count == 0 ? double.NaN : all.OrderBy(x => x).ElementAt(Math.Max(0, (int)Math.Ceiling(0.99 * all.Count) - 1));
-        var lines = new List<string>
-        {
-            "UI-thread cost per snapshot (measured): multiclass scenario, 60 s at 60 Hz after a 10 s warm-up, six overlays, WPF measure/arrange included",
-            "all snapshots:                       " + Stats(all),
-            "with Relative/Fuel/Standings/Map:    " + Stats(heavy),
-            "badges + Inputs + Radar only:        " + Stats(light),
-            string.Create(CultureInfo.InvariantCulture, $"UI allocations: {(all.Count == 0 ? 0 : allocated / all.Count)} bytes per snapshot (mean)"),
-            string.Create(CultureInfo.InvariantCulture, $"p99 = {p99 / 16667.0 * 100:0.0} % of the 16.7 ms frame at 60 Hz"),
-            "not included: WPF render thread, GPU, DWM composition, effect on iRacing FPS",
-            $"build {build}, {Environment.ProcessorCount} logical CPUs, {System.Runtime.InteropServices.RuntimeInformation.OSDescription}, {System.Runtime.InteropServices.RuntimeInformation.FrameworkDescription}",
-            "per step (mean per call):"
-        };
-        foreach (var (key, v) in parts.OrderByDescending(p => p.Value.Bytes))
-            lines.Add(string.Create(CultureInfo.InvariantCulture,
-                $"  {key,-30} {v.Us / v.Calls,8:0.0} µs  {v.Bytes / v.Calls,8} B   ({v.Calls} calls)"));
-        File.WriteAllLines(Path.Combine(outputDir, "ui-cost.txt"), lines);
+        cost.Allocated = allocated;
+        return cost;
     }
 
     private static void UpdateWindow(OverlayWindowBase w, TelemetrySnapshot s)
