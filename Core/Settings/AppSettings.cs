@@ -134,6 +134,12 @@ public sealed class AppSettings
     /// <summary>Playback / simulation speed multiplier for offline sources (0.25 .. 16).</summary>
     public double SimulationSpeed { get; set; } = 1.0;
 
+    /// <summary>
+    /// Race Control (04 §10, 05 §10). A file without this section gets the defaults of 04 §10: nothing of the user's is
+    /// rewritten. Not part of the layout profiles.
+    /// </summary>
+    public RaceControlSettings RaceControl { get; set; } = new();
+
     /// <summary>Settings file location. Overridable for tests.</summary>
     public static string SettingsPath { get; set; } =
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "ApexHUD", "settings.json");
@@ -184,6 +190,8 @@ public sealed class AppSettings
         }
         foreach (var k in Widgets.Where(kv => kv.Value == null).Select(kv => kv.Key).ToList())
             Widgets.Remove(k);
+        RaceControl ??= new RaceControlSettings();
+        RaceControl.Sanitize();
     }
 
     private static double DefaultGlobalScale()
@@ -294,10 +302,26 @@ public sealed class AppSettings
         }
     }
 
-    /// <summary>Restores one setting (by property name) to its default value. False if the name is unknown.</summary>
+    /// <summary>
+    /// Restores one setting (by property name) to its default value. False if the name is unknown. Race Control: the whole
+    /// section (<c>RaceControl</c>) or one field (<c>RaceControl.Density</c>); the saved window placement
+    /// (<see cref="RaceControlSettings.Window"/>) is never reset (05 §10).
+    /// </summary>
     public bool ResetToDefault(string propertyName)
     {
         if (propertyName is nameof(Widgets) or nameof(SchemaVersion) or nameof(Profiles) or nameof(ActiveProfile)) return false;
+        if (propertyName == nameof(RaceControl))
+        {
+            RaceControl = (RaceControl ?? new RaceControlSettings()).DefaultsKeepingWindow();
+            Sanitize();
+            return true;
+        }
+        const string rcPrefix = nameof(RaceControl) + ".";
+        if (propertyName.StartsWith(rcPrefix, StringComparison.Ordinal))
+        {
+            RaceControl ??= new RaceControlSettings();
+            return RaceControl.ResetToDefault(propertyName[rcPrefix.Length..]);
+        }
         var p = typeof(AppSettings).GetProperty(propertyName);
         if (p == null || !p.CanWrite || p.GetSetMethod() == null) return false;
         p.SetValue(this, p.GetValue(new AppSettings()));

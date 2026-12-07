@@ -20,6 +20,13 @@ public partial class App : Application
     /// <summary>Debounced atomic persistence; settings are owned by the UI thread, the saver writes snapshots.</summary>
     private SettingsSaver? _settingsSaver;
     private TelemetryService _telemetry = null!;
+    /// <summary>Race Control pipeline (INT-01): created after the telemetry, owns the event channel.</summary>
+    private ApexHUD.Core.RaceControl.RaceControlHost? _raceControl;
+    private ApexHUD.Windows.RaceControl.RaceControlWindowLauncher? _raceControlLauncher;
+    private ApexHUD.Windows.RaceControl.RaceControlWindow? _raceControlWindow;
+    /// <summary>Latest Race Control frame waiting for the UI thread (drop-stale: only the newest is applied).</summary>
+    private ApexHUD.Core.RaceControl.Contracts.RaceControlFrame? _pendingRaceFrame;
+    private int _raceFrameScheduled;
     private HubWindow _hub = null!;
 
     private RelativeWindow _relativeWin = null!;
@@ -222,7 +229,14 @@ public partial class App : Application
             MessageBox.Show(AppSettings.LastLoadProblem + "\n\nThe damaged file was kept next to settings.json (nothing was deleted).",
                 "ApexHUD", MessageBoxButton.OK, MessageBoxImage.Warning);
 
-        _telemetry = new TelemetryService(TelemetryConfig.FromSettings(_settings));
+        // Race Control (INT-01): the channel goes to the telemetry, the host is created after it and owns the channel.
+        // Nothing is collected until the window is first opened (04 §10).
+        var raceEvents = new ApexHUD.Core.RaceControl.Extraction.RaceEventChannel();
+        _telemetry = new TelemetryService(TelemetryConfig.FromSettings(_settings), new TelemetryServiceOptions { RaceEvents = raceEvents });
+        _raceControl = new ApexHUD.Core.RaceControl.RaceControlHost(_telemetry, raceEvents);
+        _raceControl.HistoryRecording = _settings.RaceControl.HistoryRecordingMode;
+        _raceControl.FrameReady += OnRaceControlFrame;
+        _raceControlLauncher = new ApexHUD.Windows.RaceControl.RaceControlWindowLauncher(CreateRaceControlWindow);
         _telemetry.SnapshotReady += OnTelemetrySnapshot;
         _telemetry.Start();
         StartRecordingRecovery();
@@ -500,8 +514,15 @@ public partial class App : Application
 
     private void ApplyAllSettingsAndSave()
     {
-        // The telemetry worker never reads the mutable settings: it gets an immutable copy
-        _telemetry?.Configure(TelemetryConfig.FromSettings(_settings));
+        // The telemetry worker never reads the mutable settings: it gets an immutable copy. With Race Control it goes
+        // through the host, which keeps EmitRaceEvents while collecting (same source key: the generation stays).
+        if (_raceControl != null)
+        {
+            _raceControl.HistoryRecording = _settings.RaceControl.HistoryRecordingMode;
+            _raceControl.Configure(TelemetryConfig.FromSettings(_settings));
+        }
+        else
+            _telemetry?.Configure(TelemetryConfig.FromSettings(_settings));
         _hotkeyWindow?.Hotkeys.Apply(_settings.Hotkeys); // re-registers only when a binding changed
         UpdateTrayLockText();
         bool hideAll = ShouldHideOverlays(_lastConnected);
@@ -584,6 +605,59 @@ public partial class App : Application
         _hub.Activate();
     }
 
+    /// <summary>
+    /// Opens the Race Control window or shows the open one (10 §7.1). From the tray and the hotkey it is shown without
+    /// activation. The first open starts history collection (04 §10). The Hub button is UI-05.
+    /// </summary>
+    private void OpenRaceControl(ApexHUD.Windows.RaceControl.RaceControlOpenReason reason)
+    {
+        if (_shuttingDown || _raceControlLauncher == null) return;
+        Guarded("RaceControl", () => _raceControlLauncher.Open(reason));
+    }
+
+    /// <summary>The launcher's factory (UI thread): a new real window wired to the host and the settings.</summary>
+    private ApexHUD.Windows.RaceControl.IRaceControlWindowHost CreateRaceControlWindow()
+    {
+        var host = _raceControl!;
+        var window = ApexHUD.Core.RaceControl.RaceControlWindowFactory.Create(
+            host, _settings.RaceControl, new ApexHUD.Core.Telemetry.TrackMap.TrackMapStore());
+        window.Closed += (_, _) =>
+        {
+            // Closing the window closes only the window: collection goes on to the end of the race, ApexHUD keeps running
+            if (ReferenceEquals(_raceControlWindow, window)) _raceControlWindow = null;
+            host.WindowClosed();
+            if (!_shuttingDown) _settingsSaver?.RequestSave(_settings); // placement and shell state of RaceControl
+        };
+        _raceControlWindow = window;
+        host.WindowOpened();
+        return window;
+    }
+
+    /// <summary>Timer thread of the host: only the newest frame goes to the UI thread (05 §12).</summary>
+    private void OnRaceControlFrame(ApexHUD.Core.RaceControl.Contracts.RaceControlFrame frame)
+    {
+        Volatile.Write(ref _pendingRaceFrame, frame);
+        if (Interlocked.Exchange(ref _raceFrameScheduled, 1) != 0) return;
+        try
+        {
+            Dispatcher.BeginInvoke(DispatcherPriority.Background, ApplyRaceControlFrame);
+        }
+        catch (Exception ex)
+        {
+            Volatile.Write(ref _raceFrameScheduled, 0);
+            ApexHUD.Core.Diagnostics.Log.Warn("RaceControl", "Frame dispatch failed: " + ex.Message);
+        }
+    }
+
+    private void ApplyRaceControlFrame()
+    {
+        Volatile.Write(ref _raceFrameScheduled, 0);
+        var frame = Interlocked.Exchange(ref _pendingRaceFrame, null);
+        if (frame == null || _shuttingDown) return;
+        var window = _raceControlWindow;
+        if (window != null) Guarded("RaceControl", () => window.ApplyFrame(frame));
+    }
+
     private void SetupTrayIcon()
     {
         var menu = new Forms.ContextMenuStrip();
@@ -591,6 +665,8 @@ public partial class App : Application
         _trayLockItem = new Forms.ToolStripMenuItem("Закрепить / открепить виджеты", null, (_, _) => Dispatcher.Invoke(() => _hub.ToggleLock()));
         menu.Items.Add(_trayLockItem);
         UpdateTrayLockText();
+        menu.Items.Add("Открыть Race Control", null, (_, _) => Dispatcher.Invoke(() =>
+            OpenRaceControl(ApexHUD.Windows.RaceControl.RaceControlOpenReason.Tray)));
         menu.Items.Add("Переключить Demo / Live iRacing", null, (_, _) => Dispatcher.Invoke(() =>
         {
             _settings.DemoMode = !_settings.DemoMode;
@@ -640,6 +716,9 @@ public partial class App : Application
                 return;
             case ApexHUD.Core.Input.HotkeyAction.OpenHub:
                 ShowHubFromTray();
+                return;
+            case ApexHUD.Core.Input.HotkeyAction.OpenRaceControl:
+                OpenRaceControl(ApexHUD.Windows.RaceControl.RaceControlOpenReason.Hotkey); // shown without activation
                 return;
             case ApexHUD.Core.Input.HotkeyAction.NextProfile:
             {
@@ -854,6 +933,8 @@ public partial class App : Application
         _shuttingDown = true;
 
         Step("telemetry", () => _telemetry?.Dispose()); // returns once SnapshotReady can no longer fire
+        // Race Control after the telemetry (05 §7.5): channel Complete → the history reads to the end → strategy ends
+        Step("race control", () => _raceControl?.Dispose());
         Step("track map", () => _telemetry?.FlushTrackMap(TimeSpan.FromSeconds(2))); // a map learned just before exit
         _visibilityFallbackTimer?.Stop();
         _foregroundWatcher?.Dispose();
@@ -864,6 +945,9 @@ public partial class App : Application
             _hotkeyWindow?.Dispose(); // unregisters every hotkey
             _hotkeyWindow = null;
         });
+
+        // The Race Control window saves its placement and shell state into the settings as it closes
+        Step("race control window", () => _raceControlWindow?.Close());
 
         // Final snapshot, written synchronously: Dispose flushes the pending save before the process exits
         Step("settings", () =>

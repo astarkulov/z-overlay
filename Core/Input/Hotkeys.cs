@@ -12,6 +12,11 @@ public enum HotkeyAction
     ToggleLock,
     ToggleOverlays,
     OpenHub,
+    /// <summary>
+    /// Opens the Race Control window, or shows the open one, without activation (10 §7.1). Not bound by default
+    /// (05 §10, 01 §3.5). Settings store the name; the numeric value is only a registration id at run time.
+    /// </summary>
+    OpenRaceControl,
     NextProfile,
     ToggleRecording,
     ToggleStandingsInterval,
@@ -119,6 +124,7 @@ public static class HotkeyMap
         HotkeyAction.ToggleInputs => "Виджет Inputs",
         HotkeyAction.ToggleRadar => "Виджет Radar",
         HotkeyAction.ToggleTrackMap => "Виджет Track Map",
+        HotkeyAction.OpenRaceControl => "Открыть Race Control",
         _ => a.ToString()
     };
 

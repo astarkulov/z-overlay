@@ -1,0 +1,645 @@
+using System.Diagnostics;
+using System.IO;
+using System.Runtime.CompilerServices;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Documents;
+using System.Windows.Interop;
+using System.Windows.Media;
+using ApexHUD.Core.RaceControl;
+using ApexHUD.Core.RaceControl.Contracts;
+using ApexHUD.Core.RaceControl.Extraction;
+using ApexHUD.Core.RaceControl.History;
+using ApexHUD.Core.RaceControl.Strategy;
+using ApexHUD.Core.Settings;
+using ApexHUD.Core.Telemetry;
+using ApexHUD.Core.Telemetry.Simulation;
+using ApexHUD.Core.Telemetry.TrackMap;
+using ApexHUD.Core.Theme;
+using ApexHUD.Tests.RaceControl.Extraction;
+using ApexHUD.Tests.RaceControl.UI;
+using ApexHUD.Windows.RaceControl;
+using ApexHUD.Windows.RaceControl.Shell;
+using ApexHUD.Windows.RaceControl.Views.Events;
+using ApexHUD.Windows.RaceControl.Views.Overview;
+using ApexHUD.Windows.RaceControl.Views.PitWall;
+using ApexHUD.Windows.RaceControl.Views.Strategy;
+using ApexHUD.Windows.RaceControl.Views.Teams;
+using Xunit;
+
+namespace ApexHUD.Tests.RaceControl.Integration;
+
+/// <summary>
+/// INT-01 / T-UI-02 (host): <see cref="RaceControlHost"/> over the real <see cref="TelemetryService"/> and the simulator
+/// (05 §2, §7.5, §10, §13; 04 §10; AC-M-12, AC-M-13, AC-M-14, AC-M-17). The timer is replaced by explicit ticks; the
+/// telemetry, history and strategy threads are the real ones. No window is ever shown: the window test lays the real
+/// window out in a hidden presentation source (DL-024).
+/// </summary>
+[Collection("RaceControlHost")]
+public class HostLifecycleTests
+{
+    public HostLifecycleTests() => ApexHUD.Core.Diagnostics.Log.FilePath = null;
+
+    // ------------------------------------------------------------------ harness
+
+    /// <summary>The channel with a record of the shutdown order (05 §7.5).</summary>
+    private sealed class RecordingChannel(TelemetryService? telemetryProbe = null) : IRaceEventChannel, IDisposable
+    {
+        private readonly RaceEventChannel _inner = new();
+        private int _completed;
+        public TelemetryService? Telemetry { get; set; } = telemetryProbe;
+        public int CompleteCalls;
+        public bool TelemetryRunningAtComplete;
+        public int DrainsAfterComplete, FinalGapPollsAfterComplete;
+        public bool LastFinalGapPollEmpty;
+        public bool Disposed;
+
+        public RaceEventChannel Inner => _inner;
+        public bool TryWrite(in RaceEventDraft draft) => _inner.TryWrite(in draft);
+        public void AccountDropped(int count, double fromSessionTime, double toSessionTime) => _inner.AccountDropped(count, fromSessionTime, toSessionTime);
+        public void BeginGeneration(long sourceGeneration) => _inner.BeginGeneration(sourceGeneration);
+
+        public void Complete()
+        {
+            Interlocked.Increment(ref CompleteCalls);
+            TelemetryRunningAtComplete = Telemetry?.IsRunning ?? false;
+            _inner.Complete();
+            Volatile.Write(ref _completed, 1);
+        }
+
+        public int Drain(Span<RaceEventDraft> into)
+        {
+            if (Volatile.Read(ref _completed) != 0) Interlocked.Increment(ref DrainsAfterComplete);
+            return _inner.Drain(into);
+        }
+
+        public bool TryTakeFinalGap(out AccumulatedGap gap)
+        {
+            bool taken = _inner.TryTakeFinalGap(out gap);
+            if (Volatile.Read(ref _completed) != 0)
+            {
+                Interlocked.Increment(ref FinalGapPollsAfterComplete);
+                LastFinalGapPollEmpty = !taken;
+            }
+            return taken;
+        }
+
+        public WaitHandle DataAvailable => _inner.DataAvailable;
+        public ulong DroppedTotal => _inner.DroppedTotal;
+        public RaceEventChannelState State => _inner.State;
+
+        public void Dispose()
+        {
+            Disposed = true;
+            _inner.Dispose();
+        }
+    }
+
+    private sealed class Pipeline : IDisposable
+    {
+        private readonly string _dir = Path.Combine(Path.GetTempPath(), "ApexHUD.Tests", "int01-host-" + Guid.NewGuid().ToString("N"));
+        private int _snapshots;
+
+        public Pipeline(string scenario, Func<string, RaceSimulator>? simulators = null, RaceControlHostOptions? options = null, double speed = 0)
+        {
+            Directory.CreateDirectory(_dir);
+            simulators ??= id => EnduranceScenarios.Get(id).Create();
+            Channel = new RecordingChannel();
+            Config = new TelemetryConfig { Source = SourceChoice.Scenario, ScenarioId = scenario };
+            Telemetry = new TelemetryService(Config, new TelemetryServiceOptions
+            {
+                SourceFactory = cfg => new ScenarioSource(new ScenarioDefinition { Id = cfg.ScenarioId, Title = cfg.ScenarioId, Create = () => simulators(cfg.ScenarioId) })
+                {
+                    Unpaced = speed <= 0,
+                    Speed = speed > 0 ? speed : 1,
+                },
+                RaceEvents = Channel,
+                DisableTrackMap = true,
+                RefuelRates = new RefuelRateStore(_dir),
+            });
+            Channel.Telemetry = Telemetry;
+            Telemetry.SnapshotReady += _ => Interlocked.Increment(ref _snapshots);
+            Host = new RaceControlHost(Telemetry, Channel, (options ?? new RaceControlHostOptions()) with
+            {
+                ManualTicks = true,
+                OnFault = (what, ex) => { lock (Faults) Faults.Add(what + ": " + ex.Message); },
+            });
+            Host.FrameReady += _ => Interlocked.Increment(ref FramesRaised);
+            Telemetry.Start();
+        }
+
+        public TelemetryConfig Config { get; }
+        public RecordingChannel Channel { get; }
+        public TelemetryService Telemetry { get; }
+        public RaceControlHost Host { get; }
+        public readonly List<string> Faults = new();
+        public int FramesRaised;
+        public int Snapshots => Volatile.Read(ref _snapshots);
+
+        public string[] FaultList()
+        {
+            lock (Faults) return [.. Faults];
+        }
+
+        /// <summary>Waits for <paramref name="condition"/>, ticking the host like its timer would.</summary>
+        public void WaitFor(Func<bool> condition, string what, double seconds = 30, bool tick = false)
+        {
+            var sw = Stopwatch.StartNew();
+            while (true)
+            {
+                if (tick) Host.Tick();
+                if (condition()) return;
+                if (sw.Elapsed.TotalSeconds > seconds) throw new Xunit.Sdk.XunitException($"timed out after {seconds} s waiting for {what}");
+                Thread.Sleep(10);
+            }
+        }
+
+        /// <summary>Waits until the telemetry loop published <paramref name="count"/> more snapshots (its loop went round).</summary>
+        public void WaitSnapshots(int count, string what)
+        {
+            int target = Snapshots + count;
+            WaitFor(() => Snapshots >= target, what);
+        }
+
+        public void WaitTimeline() =>
+            WaitFor(() => Host.History is { } h && h.Current.Timeline.TimelineId != Guid.Empty, "a timeline in the history");
+
+        public void Dispose()
+        {
+            Telemetry.Dispose();
+            Host.Dispose();
+            try { Directory.Delete(_dir, true); } catch (IOException) { }
+        }
+    }
+
+    private static TelemetryConfig Scenario(string id) => new() { Source = SourceChoice.Scenario, ScenarioId = id };
+
+    // ------------------------------------------------------------------ collection and emission (04 §10, 05 §5)
+
+    [Fact]
+    public void Nothing_runs_before_the_first_open_then_emission_is_switched_on_with_with_and_the_generation_stays()
+    {
+        using var p = new Pipeline("SC-21");
+        p.WaitSnapshots(30, "telemetry before any window");
+
+        // Created after the telemetry, with no collection: no emission, no sample, nothing in the channel
+        Assert.False(p.Host.IsCollecting);
+        Assert.Null(p.Host.History);
+        Assert.False(p.Telemetry.Config.EmitRaceEvents);
+        Assert.Null(p.Telemetry.LiveSample);
+        Assert.Equal(0u, p.Channel.State.LastExtractorSeq);
+        Assert.False(p.Host.Commands.TryEnqueue(new SetOwnEntry(1)));
+        long generation = p.Telemetry.Generation;
+
+        p.Host.WindowOpened();
+        Assert.True(p.Host.IsCollecting);
+        Assert.True(p.Telemetry.Config.EmitRaceEvents);
+        Assert.Equal(generation, p.Telemetry.Generation); // EmitRaceEvents is not part of the source key
+        Assert.True(p.Host.HistoryEngine!.IsRunning);
+        p.WaitTimeline();
+        p.WaitFor(() => p.Telemetry.LiveSample != null, "the live sample slot");
+
+        // A settings change of the app goes through the host: emission stays on, still the same generation
+        p.Host.Configure(Scenario("SC-21") with { FuelMarginLaps = 2.5 });
+        Assert.True(p.Telemetry.Config.EmitRaceEvents);
+        Assert.Equal(2.5, p.Telemetry.Config.FuelMarginLaps);
+        Assert.Equal(generation, p.Telemetry.Generation);
+
+        // The open window gets frames from the composer
+        p.Host.Tick();
+        Assert.NotNull(p.Host.LatestFrame);
+        Assert.Equal(1, Volatile.Read(ref p.FramesRaised));
+        Assert.Equal(p.Host.History!.Current.Timeline.TimelineId, p.Host.LatestFrame!.History?.Timeline.TimelineId);
+
+        // A second open does not start a second collection
+        p.Host.WindowOpened();
+        Assert.Equal(1, p.Host.SessionsStarted);
+        Assert.Empty(p.FaultList());
+    }
+
+    [Fact]
+    public void Closing_the_window_keeps_collecting_and_reopening_shows_the_same_history()
+    {
+        using var p = new Pipeline("SC-21");
+        p.Host.WindowOpened();
+        p.WaitTimeline();
+        var engine = p.Host.HistoryEngine!;
+        var timeline = engine.Current.Timeline.TimelineId;
+
+        p.Host.Tick();
+        int framesAtClose = Volatile.Read(ref p.FramesRaised);
+        p.Host.WindowClosed();
+        Assert.False(p.Host.IsWindowOpen);
+
+        // The race goes on: the history keeps growing, the host keeps collecting, no frames while the window is closed
+        long version = engine.Version;
+        p.WaitFor(() => engine.Version > version + 20, "history growing with the window closed", tick: true);
+        for (int i = 0; i < 5; i++) p.Host.Tick();
+        Assert.True(p.Host.IsCollecting);
+        Assert.True(p.Telemetry.Config.EmitRaceEvents);
+        Assert.Equal(framesAtClose, Volatile.Read(ref p.FramesRaised));
+
+        // Reopened: the same history (same engine, same timeline), no second collection
+        p.Host.WindowOpened();
+        Assert.Same(engine, p.Host.HistoryEngine);
+        Assert.Equal(timeline, p.Host.History!.Current.Timeline.TimelineId);
+        Assert.Equal(1, p.Host.SessionsStarted);
+        Assert.Equal(0, p.Host.SessionsStopped);
+        p.Host.Tick();
+        Assert.Equal(timeline, p.Host.LatestFrame!.History?.Timeline.TimelineId);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private static (WeakReference Engine, WeakReference State, WeakReference Strategy) Weak(RaceControlHost host) =>
+        (new WeakReference(host.HistoryEngine), new WeakReference(host.HistoryEngine!.Current), new WeakReference(host.StrategyEngine));
+
+    private static void Collect()
+    {
+        for (int i = 0; i < 3; i++)
+        {
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+        }
+    }
+
+    [Fact]
+    public void A_source_change_with_the_window_closed_and_recording_Off_stops_collection_and_frees_the_history()
+    {
+        using var p = new Pipeline("SC-21");
+        Assert.Equal(HistoryRecordingMode.Off, p.Host.HistoryRecording); // 04 §10 default
+        p.Host.WindowOpened();
+        p.WaitTimeline();
+        p.Host.Tick();
+        var weak = Weak(p.Host);
+        p.Host.WindowClosed();
+        p.Host.Tick();
+        Assert.True(p.Host.IsCollecting); // the same race: nothing ended yet
+
+        long generation = p.Telemetry.Generation;
+        p.Host.Configure(Scenario("SC-22")); // another source: the race the window followed ended (05 §3.1)
+        Assert.Equal(generation + 1, p.Telemetry.Generation);
+        p.Host.Tick();
+
+        Assert.False(p.Host.IsCollecting);
+        Assert.Equal(1, p.Host.SessionsStopped);
+        Assert.False(p.Telemetry.Config.EmitRaceEvents);
+        Assert.Null(p.Host.History);
+        Assert.Null(p.Host.LatestFrame);
+        Assert.False(p.Host.Commands.TryEnqueue(new SetOwnEntry(1)));
+        p.WaitFor(() => p.Telemetry.LiveSample == null, "the slot emptied");
+        p.WaitSnapshots(30, "the telemetry going on without Race Control");
+
+        // Memory freed: neither the engines nor the history state are reachable any more (their threads ended)
+        Collect();
+        Assert.False(weak.Engine.IsAlive, "history engine still reachable");
+        Assert.False(weak.Strategy.IsAlive, "strategy engine still reachable");
+        Assert.False(weak.State.IsAlive, "history state still reachable");
+
+        // The overlays never stopped: the telemetry runs on
+        Assert.True(p.Telemetry.IsRunning);
+
+        // Opened again: a new collection on the new source, continuing the channel's numbering without a jump
+        p.Host.WindowOpened();
+        Assert.Equal(2, p.Host.SessionsStarted);
+        Assert.True(p.Telemetry.Config.EmitRaceEvents);
+        p.WaitTimeline();
+        var d = p.Host.HistoryEngine!.Diagnostics;
+        Assert.Equal(0, d.ExtractorSeqJumps);
+        Assert.Equal(0, d.ExtractorSeqRegressions);
+        Assert.Empty(p.FaultList());
+    }
+
+    [Fact]
+    public void A_new_timeline_with_the_window_closed_stops_collection()
+    {
+        // Practice 30 s → qualifying 30 s → race (ScenarioLibrary "sessions" with short sessions), at 20× real time: every
+        // new SessionNum is a new timeline (05 §3.1), so the race the window followed ends without a source change
+        static RaceSimulator Short(string _)
+        {
+            var sim = ScenarioLibrary.Create("sessions").Create();
+            sim.Sessions[0].DurationSec = 30;
+            sim.Sessions[1].DurationSec = 30;
+            return sim;
+        }
+        using var p = new Pipeline("sessions-short", Short, speed: 20);
+        p.Host.WindowOpened();
+        p.WaitTimeline();
+        long generation = p.Telemetry.Generation;
+        var followed = p.Host.History!.Current.Timeline.TimelineId;
+        p.Host.WindowClosed();
+
+        p.WaitFor(() => !p.Host.IsCollecting, "collection stopped at the next timeline", seconds: 60, tick: true);
+        Assert.Equal(generation, p.Telemetry.Generation); // not a source change
+        Assert.Equal(1, p.Host.SessionsStopped);
+        Assert.False(p.Telemetry.Config.EmitRaceEvents);
+        Assert.NotEqual(Guid.Empty, followed);
+        Assert.Empty(p.FaultList());
+    }
+
+    [Fact]
+    public void With_LiveRaces_collection_does_not_stop_at_the_end_of_the_race()
+    {
+        using var p = new Pipeline("SC-21");
+        p.Host.HistoryRecording = HistoryRecordingMode.LiveRaces;
+        p.Host.WindowOpened();
+        p.WaitTimeline();
+        p.Host.WindowClosed();
+        p.Host.Configure(Scenario("SC-22"));
+        p.WaitSnapshots(30, "frames of the new source");
+        for (int i = 0; i < 5; i++) p.Host.Tick();
+        Assert.True(p.Host.IsCollecting);
+        Assert.True(p.Telemetry.Config.EmitRaceEvents);
+        Assert.Equal(0, p.Host.SessionsStopped);
+    }
+
+    [Fact]
+    public void Without_a_race_to_follow_closing_stops_and_frees_at_once()
+    {
+        // The window was open while no source delivered a race: closing leaves nothing to continue
+        using var p = new Pipeline("SC-21");
+        p.Telemetry.Dispose(); // no frames at all from now on
+        p.Host.WindowOpened();
+        p.Host.WindowClosed();
+        p.Host.Tick();
+        Assert.False(p.Host.IsCollecting);
+        Assert.Equal(1, p.Host.SessionsStopped);
+    }
+
+    // ------------------------------------------------------------------ shutdown (05 §7.5)
+
+    [Fact]
+    public void Dispose_after_the_telemetry_completes_the_channel_and_the_history_reads_to_the_end_within_5_s()
+    {
+        var p = new Pipeline("SC-21");
+        try
+        {
+            p.Host.WindowOpened();
+            p.WaitTimeline();
+            var engine = p.Host.HistoryEngine!;
+            p.WaitFor(() => engine.Version > 50, "events applied");
+
+            // App.CleanShutdown: telemetry first, then the host
+            p.Telemetry.Dispose();
+            Assert.False(p.Telemetry.IsRunning);
+            var sw = Stopwatch.StartNew();
+            p.Host.Dispose();
+            sw.Stop();
+
+            Assert.True(sw.Elapsed <= TimeSpan.FromSeconds(5), $"Dispose took {sw.Elapsed.TotalMilliseconds:0} ms (class A, wall clock)");
+            Assert.True(p.Host.LastDisposeDuration <= TimeSpan.FromSeconds(5));
+            Assert.Equal(1, p.Channel.CompleteCalls);
+            Assert.False(p.Channel.TelemetryRunningAtComplete);  // 1. telemetry stopped
+            Assert.True(p.Channel.State.IsCompleted);            // 2. channel completed
+            Assert.True(p.Channel.DrainsAfterComplete >= 1);     // 3. the history drained after Complete…
+            Assert.True(p.Channel.FinalGapPollsAfterComplete >= 1);
+            Assert.True(p.Channel.LastFinalGapPollEmpty);        // …and took final gaps until there were none
+            Assert.False(engine.IsRunning);                      // …and its thread finished
+            Assert.Equal(0, p.Channel.State.Count);
+            Assert.True(p.Channel.Disposed);                     // no thread uses the channel any more
+            Assert.NotEqual(TimelineStatus.Incomplete, engine.Current.Timeline.Status); // within the flush budget
+            Assert.Empty(p.FaultList());
+
+            p.Host.Dispose(); // idempotent
+            Assert.Equal(1, p.Channel.CompleteCalls);
+        }
+        finally
+        {
+            p.Dispose();
+        }
+    }
+
+    [Fact]
+    public void Dispose_without_any_collection_only_completes_the_channel()
+    {
+        var p = new Pipeline("SC-21");
+        p.Telemetry.Dispose();
+        p.Host.Dispose();
+        Assert.Equal(1, p.Channel.CompleteCalls);
+        Assert.True(p.Channel.Disposed);
+        Assert.True(p.Host.LastDisposeDuration <= TimeSpan.FromSeconds(5));
+        p.Dispose();
+    }
+
+    // ------------------------------------------------------------------ faults (05 §13)
+
+    [Fact]
+    public void Faults_of_history_strategy_and_composer_are_isolated_and_the_telemetry_keeps_running()
+    {
+        int drafts = 0, strategyCalls = 0, composeCalls = 0;
+        var options = new RaceControlHostOptions
+        {
+            HistoryRestartDelay = TimeSpan.FromMilliseconds(50),
+            HistoryBeforeDraft = _ =>
+            {
+                if (Interlocked.Increment(ref drafts) == 10) throw new InvalidOperationException("injected history fault");
+            },
+            StrategyCompute = (h, l, s, c) =>
+                Interlocked.Increment(ref strategyCalls) <= 2
+                    ? throw new InvalidOperationException("injected strategy fault")
+                    : StrategyCalculator.Compute(h, l, s, c),
+            BeforeCompose = () =>
+            {
+                if (Interlocked.Increment(ref composeCalls) <= 2) throw new InvalidOperationException("injected compose fault");
+            },
+        };
+        using var p = new Pipeline("SC-21", options: options);
+        p.Host.WindowOpened();
+        var engine = p.Host.HistoryEngine!;
+        var strategy = p.Host.StrategyEngine!;
+
+        // History: the fault is logged, the thread resumes, events keep being applied
+        p.WaitFor(() => engine.Diagnostics.Restarts >= 1, "the history thread restarted after the fault");
+        Assert.True(engine.Diagnostics.Faults >= 1);
+        long version = engine.Version;
+        p.WaitFor(() => engine.Version > version + 5, "history applying after the restart");
+
+        // Strategy: two failed computations, then snapshots again
+        p.WaitFor(() => strategy.ComputationsFailed >= 2 && strategy.SnapshotsPublished >= 1, "a strategy snapshot after the failures");
+
+        // Composer: two failed compositions are skipped, then frames again
+        for (int i = 0; i < 4; i++) p.Host.Tick();
+        Assert.Equal(2, p.Host.ComposeFaults);
+        Assert.NotNull(p.Host.LatestFrame);
+        Assert.Equal(2, Volatile.Read(ref p.FramesRaised));
+
+        // The telemetry (the overlays' only source) never saw any of it
+        int before = p.Snapshots;
+        p.WaitSnapshots(30, "snapshots after the faults");
+        Assert.True(p.Snapshots > before);
+        Assert.True(p.Telemetry.IsRunning);
+        Assert.True(p.Host.IsCollecting);
+
+        var faults = p.FaultList();
+        Assert.Contains(faults, f => f.Contains("history", StringComparison.Ordinal) && f.Contains("injected history fault", StringComparison.Ordinal));
+        Assert.Contains(faults, f => f.Contains("strategy", StringComparison.Ordinal) && f.Contains("injected strategy fault", StringComparison.Ordinal));
+        Assert.Equal(2, faults.Count(f => f.Contains("injected compose fault", StringComparison.Ordinal)));
+    }
+
+    [Fact]
+    public void A_throwing_frame_subscriber_does_not_stop_the_host()
+    {
+        using var p = new Pipeline("SC-21");
+        p.Host.FrameReady += _ => throw new InvalidOperationException("injected subscriber fault");
+        p.Host.WindowOpened();
+        p.Host.Tick();
+        p.Host.Tick();
+        Assert.Equal(2, Volatile.Read(ref p.FramesRaised));
+        Assert.Equal(0, p.Host.ComposeFaults);
+        Assert.Equal(2, p.FaultList().Count(f => f.Contains("injected subscriber fault", StringComparison.Ordinal)));
+    }
+
+    // ------------------------------------------------------------------ «наша команда» (TEL-03, DL-041, DL-042)
+
+    [Fact]
+    public void OwnEntryId_is_assigned_automatically_from_PlayerCarIdx_and_the_camera_never_moves_it()
+    {
+        // SC-21: the player drives car 3; the camera is on car 5 from the first frame and then moves every 5 s
+        using var p = new Pipeline("SC-21-camera-5", _ => ExtractionTests.Sc21CameraAwayFromTheStart(5));
+        p.Host.WindowOpened();
+        p.WaitFor(() => p.Host.History?.Current.OwnEntryId != null, "OwnEntryId assigned");
+
+        var state = p.Host.History!.Current;
+        int own = state.OwnEntryId!.Value;
+        Assert.Equal(OwnEntrySource.Auto, state.OwnEntrySource);
+        Assert.Equal(state.EntryIdByCarIdx[3], own);   // PlayerCarIdx = 3
+        Assert.NotEqual(state.EntryIdByCarIdx[5], own); // not the car on the camera
+
+        // The camera moves over other cars; our team stays
+        var cameras = new HashSet<int>();
+        p.WaitFor(() =>
+        {
+            var s = p.Telemetry.LiveSample;
+            if (s == null) return false;
+            Assert.Equal(3, s.PlayerCarIdx);
+            cameras.Add(s.CameraCarIdx);
+            Assert.Equal(own, p.Host.History!.Current.OwnEntryId);
+            return cameras.Count(c => c != 3) >= 3;
+        }, "the camera on three other cars");
+
+        var after = p.Host.History!.Current;
+        Assert.Equal(own, after.OwnEntryId);
+        Assert.Equal(OwnEntrySource.Auto, after.OwnEntrySource);
+        p.Host.Tick();
+        Assert.Equal(own, TeamFocus.OwnOf(p.Host.LatestFrame!)); // the window's focus follows our team, not the camera
+    }
+
+    // ------------------------------------------------------------------ the real window (T-UI-02, UI-04, DL-043)
+
+    private const int WsPopup = unchecked((int)0x80000000); // WS_POPUP without WS_VISIBLE: never shown
+
+    private static IReadOnlyList<T> Find<T>(DependencyObject root) where T : DependencyObject
+    {
+        var list = new List<T>();
+        Walk(root);
+        return list;
+
+        void Walk(DependencyObject d)
+        {
+            if (d is T t && (d is not UIElement u || u.IsVisible)) list.Add(t);
+            int n = VisualTreeHelper.GetChildrenCount(d);
+            for (int i = 0; i < n; i++) Walk(VisualTreeHelper.GetChild(d, i));
+        }
+    }
+
+    private static void Settle(FrameworkElement host)
+    {
+        for (int i = 0; i < 10; i++)
+        {
+            ApexHUD.Core.Diagnostics.RaceControlCapture.PumpUi();
+            host.UpdateLayout();
+            Thread.Sleep(5);
+        }
+    }
+
+    [Fact]
+    public void The_real_window_from_the_host_shows_S01_S03_S05_in_the_Strategist_and_S10_in_Engineer_and_PitWall()
+    {
+        using var p = new Pipeline("SC-21");
+        p.Host.WindowOpened();
+        p.WaitFor(() => p.Host.LatestFrame is { Rows.Length: > 0, Summary.OwnEntryId: not null }, "a frame with rows and our team", tick: true);
+        string maps = Path.Combine(Path.GetTempPath(), "ApexHUD.Tests", "int01-maps-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(maps);
+        var settings = new RaceControlSettings();
+        try
+        {
+            Sta.Run(() =>
+            {
+                var monitor = new MonitorInfo("TEST-1", new Rect(0, 0, 1920, 1080), new Rect(0, 0, 1920, 1040), true, 1920, 1080);
+                var window = RaceControlWindowFactory.Create(p.Host, settings, new TrackMapStore(maps), _ => [monitor], () => TimeSpan.FromHours(1));
+                new WindowInteropHelper(window).EnsureHandle(); // an HWND, never shown
+                HwndSource? source = null;
+                try
+                {
+                    // A normal window: not on top, no owner, in the task bar (C-06, 10 §7)
+                    Assert.False(window.Topmost);
+                    Assert.Null(window.Owner);
+                    Assert.True(window.ShowInTaskbar);
+                    Assert.Equal(WorkspaceId.Strategist, window.Shell.ActiveWorkspace); // 04 §10 default
+
+                    // Laid out in a hidden presentation source at 1920 × 1001 DIP (maximized, 10 §2.4)
+                    var root = window.ShellRoot;
+                    window.Content = null;
+                    var host = new Border
+                    {
+                        Width = 1920,
+                        Height = 1001,
+                        Background = window.Background,
+                        Child = root,
+                        Resources = window.Resources,
+                    };
+                    host.SetValue(TextElement.FontFamilyProperty, window.FontFamily);
+                    host.SetValue(TextElement.ForegroundProperty, window.Foreground);
+                    host.SetResourceReference(TextElement.FontSizeProperty, LabWorkspace.SizeKeys.TextFontSize);
+                    var canvas = new Canvas();
+                    canvas.Children.Add(host);
+                    source = new HwndSource(new HwndSourceParameters("ApexHUD INT-01 test") { WindowStyle = WsPopup, PositionX = -32000, PositionY = -32000, Width = 1, Height = 1 })
+                    {
+                        RootVisual = canvas,
+                    };
+                    Settle(host);
+
+                    // Strategist: S-01 in the strip, S-03 and S-05 in their slots; S-10 is not in this workspace
+                    Assert.Single(Find<RaceOverviewView>(host));
+                    Assert.Single(Find<StrategySummaryView>(host));
+                    Assert.Single(Find<TeamCardView>(host));
+                    Assert.Empty(Find<RaceEventsView>(host));
+                    Assert.True(window.Shell.IsSectionVisible(SectionId.RaceOverview));
+                    Assert.True(window.Shell.IsSectionVisible(SectionId.Strategy));
+                    Assert.True(window.Shell.IsSectionVisible(SectionId.Teams));
+                    Assert.False(window.Shell.IsSectionVisible(SectionId.RaceEvents));
+
+                    // Engineer: S-10 in "engineer.alerts"
+                    window.Shell.SwitchWorkspace(WorkspaceId.Engineer);
+                    Settle(host);
+                    Assert.Single(Find<RaceEventsView>(host));
+                    Assert.Single(Find<RaceOverviewView>(host)); // the strip is in every workspace
+
+                    // Pit Wall: S-10 in "pitwall.history", the Pit Wall views registered with the host's commands
+                    window.Shell.SwitchWorkspace(WorkspaceId.PitWall);
+                    Settle(host);
+                    Assert.Single(Find<RaceEventsView>(host));
+                    Assert.NotEmpty(Find<PitWallView>(host));
+                    Assert.NotNull(window.UndoTarget);
+
+                    // The frames of the host reach the window
+                    window.ApplyFrame(p.Host.LatestFrame!);
+                    Assert.Same(p.Host.LatestFrame, window.Shell.Frame);
+                    Assert.False(window.IsVisible);
+                }
+                finally
+                {
+                    window.Close(); // saves placement and shell state into the settings
+                    source?.Dispose();
+                }
+            });
+
+            Assert.Equal("PitWall", settings.Workspace);
+            Assert.NotNull(settings.Window);
+            Assert.True(p.Host.IsCollecting); // closing the window closed only the window
+        }
+        finally
+        {
+            try { Directory.Delete(maps, true); } catch (IOException) { }
+        }
+    }
+}
