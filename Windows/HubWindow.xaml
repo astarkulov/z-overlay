@@ -72,6 +72,7 @@
                             <RadioButton x:Name="TabRecordings" Style="{StaticResource SidebarNavButton}" Content="Записи телеметрии" Checked="NavTab_Checked" />
                             <RadioButton x:Name="TabHotkeys" Style="{StaticResource SidebarNavButton}" Content="Горячие клавиши" Checked="NavTab_Checked" />
                             <RadioButton x:Name="TabDiagnostics" Style="{StaticResource SidebarNavButton}" Content="Диагностика" Checked="NavTab_Checked" />
+                            <RadioButton x:Name="TabAbout" Style="{StaticResource SidebarNavButton}" Content="О программе" Checked="NavTab_Checked" />
                         </StackPanel>
                         </ScrollViewer>
 
@@ -99,6 +100,11 @@
                     <!-- Bottom Actions -->
                     <Border Grid.Row="2" BorderBrush="#FF222227" BorderThickness="0,1,0,0" Padding="14,12">
                         <StackPanel>
+                            <!-- Race Control (UI-05): the same window as the tray and the hotkey; the line under it is the history collection state -->
+                            <Button x:Name="RaceControlButton" Style="{StaticResource ModernButton}" Content="Race Control" Click="RaceControlButton_Click" IsEnabled="False"
+                                    ToolTip="Открыть окно Race Control или показать уже открытое" Margin="0,0,0,5" />
+                            <TextBlock x:Name="RaceControlStatusText" Text="Race Control недоступен" FontSize="10.5" Foreground="#FF8B8B93" TextWrapping="Wrap" Margin="2,0,2,11"
+                                       ToolTip="История гонки в памяти начинает вестись при первом открытии окна Race Control и после его закрытия ведётся до конца текущей гонки" />
                             <Button x:Name="LockButton" Style="{StaticResource ModernPrimaryButton}" Content="Закрепить для гонки" Click="ToggleLock_Click" Margin="0,0,0,7" />
                             <Button Style="{StaticResource ModernButton}" Content="Сбросить позиции" Click="ResetLayout_Click" />
                         </StackPanel>
@@ -941,6 +947,29 @@
                         </Grid>
                         <TextBlock x:Name="DiagActionText" FontSize="11" Foreground="#FF9B9BA4" TextWrapping="Wrap" Margin="0,0,0,8" Visibility="Collapsed" />
                         <StackPanel x:Name="DiagPanel" />
+                    </StackPanel>
+                </ScrollViewer>
+
+                <!-- PAGE: ABOUT (UI-05). The iRacing rules text comes only from ComplianceText (COMP-03), filled in code -->
+                <ScrollViewer x:Name="PageAbout" Grid.Row="1" VerticalScrollBarVisibility="Auto" Padding="22,4,22,16" Visibility="Collapsed">
+                    <StackPanel>
+                        <TextBlock Text="APEXHUD" Style="{StaticResource SectionTitle}" />
+                        <Border Background="#FF18181B" BorderBrush="#FF2A2A30" BorderThickness="1" CornerRadius="4" Padding="14,10" Margin="0,0,0,12">
+                            <StackPanel>
+                                <TextBlock x:Name="AboutVersionText" FontFamily="{StaticResource HudUiFont}" FontSize="13" FontWeight="SemiBold" Foreground="#FFF4F4F5" />
+                                <TextBlock Text="Оверлеи и окно Race Control для iRacing" FontSize="11.5" Foreground="#FF9B9BA4" TextWrapping="Wrap" Margin="0,3,0,0" />
+                            </StackPanel>
+                        </Border>
+
+                        <TextBlock Text="ПРАВИЛА IRACING" Style="{StaticResource SectionTitle}" />
+                        <Border Background="#FF18181B" BorderBrush="#FF2A2A30" BorderThickness="1" CornerRadius="4" Padding="14,10">
+                            <StackPanel>
+                                <TextBlock x:Name="AboutComplianceTitle" FontFamily="{StaticResource HudUiFont}" FontSize="13" FontWeight="SemiBold" Foreground="#FFF4F4F5" TextWrapping="Wrap" />
+                                <TextBlock x:Name="AboutComplianceShort" FontSize="12" Foreground="#FFE4E4E7" TextWrapping="Wrap" Margin="0,6,0,10" />
+                                <StackPanel x:Name="AboutCompliancePanel" />
+                                <TextBlock x:Name="AboutRulesReviewedText" FontSize="11" Foreground="#FF6C6C75" TextWrapping="Wrap" Margin="0,4,0,0" />
+                            </StackPanel>
+                        </Border>
                     </StackPanel>
                 </ScrollViewer>
 
