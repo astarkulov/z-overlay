@@ -1,0 +1,22 @@
+<UserControl x:Class="ApexHUD.Windows.RaceControl.Views.Pace.PaceView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:theme="clr-namespace:ApexHUD.Core.Theme"
+             Background="{x:Static theme:LabWorkspace.Panel}"
+             Foreground="{x:Static theme:LabTheme.Text}"
+             UseLayoutRounding="True"
+             SnapsToDevicePixels="True">
+    <!-- S-08 Pace (MVP: own car and the selected team, 10 §3): range bar of the shared axis, decimation caption, chart -->
+    <DockPanel LastChildFill="True">
+        <DockPanel DockPanel.Dock="Top" LastChildFill="True" Margin="4,2,4,2">
+            <TextBlock x:Name="DecimationCaption" DockPanel.Dock="Right" Margin="8,0" VerticalAlignment="Center"
+                       Foreground="{x:Static theme:LabTheme.Muted}" TextTrimming="CharacterEllipsis"/>
+            <ContentControl x:Name="AxisBarHost" Focusable="False"/>
+        </DockPanel>
+        <Grid>
+            <ContentControl x:Name="ChartHost" Focusable="False"/>
+            <TextBlock x:Name="EmptyText" Margin="12,10" TextWrapping="Wrap" Visibility="Collapsed"
+                       Foreground="{x:Static theme:LabTheme.Muted}"/>
+        </Grid>
+    </DockPanel>
+</UserControl>
