@@ -56,6 +56,31 @@ public static class RaceEventCatalog
     /// <summary>All real kinds in numeric order (without <see cref="RaceEventKind.None"/>).</summary>
     public static IReadOnlyList<RaceEventKind> All { get; } = Enum.GetValues<RaceEventKind>().Where(k => k != RaceEventKind.None).ToArray();
 
+    // Index = numeric value of a kind; true for every real kind of the catalog. Built once from the declared values, so
+    // a kind appended later (only appends, see RaceEventKind) is covered without editing this table.
+    private static readonly bool[] s_isEventKind = BuildEventKindTable();
+
+    /// <summary>
+    /// True when <paramref name="kind"/> is a real catalog kind (declared and not <see cref="RaceEventKind.None"/>).
+    /// Allocation-free on every call, unlike <c>Enum.IsDefined</c>, which allocates after each garbage collection
+    /// (DL-035); used on the event-creation hot path.
+    /// </summary>
+    internal static bool IsEventKind(RaceEventKind kind)
+    {
+        uint index = (ushort)kind;
+        var table = s_isEventKind;
+        return index < (uint)table.Length && table[index];
+    }
+
+    private static bool[] BuildEventKindTable()
+    {
+        var kinds = Enum.GetValues<RaceEventKind>();
+        var table = new bool[(int)kinds.Max() + 1];
+        foreach (var k in kinds)
+            if (k != RaceEventKind.None) table[(ushort)k] = true;
+        return table;
+    }
+
     /// <summary>Stage of the kind (05 §4.2).</summary>
     public static RaceStage StageOf(RaceEventKind kind) => kind switch
     {

@@ -93,7 +93,7 @@ public readonly struct RaceEvent
 {
     public RaceEvent(in RaceEventHeader header, in RaceEventPayload payload, object? attachment)
     {
-        if (header.Kind == RaceEventKind.None || !Enum.IsDefined(header.Kind)) throw new ArgumentOutOfRangeException(nameof(header));
+        if (!RaceEventCatalog.IsEventKind(header.Kind)) throw new ArgumentOutOfRangeException(nameof(header));
         Header = header;
         Payload = payload;
         Attachment = attachment;
@@ -238,7 +238,7 @@ internal static class RaceEventContract
 
     public static void CheckPayloadType(RaceEventKind kind, Type payloadType)
     {
-        if (kind == RaceEventKind.None || !Enum.IsDefined(kind)) throw new ArgumentOutOfRangeException(nameof(kind));
+        if (!RaceEventCatalog.IsEventKind(kind)) throw new ArgumentOutOfRangeException(nameof(kind));
         if (RaceEventCatalog.PayloadTypeOf(kind) != payloadType)
             throw new InvalidOperationException("payload " + payloadType.Name + " does not belong to " + kind);
     }

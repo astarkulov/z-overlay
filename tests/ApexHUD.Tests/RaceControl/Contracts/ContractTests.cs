@@ -274,6 +274,88 @@ public class ContractTests
         Assert.Throws<ArgumentOutOfRangeException>(() => RaceEvent.FromDraft(draft, 0));
     }
 
+    // ---------------------------------------------------------------- kind check without allocation (DL-035)
+
+    [Fact]
+    public void InvalidKind_IsRejectedEverywhere_WithArgumentOutOfRange()
+    {
+        // 05 §4.2: the catalog is 1…24; None (0) is never an event. 25 is the first value past the catalog,
+        // 9999 and 65535 (ushort.MaxValue) are far outside it.
+        var lap = new LapCompletedPayload { LapNumber = 1, LapTime = 100.0 };
+        var header = new RaceEventHeader(1, 0, RaceEventKind.LapCompleted, 1, 1.0, 0, 0, 0, ValueOrigin.Measured, EventQuality.None);
+        foreach (var kind in new[] { RaceEventKind.None, (RaceEventKind)25, (RaceEventKind)9999, (RaceEventKind)ushort.MaxValue })
+        {
+            Assert.Throws<ArgumentOutOfRangeException>(() => RaceEventDraft.Create(kind, 1, 0, 0, 0, ValueOrigin.Measured, EventQuality.None, lap));
+            Assert.Throws<ArgumentOutOfRangeException>(() => RaceEvent.Create(1, kind, 1, 0, 0, 0, ValueOrigin.Measured, EventQuality.None, lap));
+            Assert.Throws<ArgumentOutOfRangeException>(() => new RaceEvent(header with { Kind = kind }, default, null));
+            var draft = new RaceEventDraft { Header = header with { Kind = kind } };
+            Assert.Throws<ArgumentOutOfRangeException>(() => draft.PayloadAs<LapCompletedPayload>());
+        }
+        // The first (1) and the last (24) kinds of 05 §4.2 pass the kind check.
+        Assert.Equal(RaceEventKind.RaceSessionStarted,
+            RaceEventDraft.Create((RaceEventKind)1, 1, 0, -1, -1, ValueOrigin.Measured, EventQuality.None, new SessionStartedPayload()).Kind);
+        Assert.Equal(RaceEventKind.StrategySnapshotRecorded,
+            RaceEventDraft.Create((RaceEventKind)24, 1, 0, -1, -1, ValueOrigin.Computed, EventQuality.None, new StrategySnapshotRecordedPayload()).Kind);
+    }
+
+    [Fact]
+    public void EventCreation_AfterGarbageCollection_AllocatesNothing()
+    {
+        // DL-035: Enum.IsDefined allocated 288 B on its first call after every garbage collection. Each call below is
+        // measured alone, right after GC.Collect(), once the paths are warm (JIT, type initializers).
+        var lap = new LapCompletedPayload { LapNumber = 40, LapTime = 100.0 };
+        var gap = AccumulatedGap.Empty(sourceGeneration: 3).Add(100, 50.0);
+        var warm = RaceEventDraft.Create(RaceEventKind.LapCompleted, 1, 0, 0, 0, ValueOrigin.Measured, EventQuality.None, lap);
+        var warmEvent = RaceEvent.FromDraft(warm, 1);
+        _ = warmEvent.PayloadAs<LapCompletedPayload>();
+        _ = RaceEvent.Create(1, RaceEventKind.LapCompleted, 1, 0, 0, 0, ValueOrigin.Measured, EventQuality.None, lap);
+        _ = gap.ToMarker(2);
+
+        CollectGarbage();
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        var draft = RaceEventDraft.Create(RaceEventKind.LapCompleted, 2, 0, 0, 0, ValueOrigin.Measured, EventQuality.None, lap);
+        long createBytes = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        CollectGarbage();
+        before = GC.GetAllocatedBytesForCurrentThread();
+        var applied = RaceEvent.FromDraft(draft, 2);
+        long fromDraftBytes = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        CollectGarbage();
+        before = GC.GetAllocatedBytesForCurrentThread();
+        var back = applied.PayloadAs<LapCompletedPayload>();
+        long payloadAsBytes = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        CollectGarbage();
+        before = GC.GetAllocatedBytesForCurrentThread();
+        var direct = RaceEvent.Create(3, RaceEventKind.LapCompleted, 3, 0, 0, 0, ValueOrigin.Measured, EventQuality.None, lap);
+        long eventCreateBytes = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        CollectGarbage();
+        before = GC.GetAllocatedBytesForCurrentThread();
+        var marker = gap.ToMarker(2);
+        long markerBytes = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.Equal(0, createBytes);
+        Assert.Equal(0, fromDraftBytes);
+        Assert.Equal(0, payloadAsBytes);
+        Assert.Equal(0, eventCreateBytes);
+        Assert.Equal(0, markerBytes);
+        // The measured calls really produced events.
+        Assert.Equal(RaceEventKind.LapCompleted, draft.Kind);
+        Assert.Equal(2, applied.Seq);
+        Assert.Equal(40, back.LapNumber);
+        Assert.Equal(3, direct.Seq);
+        Assert.Equal(RaceEventKind.TelemetryGapDetected, marker.Kind);
+    }
+
+    private static void CollectGarbage()
+    {
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+    }
+
     // ---------------------------------------------------------------- RaceEventBuffer (05 §5, 11 §3.1, 05 §7.5)
 
     [Fact]
