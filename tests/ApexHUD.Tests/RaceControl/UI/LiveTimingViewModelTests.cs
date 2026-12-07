@@ -26,7 +26,11 @@ namespace ApexHUD.Tests.RaceControl.UI;
 /// code implemented here, never output of the code under test.
 /// Three layers (DL-024): pure view-model and formatting (no WPF); the grid on an STA thread without a window
 /// (Measure/Arrange only, nothing is shown, no monitor involved); no test depends on the developer's monitor.
-/// All data is synthetic.
+/// The one machine parameter that reaches a detached grid is the system scale of layout rounding: row heights are
+/// checked against the density token passed through an independent rounding at the scale WPF reports for the row (and,
+/// separately, exactly against the token with rounding off), with the rounding itself checked against a hand
+/// calculation at 100–200 % (DL-034). Tabular digits are checked on whatever face the chain resolves to; their negative
+/// control does not need Bahnschrift. All data is synthetic.
 /// </summary>
 public class LiveTimingViewModelTests
 {
@@ -967,23 +971,115 @@ public class LiveTimingViewModelTests
                 }
             }
 
-            // Not vacuous: the face itself has proportional digits (09 §4.2: «1» is narrower than «0»)
-            var face = TabularText.Get(FontWeights.SemiBold).Primary;
-            double one = face.AdvanceWidths[face.CharacterToGlyphMap['1']];
-            double zero = face.AdvanceWidths[face.CharacterToGlyphMap['0']];
+            var tab = TabularText.Get(FontWeights.SemiBold);
+            var face = tab.Primary;
+
+            // Every digit advances by the face's own «0» (09 §4.2), read from the font metrics here, whatever the face's
+            // advance of that digit is (on Bahnschrift «1» is 40 % narrower; on a face with tabular digits it is equal)
+            double zeroEm = face.AdvanceWidths[face.CharacterToGlyphMap['0']];
+            foreach (char d in "0123456789")
+                foreach (double size in new[] { 13.0, 14.0, 16.0 })
+                {
+                    Assert.Equal(zeroEm * size, tab.Width(d.ToString(), size), 9);
+                    Assert.Equal(zeroEm * size, tab.Prepare(d.ToString(), size, 1f).Width, 9);
+                }
+
+            // Negative control that needs no particular font (DL-034): the same measurements tell different advances
+            // apart, so equal digit widths above come from the tabular rule, not from a width that ignores the glyphs.
+            // The pair is the narrowest and the widest ASCII letter of the face that is actually in use (any
+            // proportional face — Bahnschrift, Segoe UI, the system UI font of the fallback — has such a pair).
+            var (narrow, wide) = NarrowestAndWidestLetter(face);
+            Assert.True(face.AdvanceWidths[face.CharacterToGlyphMap[narrow]] < face.AdvanceWidths[face.CharacterToGlyphMap[wide]] * 0.9,
+                $"{string.Join("/", face.FamilyNames.Values)}: «{narrow}» vs «{wide}»");
+            string narrowText = new(narrow, 4), wideText = new(wide, 4);
+            Assert.True(tab.Width(narrowText, 14) < tab.Width(wideText, 14) * 0.9, $"TabularText «{narrowText}» vs «{wideText}»");
+            Assert.True(tab.Prepare(narrowText, 14, 1f).Width < tab.Prepare(wideText, 14, 1f).Width * 0.9);
+            // ... and WPF's own text layout (no tabular rule) tells them apart too: on the chain (its letters come from
+            // the face above) and on the system UI font, the face TabularText falls back to when the chain is missing
+            var chainTypeface = new Typeface(new FontFamily(LabWorkspace.FontFamilyChain), FontStyles.Normal, FontWeights.SemiBold, FontStretches.SemiCondensed);
+            Assert.True(FormattedWidth(narrowText, chainTypeface) < FormattedWidth(wideText, chainTypeface) * 0.9, "chain");
+            var systemTypeface = new Typeface(SystemFonts.MessageFontFamily, FontStyles.Normal, FontWeights.SemiBold, FontStretches.SemiCondensed);
+            Assert.True(systemTypeface.TryGetGlyphTypeface(out var systemFace), SystemFonts.MessageFontFamily.Source);
+            var (n, w) = NarrowestAndWidestLetter(systemFace);
+            Assert.True(FormattedWidth(new string(n, 4), systemTypeface) < FormattedWidth(new string(w, 4), systemTypeface) * 0.9,
+                $"{SystemFonts.MessageFontFamily.Source}: «{n}» vs «{w}»");
+
+            // Bahnschrift itself (09 §4.2, measured): its digits are proportional and FormattedText, which applies no
+            // tnum, shows it. Checked whenever the face in use is Bahnschrift; the control above does not depend on it.
             if (face.FamilyNames.Values.Any(n => n.Contains("Bahnschrift", StringComparison.OrdinalIgnoreCase)))
-                Assert.True(one < zero * 0.9, $"Bahnschrift «1» {one} vs «0» {zero}");
-            var ft1 = new FormattedText("1111", CultureInfo.InvariantCulture, FlowDirection.LeftToRight,
-                new Typeface(new FontFamily(LabWorkspace.FontFamilyChain), FontStyles.Normal, FontWeights.SemiBold, FontStretches.SemiCondensed), 100, Brushes.White, 1);
-            var ft0 = new FormattedText("0000", CultureInfo.InvariantCulture, FlowDirection.LeftToRight,
-                new Typeface(new FontFamily(LabWorkspace.FontFamilyChain), FontStyles.Normal, FontWeights.SemiBold, FontStretches.SemiCondensed), 100, Brushes.White, 1);
-            Assert.NotEqual(ft0.WidthIncludingTrailingWhitespace, ft1.WidthIncludingTrailingWhitespace, 3);
+            {
+                double one = face.AdvanceWidths[face.CharacterToGlyphMap['1']];
+                Assert.True(one < zeroEm * 0.9, $"Bahnschrift «1» {one} vs «0» {zeroEm}");
+                var chain = new Typeface(new FontFamily(LabWorkspace.FontFamilyChain), FontStyles.Normal, FontWeights.SemiBold, FontStretches.SemiCondensed);
+                Assert.NotEqual(FormattedWidth("0000", chain), FormattedWidth("1111", chain), 3);
+            }
         });
     }
 
-    private static TimingGrid LaidOut(LiveTimingViewModel vm, double width = 1000, double height = 400)
+    private static double FormattedWidth(string text, Typeface typeface) =>
+        new FormattedText(text, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, typeface, 100, Brushes.White, 1)
+            .WidthIncludingTrailingWhitespace;
+
+    /// <summary>The narrowest and the widest ASCII letter of a face by its own advance widths (font metrics, not the code under test).</summary>
+    private static (char Narrow, char Wide) NarrowestAndWidestLetter(GlyphTypeface face)
+    {
+        var letters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ".Where(c => face.CharacterToGlyphMap.ContainsKey(c)).ToList();
+        Assert.NotEmpty(letters);
+        double Advance(char c) => face.AdvanceWidths[face.CharacterToGlyphMap[c]];
+        return (letters.MinBy(Advance), letters.MaxBy(Advance));
+    }
+
+    // ---------------------------------------------------------------- row height and layout rounding (DL-034)
+
+    /// <summary>
+    /// Row heights of the density tokens of 09 §5 (Compact 24, Comfortable 28, Large 34 DIP) — literals, not read from
+    /// the code under test.
+    /// </summary>
+    private static readonly (DensityMode Mode, double Row)[] DensityRows =
+        [(DensityMode.Compact, 24), (DensityMode.Comfortable, 28), (DensityMode.Large, 34)];
+
+    /// <summary>
+    /// Independent implementation of the rule WPF documents for <c>UseLayoutRounding</c>: a DIP length is snapped to whole
+    /// device pixels at the device scale (DIP × scale rounded with <see cref="Math.Round(double)"/>, i.e. a midpoint goes
+    /// to the even pixel), then converted back to DIP. At 100 % every whole DIP stays as it is; at 125 % and 175 % a
+    /// length whose pixel size ends in .5 moves (34 DIP → 42.5 px → 42 px → 33.6 DIP at 125 %).
+    /// </summary>
+    internal static double LayoutRounded(double dip, double scale) => Math.Round(dip * scale, MidpointRounding.ToEven) / scale;
+
+    /// <summary>
+    /// Pure geometry, no WPF (DL-024 layer 1): the independent rounding against a hand calculation (verified by a
+    /// separate PowerShell <c>[Math]::Round</c> script) for the three density tokens at the usual Windows scales.
+    /// </summary>
+    [Theory]
+    [InlineData(24, 1.00, 24.0)] // 24 px
+    [InlineData(28, 1.00, 28.0)] // 28 px
+    [InlineData(34, 1.00, 34.0)] // 34 px
+    [InlineData(24, 1.25, 24.0)] // 30 px
+    [InlineData(28, 1.25, 28.0)] // 35 px
+    [InlineData(34, 1.25, 33.6)] // 42.5 px → 42 px (to even) → 42 / 1.25
+    [InlineData(24, 1.50, 24.0)] // 36 px
+    [InlineData(28, 1.50, 28.0)] // 42 px
+    [InlineData(34, 1.50, 34.0)] // 51 px
+    [InlineData(24, 1.75, 24.0)] // 42 px
+    [InlineData(28, 1.75, 28.0)] // 49 px
+    [InlineData(34, 1.75, 34.285714285714285)] // 59.5 px → 60 px (to even) → 60 / 1.75 = 240 / 7
+    [InlineData(24, 2.00, 24.0)] // 48 px
+    [InlineData(28, 2.00, 28.0)] // 56 px
+    [InlineData(34, 2.00, 34.0)] // 68 px
+    public void Layout_rounding_of_the_density_row_heights_matches_the_hand_calculation(double row, double scale, double expected)
+    {
+        double rounded = LayoutRounded(row, scale);
+        Assert.Equal(expected, rounded, 9);
+        // invariants: whole device pixels, at most half a pixel from the token
+        Assert.Equal(Math.Round(rounded * scale), rounded * scale, 9);
+        Assert.True(Math.Abs(rounded - row) * scale <= 0.5 + 1e-9, $"{row} DIP at {scale}: {rounded}");
+    }
+
+    private static TimingGrid LaidOut(LiveTimingViewModel vm, double width = 1000, double height = 400, bool layoutRounding = true)
     {
         var grid = new TimingGrid(vm);
+        Assert.True(grid.UseLayoutRounding); // 10 §11.2: the grid rounds layout itself
+        grid.UseLayoutRounding = layoutRounding;
         grid.Measure(new Size(width, height));
         grid.Arrange(new Rect(0, 0, width, height));
         grid.UpdateLayout();
@@ -1006,8 +1102,41 @@ public class LiveTimingViewModelTests
             Assert.True(grid.RowsScroll.CanContentScroll);
             Assert.NotEmpty(grid.RealizedRows);
             Assert.True(grid.RealizedRows.Count < 60, "rows are virtualised: " + grid.RealizedRows.Count);
-            Assert.All(grid.RealizedRows, r => Assert.Equal(28, r.ActualHeight)); // Comfortable row height (09 §5)
+            // Comfortable row height (09 §5): the token, snapped to device pixels by the independent rounding at the scale
+            // WPF lays this row out with (VisualTreeHelper.GetDpi, not the code under test) — 28 on any usual scale
+            Assert.Equal(28, grid.RowHeight);
+            Assert.All(grid.RealizedRows, r => Assert.Equal(LayoutRounded(28, VisualTreeHelper.GetDpi(r).DpiScaleY), r.ActualHeight));
             Assert.Same(vm.Rows, grid.Items.ItemsSource);
+        });
+    }
+
+    /// <summary>
+    /// The fixed row height without layout rounding (DL-034): with <c>UseLayoutRounding = false</c> no device scale takes
+    /// part, so every realized row is exactly the density token of 09 §5 on any monitor; the density change resizes
+    /// every row to the new token.
+    /// </summary>
+    [Fact]
+    public void Grid_rows_without_layout_rounding_are_exactly_the_density_token_on_any_scale()
+    {
+        Sta.Run(() =>
+        {
+            foreach (var (mode, row) in DensityRows)
+            {
+                var vm = new LiveTimingViewModel(ColumnPresetId.Full, density: mode);
+                vm.ApplyFrame(Frame(0, Identity(60)));
+                vm.SetClassFilter(null);
+                var grid = LaidOut(vm, layoutRounding: false);
+                Assert.NotEmpty(grid.RealizedRows);
+                Assert.All(grid.RealizedRows, r => Assert.Equal(row, r.ActualHeight));
+
+                foreach (var (other, otherRow) in DensityRows)
+                {
+                    vm.SetDensity(other);
+                    grid.UpdateLayout();
+                    Assert.NotEmpty(grid.RealizedRows);
+                    Assert.All(grid.RealizedRows, r => Assert.Equal(otherRow, r.ActualHeight));
+                }
+            }
         });
     }
 
@@ -1065,7 +1194,10 @@ public class LiveTimingViewModelTests
 
             vm.SetDensity(DensityMode.Large);
             grid.UpdateLayout();
-            Assert.All(grid.RealizedRows, r => Assert.Equal(34, r.ActualHeight));
+            // Large row height (09 §5) through the independent rounding at the scale of the row (DL-034): 34 at 100 %,
+            // 33.6 at 125 %, 34.29 at 175 % — never ActualHeight read back as its own expectation
+            Assert.Equal(34, grid.RowHeight);
+            Assert.All(grid.RealizedRows, r => Assert.Equal(LayoutRounded(34, VisualTreeHelper.GetDpi(r).DpiScaleY), r.ActualHeight));
             Assert.Equal(5, grid.RowsScroll.VerticalOffset);
             Assert.Equal(9, vm.SelectedEntryId);
             Assert.True(grid.HorizontalBar.Value > 200); // same share of a wider scrolling part
