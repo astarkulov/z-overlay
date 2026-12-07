@@ -10,11 +10,16 @@ using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
+using ApexHUD.Core.RaceControl;
 using ApexHUD.Core.RaceControl.Composition;
 using ApexHUD.Core.RaceControl.Contracts;
 using ApexHUD.Core.RaceControl.Extraction;
 using ApexHUD.Core.RaceControl.History;
+using ApexHUD.Core.RaceControl.Storage;
+using ApexHUD.Core.RaceControl.Strategy;
+using ApexHUD.Core.Settings;
 using ApexHUD.Core.Telemetry;
+using ApexHUD.Core.Telemetry.Replay;
 using ApexHUD.Core.Telemetry.Simulation;
 using ApexHUD.Core.Telemetry.TrackMap;
 using ApexHUD.Core.Theme;
@@ -25,8 +30,11 @@ using ApexHUD.Windows.RaceControl.Shell;
 using ApexHUD.Windows.RaceControl.Views.LiveTiming;
 using ApexHUD.Windows.RaceControl.Views.Pace;
 using ApexHUD.Windows.RaceControl.Views.PitWall;
+using ApexHUD.Windows.RaceControl.Views.Recording;
 using ApexHUD.Windows.RaceControl.Views.Stints;
+using ApexHUD.Windows.RaceControl.Views.Strategy;
 using ApexHUD.Windows.RaceControl.Views.TrackMap;
+using RecordingStatusPanel = ApexHUD.Windows.RaceControl.Views.Recording.RecordingStatusView;
 
 namespace ApexHUD.Core.Diagnostics;
 
@@ -55,17 +63,36 @@ namespace ApexHUD.Core.Diagnostics;
 /// <see cref="RefusedExitCode"/>, nothing drawn.</item>
 /// </list>
 /// Automatic checks are signs, not acceptance: whether the images look right is decided by the user (AGENTS.md §5).
+/// <para>QA-05 (12 §8, 10 §8, 01 §3.4): <c>--capture-scenarios &lt;dir&gt; --racecontrol</c> (<see cref="WindowFlag"/>,
+/// <see cref="CaptureWindow"/>) draws the whole Race Control window the way the host builds it
+/// (<c>RaceControlWindowFactory</c>: shell from <see cref="RaceControlSettings"/>, Pit Wall, the Strategist workspace of
+/// UI-04, the recording status of UI-09), on the simulator through the same pipeline plus the strategy engine of MATH-02
+/// (manual simulator clock) and the automatic «наша команда» of DL-042. Besides the checks of QA-13 it checks tabular
+/// digits, the text sizes of UX-07, the answers Q1–Q8 of UX-01 and the decimation of B-11 (<see cref="CaptureChecks"/>).
+/// The user's folders are replaced by a temporary one for the run (<see cref="HarnessDirectories"/>); time is the
+/// simulator's, every UI and journal clock is fixed or derived from it. Images: <c>rcw-*.png</c>, check list
+/// <see cref="WindowCheckFileName"/>.</para>
 /// </summary>
 public static class RaceControlCapture
 {
     /// <summary>The key next to <c>--capture-scenarios &lt;dir&gt;</c> (read from <see cref="Environment.GetCommandLineArgs"/>).</summary>
     public const string SectionsFlag = "--racecontrol-sections";
 
+    /// <summary>QA-05: the whole window (read from <see cref="Environment.GetCommandLineArgs"/>; App.xaml.cs is unchanged).</summary>
+    public const string WindowFlag = "--racecontrol";
+
     /// <summary>Exit code when the simulator runs and nothing was drawn.</summary>
     public const int RefusedExitCode = 2;
 
     /// <summary>Name of the list of scenes and checks written next to the images.</summary>
     public const string CheckFileName = "rc-sections-check.txt";
+
+    /// <summary>QA-05: name of the list of scenes and checks of the whole window.</summary>
+    public const string WindowCheckFileName = "rc-window-check.txt";
+
+    /// <summary>QA-05: whether <paramref name="args"/> ask for the whole window (exact key, case-insensitive, any position).</summary>
+    public static bool IsWindowRequested(IEnumerable<string>? args) =>
+        args != null && args.Any(a => string.Equals(a, WindowFlag, StringComparison.OrdinalIgnoreCase));
 
     /// <summary>
     /// Processes of the iRacing simulator and its UI. <c>iRacingService64</c> is a background service, not the simulator,
@@ -100,21 +127,14 @@ public static class RaceControlCapture
     /// <param name="isRunning">Process probe for tests; the real process list by default.</param>
     public static int CaptureSections(string outputDir, IReadOnlyCollection<string>? only = null, Func<string, bool>? isRunning = null)
     {
-        var running = FindSimulatorProcesses(isRunning);
-        if (running.Count > 0)
-        {
-            // Refusal: nothing is drawn and nothing is written (the harness opens WPF and costs CPU, 12 §8)
-            Console.Error.WriteLine("ApexHUD: Race Control capture refused — the iRacing simulator is running (" + string.Join(", ", running) + ").");
-            return RefusedExitCode;
-        }
+        if (Refused(isRunning)) return RefusedExitCode;
 
         Directory.CreateDirectory(outputDir);
         Log.FilePath = null; // the harness never writes the user's log
         var report = new CaptureReport();
         report.Line("Race Control sections (QA-13): scenes, automatic checks — signs, not acceptance; the images are judged by the user.");
         report.Line("Data: phase 3 simulator → SnapshotBuilder (EmitRaceEvents) → RaceEventChannel → HistoryEngine → RaceControlComposer (INT-02) → RaceControlWindow.ApplyFrame.");
-        report.Line(string.Create(CultureInfo.InvariantCulture,
-            $"Machine: {Environment.ProcessorCount} logical CPUs, {System.Runtime.InteropServices.RuntimeInformation.OSDescription}, {System.Runtime.InteropServices.RuntimeInformation.FrameworkDescription}"));
+        report.Line(MachineLine());
         report.Line("");
 
         string mapDir = Path.Combine(Path.GetTempPath(), "ApexHUD.VisualTest", $"rc-trackmaps-{Environment.ProcessId}");
@@ -122,17 +142,7 @@ public static class RaceControlCapture
         {
             var maps = new TrackMapStore(mapDir);
             var ctx = new CaptureContext(outputDir, maps, report, only);
-            foreach (var group in Scenes.All)
-            {
-                // One failing simulator run does not take the other scenes with it
-                try { group(ctx); }
-                catch (Exception ex)
-                {
-                    report.Check(false, "capture of " + group.Method.Name, ex.GetType().Name + ": " + ex.Message + " @ "
-                        + string.Join(" ← ", (ex.StackTrace ?? "").Split('\n').Take(3).Select(l => l.Trim())));
-                    report.Line("");
-                }
-            }
+            RunGroups(ctx, Scenes.All);
         }
         catch (Exception ex)
         {
@@ -147,6 +157,78 @@ public static class RaceControlCapture
         report.Line(report.Summary());
         File.WriteAllLines(Path.Combine(outputDir, CheckFileName), report.Lines);
         return report.Failed ? 1 : 0;
+    }
+
+    /// <summary>
+    /// QA-05: draws every scene of <see cref="WindowScenes"/> (the whole window, 12 §8) into <paramref name="outputDir"/> as
+    /// <c>rcw-*.png</c> and writes <see cref="WindowCheckFileName"/>. Returns 0 when every check passed, 1 when one failed,
+    /// <see cref="RefusedExitCode"/> when the simulator runs (nothing drawn, nothing written). The default folders of the
+    /// stores are replaced by a temporary folder for the run and restored afterwards (<see cref="HarnessDirectories"/>).
+    /// Must be called on an STA thread with a dispatcher.
+    /// </summary>
+    /// <param name="only">Names (prefixes) of the scenes to draw; null = all.</param>
+    /// <param name="isRunning">Process probe for tests; the real process list by default.</param>
+    public static int CaptureWindow(string outputDir, IReadOnlyCollection<string>? only = null, Func<string, bool>? isRunning = null)
+    {
+        if (Refused(isRunning)) return RefusedExitCode;
+
+        Directory.CreateDirectory(outputDir);
+        Log.FilePath = null; // the harness never writes the user's log
+        var report = new CaptureReport();
+        report.Line("Race Control window (QA-05): scenes of 12 §8, automatic checks — signs, not acceptance; the images are judged by the user (AC-H-06).");
+        report.Line("Window: RaceControlWindow from RaceControlSettings.CreateShell, PitWallView.Register, StrategistWorkspace.Register, RecordingStatusView.Install — the registration of RaceControlWindowFactory (INT-01).");
+        report.Line("Data: phase 3 simulator → SnapshotBuilder (EmitRaceEvents) → RaceEventChannel → HistoryEngine (live sample: automatic OwnEntryId, DL-042) → StrategyEngine (MATH-02, simulator clock) → RaceControlComposer (INT-02) → RaceControlWindow.ApplyFrame.");
+        report.Line("Not checked here: token contrast (ThemeTokenTests, UI-01), empty areas > 25 % (UX-17) and whether the images look right — the user decides.");
+        report.Line(MachineLine());
+        report.Line("");
+
+        using var dirs = HarnessDirectories.Redirect("rcw");
+        report.Line("User folders replaced for the run: track maps, refuel rates, recordings, live history → " + Path.GetFileName(dirs.Root) + " (temporary, deleted)");
+        report.Line("");
+        try
+        {
+            var maps = new TrackMapStore(Path.Combine(dirs.Root, "rc-trackmaps"));
+            var ctx = new CaptureContext(outputDir, maps, report, only, CaptureMode.Window, dirs.Root);
+            RunGroups(ctx, WindowScenes.All);
+        }
+        catch (Exception ex)
+        {
+            report.Check(false, "capture", ex.GetType().Name + ": " + ex.Message);
+        }
+
+        report.Line("");
+        report.Line(report.Summary());
+        File.WriteAllLines(Path.Combine(outputDir, WindowCheckFileName), report.Lines);
+        return report.Failed ? 1 : 0;
+    }
+
+    /// <summary>True (and a line on stderr) when an iRacing simulator process runs: the harness must not start.</summary>
+    internal static bool Refused(Func<string, bool>? isRunning)
+    {
+        var running = FindSimulatorProcesses(isRunning);
+        if (running.Count == 0) return false;
+        // Refusal: nothing is drawn and nothing is written (the harness opens WPF and costs CPU, 12 §8)
+        Console.Error.WriteLine("ApexHUD: Race Control capture refused — the iRacing simulator is running (" + string.Join(", ", running) + ").");
+        return true;
+    }
+
+    internal static string MachineLine() => string.Create(CultureInfo.InvariantCulture,
+        $"Machine: {Environment.ProcessorCount} logical CPUs, {System.Runtime.InteropServices.RuntimeInformation.OSDescription}, {System.Runtime.InteropServices.RuntimeInformation.FrameworkDescription}");
+
+    private static void RunGroups(CaptureContext ctx, IReadOnlyList<Action<CaptureContext>> groups)
+    {
+        var report = ctx.Report;
+        foreach (var group in groups)
+        {
+            // One failing simulator run does not take the other scenes with it
+            try { group(ctx); }
+            catch (Exception ex)
+            {
+                report.Check(false, "capture of " + group.Method.Name, ex.GetType().Name + ": " + ex.Message + " @ "
+                    + string.Join(" ← ", (ex.StackTrace ?? "").Split('\n').Take(3).Select(l => l.Trim())));
+                report.Line("");
+            }
+        }
     }
 
     /// <summary>Pumps the dispatcher of the calling thread once (Background priority).</summary>
@@ -215,12 +297,51 @@ internal sealed class CaptureReport
         $"Checks: {Passed} OK, {FailedCount} FAIL, {Warnings} WARN; scenes NOT RUN: {NotRun}.");
 }
 
-/// <summary>What the scene groups share: output folder, map store, report, scene filter.</summary>
-internal sealed class CaptureContext(string outputDir, TrackMapStore maps, CaptureReport report, IReadOnlyCollection<string>? only)
+/// <summary>Which harness runs: the sections of QA-13 or the whole window of QA-05.</summary>
+internal enum CaptureMode : byte
+{
+    /// <summary>QA-13 (<c>--racecontrol-sections</c>): the sections of UI-02, UI-03, VIZ-01; no strategy.</summary>
+    Sections = 1,
+    /// <summary>QA-05 (<c>--racecontrol</c>): the window as the host builds it, with the strategy and the recording status.</summary>
+    Window = 2,
+}
+
+/// <summary>What one scene shows: pixel size and Windows scale, density, workspace, UI scale (10 §12), recording setting.</summary>
+internal readonly record struct ViewSpec(CaptureSize Size, DensityMode Density, WorkspaceId Workspace, int UiScale = 100,
+    HistoryRecordingMode Recording = HistoryRecordingMode.Off)
+{
+    public override string ToString() => Workspaces.Get(Workspace).Title + " · " + Density + " · " + Size
+        + (UiScale == 100 ? "" : string.Create(CultureInfo.InvariantCulture, $" · UiScale {UiScale} %"))
+        + (Recording == HistoryRecordingMode.Off ? "" : " · запись " + Recording);
+}
+
+/// <summary>What the scene groups share: output folder, map store, report, scene filter, mode.</summary>
+internal sealed class CaptureContext(string outputDir, TrackMapStore maps, CaptureReport report, IReadOnlyCollection<string>? only,
+    CaptureMode mode = CaptureMode.Sections, string? scratch = null)
 {
     public string OutputDir { get; } = outputDir;
     public TrackMapStore Maps { get; } = maps;
     public CaptureReport Report { get; } = report;
+    public CaptureMode Mode { get; } = mode;
+
+    /// <summary>Temporary folder of the run (journal of the recording scenes); null in the sections mode.</summary>
+    public string? Scratch { get; } = scratch;
+
+    /// <summary>File name prefix of the images: <c>rc-</c> (sections), <c>rcw-</c> (window).</summary>
+    public string FilePrefix => Mode == CaptureMode.Window ? "rcw-" : "rc-";
+
+    /// <summary>
+    /// The simulator pipeline of a scene group. The window mode adds what the host gives: the strategy engine and the live
+    /// sample of the history (automatic OwnEntryId, DL-042) instead of the harness's own SetOwnEntry.
+    /// </summary>
+    public RaceControlPipeline Pipeline(string scenarioId, PipelineOptions? options = null) => Mode == CaptureMode.Window
+        ? new RaceControlPipeline(scenarioId, (options ?? new PipelineOptions()) with { Strategy = true, AutoOwnEntry = true }) { PickOwnEntry = false }
+        : new RaceControlPipeline(scenarioId, options);
+
+    /// <summary>The stage of a scene: the sections of QA-13 or the whole window of QA-05.</summary>
+    public CaptureStage Stage(ViewSpec view, IRaceCommandSink sink) => Mode == CaptureMode.Window
+        ? CaptureStage.ForWindow(view, sink, Maps)
+        : new CaptureStage(view.Size, view.Density, view.Workspace, sink, Maps);
 
     /// <summary>The UI clock of the views (freeze, ▲▼, focus holds, toasts): fixed, so the images do not depend on when the harness ran.</summary>
     public static readonly DateTimeOffset FixedWallClock = new(2026, 6, 13, 14, 0, 0, TimeSpan.Zero);
@@ -254,6 +375,127 @@ internal sealed class FixedTimeProvider(DateTimeOffset now) : TimeProvider
 }
 
 /// <summary>
+/// QA-05: the clock of the strategy schedule and of the journal in the harness — simulator time, not the wall clock, so
+/// a run gives the same result however fast the machine is: the timestamp is the frame count in microseconds of simulator
+/// time (<see cref="RaceSimulator.Hz"/> frames a second), the date is <paramref name="start"/> plus that time.
+/// </summary>
+internal sealed class SimClock(Func<long> frames, DateTimeOffset start) : TimeProvider
+{
+    public const long Frequency = 1_000_000;
+
+    public override long TimestampFrequency => Frequency;
+    public override long GetTimestamp() => (long)Math.Round(frames() * (Frequency / RaceSimulator.Hz));
+    public override DateTimeOffset GetUtcNow() => start + TimeSpan.FromSeconds(frames() / RaceSimulator.Hz);
+    public override TimeZoneInfo LocalTimeZone => TimeZoneInfo.Utc;
+}
+
+/// <summary>What the pipeline adds for the window mode (QA-05); all off by default (QA-13 and UI-04 use none).</summary>
+internal sealed record PipelineOptions
+{
+    /// <summary>The strategy engine of MATH-02 on the <see cref="SimClock"/>, stepped every <see cref="StrategyEverySeconds"/>.</summary>
+    public bool Strategy { get; init; }
+
+    /// <summary>Simulator seconds between strategy steps inside a run (the app's 1 Hz tick costs too much over 24 h).</summary>
+    public double StrategyEverySeconds { get; init; } = 30;
+
+    /// <summary>The history gets the live sample, so the router assigns OwnEntryId from PlayerCarIdx (DL-042), as in the host.</summary>
+    public bool AutoOwnEntry { get; init; }
+
+    /// <summary>History space of the stamp: Simulation (never written) or Live (the journal writes it, D-13).</summary>
+    public HistorySpace Space { get; init; } = HistorySpace.Simulation;
+
+    /// <summary>The journal of the live history (HIST-06) on the pipeline's clock; null — none, as in QA-13.</summary>
+    public Func<TimeProvider, HistoryJournalOptions>? Journal { get; init; }
+}
+
+/// <summary>
+/// QA-05: journal segment files of the recording scenes kept in memory, never on a disk (the manifests go to the run's
+/// temporary folder). <see cref="Failing"/> makes every open, write and flush fail like a full disk (06 §14.3).
+/// </summary>
+internal sealed class HarnessJournalFiles
+{
+    public bool Failing { get; set; }
+    public int Opened { get; private set; }
+    public long BytesWritten { get; private set; }
+
+    public IJournalFile Open(string path)
+    {
+        if (Failing) throw new IOException("There is not enough space on the disk (harness).");
+        Opened++;
+        return new MemoryFile(this);
+    }
+
+    private sealed class MemoryFile(HarnessJournalFiles owner) : IJournalFile
+    {
+        private long _length;
+
+        public long Length => _length;
+
+        public void Write(ReadOnlySpan<byte> bytes)
+        {
+            if (owner.Failing) throw new IOException("There is not enough space on the disk (harness).");
+            _length += bytes.Length;
+            owner.BytesWritten += bytes.Length;
+        }
+
+        public void FlushToDisk()
+        {
+            if (owner.Failing) throw new IOException("There is not enough space on the disk (harness).");
+        }
+
+        public void Dispose() { }
+    }
+}
+
+/// <summary>
+/// QA-05 (01 §3.4): the default folders of the stores replaced by one temporary folder for a harness run — the technique
+/// of the phase 2 harness (<c>ScenarioScreenshots.CaptureHubPages</c>) — so nothing of the user's is read or written even
+/// by a code path that falls back to a default: <see cref="TrackMapStore.DefaultDirectory"/>,
+/// <see cref="RefuelRateStore.DefaultDirectory"/>, <see cref="TelemetryRecorder.DefaultDirectory"/> and the live history
+/// folder of the host (<see cref="RaceControlHost.DefaultJournalRoot"/>). <see cref="Dispose"/> restores the previous values
+/// and deletes the folder. Process-wide: one run at a time.
+/// </summary>
+internal sealed class HarnessDirectories : IDisposable
+{
+    private readonly string _maps, _refuel, _recordings, _journal;
+    private bool _disposed;
+
+    private HarnessDirectories(string root)
+    {
+        Root = root;
+        _maps = TrackMapStore.DefaultDirectory;
+        _refuel = RefuelRateStore.DefaultDirectory;
+        _recordings = TelemetryRecorder.DefaultDirectory;
+        _journal = RaceControlHost.DefaultJournalRoot;
+        TrackMapStore.DefaultDirectory = Path.Combine(root, "trackmaps");
+        RefuelRateStore.DefaultDirectory = Path.Combine(root, "appdata");
+        TelemetryRecorder.DefaultDirectory = Path.Combine(root, "recordings");
+        RaceControlHost.DefaultJournalRoot = Path.Combine(root, "live");
+    }
+
+    /// <summary>The temporary folder of the run (under %TEMP%\ApexHUD.VisualTest).</summary>
+    public string Root { get; }
+
+    public static HarnessDirectories Redirect(string tag)
+    {
+        string root = Path.Combine(Path.GetTempPath(), "ApexHUD.VisualTest", $"{tag}-{Environment.ProcessId}-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(root);
+        return new HarnessDirectories(root);
+    }
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        TrackMapStore.DefaultDirectory = _maps;
+        RefuelRateStore.DefaultDirectory = _refuel;
+        TelemetryRecorder.DefaultDirectory = _recordings;
+        RaceControlHost.DefaultJournalRoot = _journal;
+        try { Directory.Delete(Root, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+    }
+}
+
+/// <summary>
 /// The phase 3 data path of the harness, deterministic and on the caller's thread: simulator frames at 60 Hz →
 /// <see cref="SnapshotBuilder.Build"/> with <see cref="BuildOptions.EmitRaceEvents"/> (default heavy interval of the app)
 /// → drafts and gaps into the <see cref="RaceEventChannel"/> with the service's stamp (the static parts of
@@ -261,7 +503,10 @@ internal sealed class FixedTimeProvider(DateTimeOffset now) : TimeProvider
 /// processed synchronously (its thread is never started) → <see cref="RaceControlComposer"/>. What the service does on an
 /// outage is mirrored: a frozen source turns the live sample Stale after <see cref="StaleAfterSeconds"/>, an exited one
 /// Lost; the first frame after it closes the gap (SourceStale, or Reconnect with a new connection id).
-/// No strategy engine (INT-01 wires it): strategy columns stay «—».
+/// Without <see cref="PipelineOptions.Strategy"/> there is no strategy engine (QA-13): strategy columns stay «—». With it
+/// (QA-05) the <see cref="StrategyEngine"/> of MATH-02 runs on the caller's thread on a <see cref="SimClock"/> (its own
+/// debounce and minimum interval decide when it computes, 05 §8), stepped every
+/// <see cref="PipelineOptions.StrategyEverySeconds"/> of simulator time and before a scene frame (<see cref="Frame"/>).
 /// </summary>
 internal sealed class RaceControlPipeline : IDisposable
 {
@@ -273,6 +518,9 @@ internal sealed class RaceControlPipeline : IDisposable
     private readonly BuildOptions _opt = new() { EmitRaceEvents = true };
     private readonly RaceEventChannel _channel = new();
     private readonly RaceControlComposer _composer = new();
+    private readonly PipelineOptions _options;
+    private readonly StrategyEngine? _strategy;
+    private readonly long _strategyEvery;
     private long _frames;
     private int _connection = 1;
     private LiveRaceSample? _sample, _lastBuilderSample;
@@ -281,23 +529,49 @@ internal sealed class RaceControlPipeline : IDisposable
     private bool _outageStale, _outageLost, _exited;
     private double _frozenSince = double.NaN;
 
-    public RaceControlPipeline(string scenarioId)
+    public RaceControlPipeline(string scenarioId) : this(scenarioId, null) { }
+
+    public RaceControlPipeline(string scenarioId, PipelineOptions? options)
     {
+        _options = options ?? new PipelineOptions();
         var def = scenarioId.StartsWith("SC-", StringComparison.Ordinal) ? EnduranceScenarios.Get(scenarioId) : ScenarioLibrary.Create(scenarioId);
         ScenarioId = scenarioId;
         Sim = def.Create();
-        History = new HistoryEngine(_channel, new HistoryEngineOptions { OnFault = (m, ex) => Faults.Add(m + ": " + ex.Message) });
+        Clock = new SimClock(() => _frames, CaptureContext.FixedWallClock);
+        var live = new LiveView(this);
+        History = new HistoryEngine(_channel, new HistoryEngineOptions
+        {
+            OnFault = (m, ex) => Faults.Add(m + ": " + ex.Message),
+            LiveSample = _options.AutoOwnEntry ? live : null,
+            Journal = _options.Journal?.Invoke(Clock),
+        });
+        if (_options.Strategy)
+        {
+            _strategy = new StrategyEngine(History, live, StrategySettings.Default, Clock, logError: (m, ex) => Faults.Add("strategy: " + m + ": " + ex.Message));
+            _strategyEvery = Math.Max(1, (long)Math.Round(_options.StrategyEverySeconds * RaceSimulator.Hz));
+        }
         _channel.BeginGeneration(Generation);
     }
 
     public string ScenarioId { get; }
     public RaceSimulator Sim { get; }
     public HistoryEngine History { get; }
+
+    /// <summary>The strategy engine (null without <see cref="PipelineOptions.Strategy"/>).</summary>
+    public StrategyEngine? Strategy => _strategy;
+
+    /// <summary>Simulator time as a <see cref="TimeProvider"/> (strategy schedule, journal).</summary>
+    public SimClock Clock { get; }
+
+    public HistorySpace Space => _options.Space;
     public List<string> Faults { get; } = new();
     public double SimSeconds => _frames / RaceSimulator.Hz;
     public long Frames => _frames;
     public LiveRaceSample? Sample => _sample;
     public ulong ChannelDropped => _channel.DroppedTotal;
+
+    /// <summary>Runs <paramref name="frames"/> more simulator frames (the UI load of PERF-03 steps one at a time).</summary>
+    public void Advance(int frames) => RunTo((_frames + frames) / RaceSimulator.Hz);
 
     /// <summary>
     /// Runs to <paramref name="seconds"/> of simulator time, or until <paramref name="until"/> holds for a frame composed
@@ -311,6 +585,11 @@ internal sealed class RaceControlPipeline : IDisposable
         {
             Step();
             if (_frames % 15 == 0 || _channel.Count > _channel.Capacity / 4) Drain();
+            if (_strategy != null && _frames % _strategyEvery == 0)
+            {
+                Drain();
+                _strategy.Step();
+            }
             if (until != null && _frames % every == 0)
             {
                 Drain();
@@ -338,6 +617,9 @@ internal sealed class RaceControlPipeline : IDisposable
     /// <summary>Simulator time at which the own entry was picked; null while it is not.</summary>
     public double? OwnPickedAt { get; private set; }
 
+    /// <summary>The harness picked the own entry with the user command <see cref="SetOwnEntry"/> (false: the router did, DL-042).</summary>
+    public bool OwnPickedByCommand { get; private set; }
+
     private void TryPickOwnEntry()
     {
         var h = History.Current;
@@ -348,14 +630,36 @@ internal sealed class RaceControlPipeline : IDisposable
             if (e == null || e.Identity.CarIdx != Sim.PlayerIdx || e.Identity.IsSpectator || e.Identity.IsPaceCar) continue;
             if (!History.TryEnqueue(new SetOwnEntry(e.EntryId))) return;
             for (int guard = 0; guard < 100_000 && History.ProcessAvailable(); guard++) { }
-            if (History.Current?.OwnEntryId == e.EntryId) OwnPickedAt = SimSeconds;
+            if (History.Current?.OwnEntryId == e.EntryId)
+            {
+                OwnPickedAt = SimSeconds;
+                OwnPickedByCommand = true;
+            }
             return;
         }
     }
 
-    public RaceControlFrame Compose() => _composer.Compose(_sample, History.Current, null, History.Version);
+    /// <summary>A frame of the history and the strategy as they are now (no strategy step: cheap, for run conditions).</summary>
+    public RaceControlFrame Compose() => _composer.Compose(_sample, History.Current, _strategy?.Current, History.Version);
 
-    private RaceEventSource Stamp => new(Generation, _connection, 0, HistorySpace.Simulation, ReplayMode.NotReplay);
+    /// <summary>
+    /// The frame of a scene: the channel drained and, with the strategy, one strategy step first (it computes when its
+    /// schedule allows: at most once a second of simulator time, 05 §8), then <see cref="Compose"/>.
+    /// </summary>
+    public RaceControlFrame Frame()
+    {
+        Drain();
+        _strategy?.Step();
+        return Compose();
+    }
+
+    private RaceEventSource Stamp => new(Generation, _connection, 0, _options.Space, ReplayMode.NotReplay);
+
+    /// <summary>The live sample slot as the host gives it to the history and the strategy (05 §2).</summary>
+    private sealed class LiveView(RaceControlPipeline owner) : ILiveRaceSampleView
+    {
+        public LiveRaceSample? Current => owner._sample;
+    }
 
     private void Step()
     {
@@ -439,6 +743,7 @@ internal sealed class RaceControlPipeline : IDisposable
 
     public void Dispose()
     {
+        _strategy?.Dispose();
         History.Dispose();
         _channel.Dispose();
     }
@@ -458,15 +763,16 @@ internal sealed class CaptureStage : IDisposable
     private HwndSource? _source;
     private Border? _host;
 
+    /// <summary>The UI clock of the views in the harness (freeze, focus holds, S-01 ages): fixed.</summary>
+    public static readonly TimeSpan UiClock = TimeSpan.FromHours(1);
+
     public CaptureStage(CaptureSize size, DensityMode density, WorkspaceId workspace, IRaceCommandSink sink, TrackMapStore maps)
     {
         _size = size;
-        var monitor = new MonitorInfo("CAPTURE", new Rect(0, 0, size.DipWidth, size.DipHeight), new Rect(0, 0, size.DipWidth, size.DipHeight),
-            true, size.PixelWidth, size.PixelHeight);
         Shell = new ShellViewModel(workspace, density);
-        Window = new RaceControlWindow(Shell, () => null, null, _ => [monitor]);
+        Window = new RaceControlWindow(Shell, () => null, null, _ => [MonitorOf(size)]);
         PitWall = new PitWallViewModel(sink, new FixedTimeProvider(CaptureContext.FixedWallClock), zone: TimeZoneInfo.Utc);
-        var uiClock = TimeSpan.FromHours(1);
+        var uiClock = UiClock;
 
         // The registration INT-01 will do in RaceControlHost (05 §12): the same three calls
         Window.SetSectionView(SectionId.LiveTiming, () => new LiveTimingView(Window.Shell, sink, clock: () => uiClock));
@@ -474,10 +780,58 @@ internal sealed class CaptureStage : IDisposable
         Charts = RaceChartViews.Register(Window, maps);
     }
 
+    private CaptureStage(CaptureSize size, RaceControlSettings settings, IRaceCommandSink sink, TrackMapStore maps)
+    {
+        _size = size;
+        Settings = settings;
+        // As RaceControlWindowFactory.Create (INT-01): the shell from the settings, Pit Wall, the Strategist workspace with one
+        // ChartWorkspace, the track maps and the UI clock, the recording status with its switch on the command path. The
+        // placement callbacks are not wired: nothing of the user's is read or saved.
+        Shell = settings.CreateShell();
+        Window = new RaceControlWindow(Shell, () => null, null, _ => [MonitorOf(size)]);
+        PitWall = new PitWallViewModel(sink, new FixedTimeProvider(CaptureContext.FixedWallClock), zone: TimeZoneInfo.Utc);
+        PitWallView.Register(Window, PitWall);
+        Charts = new ChartWorkspace();
+        Focus = StrategistWorkspace.Register(Window, Charts, sink, maps, () => UiClock);
+        Recording = RecordingStatusPanel.Install(Window, sink, settings);
+    }
+
+    /// <summary>
+    /// QA-05: the whole window as the host builds it (<c>RaceControlWindowFactory.Create</c>, INT-01) for <paramref name="view"/>:
+    /// workspace, density, UI scale and recording setting go through <see cref="RaceControlSettings"/>.
+    /// </summary>
+    public static CaptureStage ForWindow(ViewSpec view, IRaceCommandSink sink, TrackMapStore maps)
+    {
+        var settings = new RaceControlSettings
+        {
+            WorkspaceId = view.Workspace,
+            DensityMode = view.Density,
+            UiScale = view.UiScale,
+            HistoryRecordingMode = view.Recording,
+        };
+        return new CaptureStage(view.Size, settings, sink, maps);
+    }
+
+    /// <summary>The fake monitor of the scene: its size in DIP, whatever the screens of this machine are (DL-024).</summary>
+    private static MonitorInfo MonitorOf(CaptureSize size) =>
+        new("CAPTURE", new Rect(0, 0, size.DipWidth, size.DipHeight), new Rect(0, 0, size.DipWidth, size.DipHeight), true, size.PixelWidth, size.PixelHeight);
+
     public RaceControlWindow Window { get; }
     public ShellViewModel Shell { get; }
     public PitWallViewModel PitWall { get; }
     public ChartWorkspace Charts { get; }
+
+    /// <summary>QA-05 window: the settings the shell was made from; null for the sections stage.</summary>
+    public RaceControlSettings? Settings { get; }
+
+    /// <summary>QA-05 window: the focus of UI-04 (S-01 in the strip); null for the sections stage.</summary>
+    public TeamFocus? Focus { get; }
+
+    /// <summary>QA-05 window: the recording status of UI-09 in the status line; null for the sections stage.</summary>
+    public RecordingStatusPanel? Recording { get; }
+
+    /// <summary>The scene size.</summary>
+    public CaptureSize Size => _size;
 
     /// <summary>The container laid out at the scene size (the "window client area" of the image).</summary>
     public FrameworkElement Host => _host ?? throw new InvalidOperationException("not attached");
@@ -614,23 +968,28 @@ internal static class Scenes
         public bool TryEnqueue(RaceCommand command) => false;
     }
 
-    private sealed record StateCheck(string What, Func<CaptureStage, bool> Ok, Func<CaptureStage, string> Observed);
+    internal sealed record StateCheck(string What, Func<CaptureStage, bool> Ok, Func<CaptureStage, string> Observed);
 
-    private static StateCheck State(string what, Func<CaptureStage, bool> ok, Func<CaptureStage, string> observed) => new(what, ok, observed);
+    internal static StateCheck State(string what, Func<CaptureStage, bool> ok, Func<CaptureStage, string> observed) => new(what, ok, observed);
 
     /// <summary>Draws one scene and writes its checks. Returns false when the scene was skipped by the filter.</summary>
-    private static bool Shot(CaptureContext ctx, string name, string description, RaceControlPipeline? p, RaceControlFrame? frame,
-        CaptureSize size, DensityMode density, WorkspaceId workspace, Action<CaptureStage>? setup = null, params StateCheck[] states)
+    internal static bool Shot(CaptureContext ctx, string name, string description, RaceControlPipeline? p, RaceControlFrame? frame,
+        CaptureSize size, DensityMode density, WorkspaceId workspace, Action<CaptureStage>? setup = null, params StateCheck[] states) =>
+        Shot(ctx, name, description, p, frame, new ViewSpec(size, density, workspace), setup, states);
+
+    /// <summary>Draws one scene of <paramref name="view"/> and writes its checks. False when the filter skipped it.</summary>
+    internal static bool Shot(CaptureContext ctx, string name, string description, RaceControlPipeline? p, RaceControlFrame? frame,
+        ViewSpec view, Action<CaptureStage>? setup = null, params StateCheck[] states)
     {
         if (!ctx.Wants(name)) return false;
         var r = ctx.Report;
         r.Line("SCENE " + name + " — " + description);
-        r.Line(string.Create(CultureInfo.InvariantCulture,
-            $"  data: {(p == null ? "none (no race)" : $"{p.ScenarioId} «{p.Sim.GetType().Name}» at {p.SimSeconds:0} s simulator time, session time {frame?.SessionTime:0.0} s, frame #{frame?.FrameSeq}, history v{frame?.HistoryVersion}, {frame?.Rows.Length} rows, our team {(p.OwnPickedAt is { } t ? $"#{frame?.History?.EntryAt(frame.History.OwnEntryId ?? -1)?.Identity.CarNumber} picked by the user command SetOwnEntry at {t:0.0} s" : "not picked")}")}"));
-        r.Line("  view: " + Workspaces.Get(workspace).Title + " · " + density + " · " + size);
+        r.Line("  data: " + DataLine(p, frame));
+        if (ctx.Mode == CaptureMode.Window && p != null && frame != null) r.Line("  strategy: " + StrategyLine(frame));
+        r.Line("  view: " + view);
         if (p != null && frame != null) ctx.EnsureTrackMap(p, frame);
 
-        using var stage = new CaptureStage(size, density, workspace, p?.History ?? (IRaceCommandSink)new NoHistory(), ctx.Maps);
+        using var stage = ctx.Stage(view, p?.History ?? (IRaceCommandSink)new NoHistory());
         stage.Attach(frame);
         if (setup != null)
         {
@@ -638,8 +997,9 @@ internal static class Scenes
             stage.Settle();
         }
         var image = stage.Render();
-        string file = Path.Combine(ctx.OutputDir, "rc-" + name + ".png");
+        string file = Path.Combine(ctx.OutputDir, ctx.FilePrefix + name + ".png");
         CaptureStage.Save(image, file);
+        var size = view.Size;
 
         r.Check(image.PixelWidth == size.PixelWidth && image.PixelHeight == size.PixelHeight
                 && Math.Abs(stage.Host.ActualWidth - size.DipWidth) < 0.01 && Math.Abs(stage.Host.ActualHeight - size.DipHeight) < 0.01,
@@ -678,24 +1038,49 @@ internal static class Scenes
         var trimmed = findings.Where(f => f.Kind == LayoutFindingKind.TrimmedText).ToList();
         if (trimmed.Count > 0)
             r.Warn("text cut with «…» by design (" + trimmed.Count + ")", string.Join(" | ", trimmed.Take(8).Select(f => f.Where + " " + f.Detail)));
+        if (ctx.Mode == CaptureMode.Window) WindowScenes.Checks(ctx, stage, view, frame);
         r.Line("");
         return true;
     }
 
-    private static void Report(CaptureReport r, IReadOnlyList<LayoutFinding> all, LayoutFindingKind kind, string what)
+    private static string DataLine(RaceControlPipeline? p, RaceControlFrame? frame)
+    {
+        if (p == null) return "none (no race)";
+        string own = frame?.History?.OwnEntryId is { } id
+            ? "#" + frame.History.EntryAt(id)?.Identity.CarNumber + (p.OwnPickedByCommand
+                ? string.Create(CultureInfo.InvariantCulture, $" picked by the user command SetOwnEntry at {p.OwnPickedAt:0.0} s")
+                : " assigned automatically from PlayerCarIdx (OwnEntryAssigned, DL-042)")
+            : "not known";
+        return string.Create(CultureInfo.InvariantCulture,
+            $"{p.ScenarioId} «{p.Sim.GetType().Name}» at {p.SimSeconds:0} s simulator time, space {p.Space}, session time {frame?.SessionTime:0.0} s, frame #{frame?.FrameSeq}, history v{frame?.HistoryVersion}, {frame?.Rows.Length} rows, our team {own}");
+    }
+
+    private static string StrategyLine(RaceControlFrame f)
+    {
+        if (f.Strategy is not { } s) return "no snapshot yet";
+        int entries = s.Entries.Count(e => e != null), net = s.Entries.Count(e => e is { NetPosition.IsKnown: true });
+        int alerts = f.Alerts.IsDefault ? 0 : f.Alerts.Length;
+        return string.Create(CultureInfo.InvariantCulture,
+            $"v{f.StrategyVersion} at session time {s.SessionTime:0.0} s{(s.IsStale ? " (stale)" : "")}, {entries} entries, net position known for {net}, {alerts} alert(s)");
+    }
+
+    internal static void Report(CaptureReport r, IReadOnlyList<LayoutFinding> all, LayoutFindingKind kind, string what)
     {
         var list = all.Where(f => f.Kind == kind).ToList();
         r.Check(list.Count == 0, what, list.Count == 0 ? "none found" :
             list.Count + ": " + string.Join(" | ", list.Take(8).Select(f => f.Where + " " + f.Detail)) + (list.Count > 8 ? " | …" : ""));
     }
 
-    private static bool AnyText(CaptureStage s, string text) =>
+    /// <summary>The freshness text of the status line: the S-01 chip in the whole window (UI-04), the shell's chip otherwise.</summary>
+    internal static string StatusText(CaptureStage s) => s.Focus?.Overview is { } overview ? overview.ViewModel.Freshness : s.Window.StatusChipText.Text;
+
+    internal static bool AnyText(CaptureStage s, string text) =>
         s.Find<TextBlock>().Any(t => t.Text.Contains(text, StringComparison.Ordinal));
 
     // ---------------------------------------------------------------- scenes
 
     /// <summary>10 §10: no race — the empty state, no zeros.</summary>
-    private static void Empty(CaptureContext ctx)
+    internal static void Empty(CaptureContext ctx)
     {
         Shot(ctx, "empty-no-race", "пустое состояние: нет гонки (12 §8)", null, null, FullHd, DensityMode.Comfortable, WorkspaceId.Strategist, null,
             State("empty state «Нет гонки» shown", s => s.Window.EmptyState.Visibility == Visibility.Visible && s.Window.EmptyStateTitle.Text == ShellViewModel.NoRaceTitle,
@@ -703,22 +1088,22 @@ internal static class Scenes
     }
 
     /// <summary>12 §8 «качество данных: устарело, потеряно, разрыв истории» on SC-10 (exit 40–50 s, freeze 80–100 s).</summary>
-    private static void Quality(CaptureContext ctx)
+    internal static void Quality(CaptureContext ctx)
     {
         if (!ctx.WantsAny("quality-")) return;
-        using var p = new RaceControlPipeline("SC-10");
+        using var p = ctx.Pipeline("SC-10");
         p.RunTo(45);
-        var lost = p.Compose();
+        var lost = p.Frame();
         Shot(ctx, "quality-lost", "источник потерян: iRacing закрыт (SC-10, 40–50 с)", p, lost, FullHd, DensityMode.Comfortable, WorkspaceId.Strategist, null,
             State("data freshness Lost", _ => lost.Summary.DataFreshness == Freshness.Lost, _ => lost.Summary.DataFreshness.ToString()),
-            State("status strip says the data are lost", s => s.Window.StatusChipText.Text.Length > 0, s => s.Window.StatusChipText.Text));
+            State("status strip says the data are lost", s => StatusText(s).Length > 0, StatusText));
         p.RunTo(95);
-        var stale = p.Compose();
+        var stale = p.Frame();
         Shot(ctx, "quality-stale", "данные устарели: источник завис (SC-10, 80–100 с)", p, stale, FullHd, DensityMode.Comfortable, WorkspaceId.Strategist, null,
             State("data freshness Stale", _ => stale.Summary.DataFreshness == Freshness.Stale, _ => stale.Summary.DataFreshness.ToString()),
-            State("status strip", s => s.Window.StatusChipText.Text.Length > 0, s => s.Window.StatusChipText.Text));
+            State("status strip", s => StatusText(s).Length > 0, StatusText));
         p.RunTo(300);
-        var gaps = p.Compose();
+        var gaps = p.Frame();
         Shot(ctx, "quality-gaps", "разрывы наблюдения в истории после обоих сбоев (SC-10, 300 с)", p, gaps, FullHd, DensityMode.Comfortable, WorkspaceId.Strategist, null,
             State("two observation gaps in the history", _ => gaps.Summary.GapCount >= 2, _ => gaps.Summary.GapCount + " gap(s), freshness " + gaps.Summary.DataFreshness),
             State("rows carry the history-gap warning", _ => gaps.Rows.Any(r => (r.Quality.Warnings & RowWarnings.HistoryGap) != 0),
@@ -727,12 +1112,12 @@ internal static class Scenes
     }
 
     /// <summary>12 §8 «поздний вход с частичной историей» on SC-09 (first frame when the leader is on lap 40).</summary>
-    private static void LateJoin(CaptureContext ctx)
+    internal static void LateJoin(CaptureContext ctx)
     {
         if (!ctx.WantsAny("late-join")) return;
-        using var p = new RaceControlPipeline("SC-09");
+        using var p = ctx.Pipeline("SC-09");
         p.RunTo(900);
-        var f = p.Compose();
+        var f = p.Frame();
         Shot(ctx, "late-join", "поздний вход: история с середины гонки, «≥» и «—» (SC-09)", p, f, FullHd, DensityMode.Comfortable, WorkspaceId.Strategist, null,
             State("coverage starts after the race start", _ => double.IsFinite(f.Summary.CoverageStartSessionTime) && f.Summary.CoverageStartSessionTime > 0,
                 _ => string.Create(CultureInfo.InvariantCulture, $"coverage from {f.Summary.CoverageStartSessionTime:0.0} s")),
@@ -742,16 +1127,16 @@ internal static class Scenes
     }
 
     /// <summary>12 §8 «ручные отметки всех видов» and the Pending mark (10 §5.3) on SC-24 (2-hour team race with stops).</summary>
-    private static void Marks(CaptureContext ctx)
+    internal static void Marks(CaptureContext ctx)
     {
         if (!ctx.WantsAny("mark-", "marks-")) return;
-        using var p = new RaceControlPipeline("SC-24");
+        using var p = ctx.Pipeline("SC-24");
         bool found = p.RunTo(7200, f => f.Queue.Active.Any(c => c.Phase == CardPhase.InStall && !c.HasObservation));
         if (!found)
             ctx.Report.NotRunScene("mark-pending", "SC-24 had no car in its stall before 2 h");
         else
         {
-            var f = p.Compose();
+            var f = p.Frame();
             var card = f.Queue.Active.First(c => c.Phase == CardPhase.InStall && !c.HasObservation);
             var key = new VisitKey(card.EntryId, card.VisitNumber);
             Shot(ctx, "mark-pending", "отметка «4 шины» нажата, история её ещё не применила: Pending «не сохранено»", p, f, FullHd,
@@ -765,9 +1150,9 @@ internal static class Scenes
                 State("the mark is shown as Pending (unsaved)", s => PitWallViewModel.SaveOf(s.PitWall.ObservationOf(key)) == SaveSign.Pending,
                     s => PitWallViewModel.SaveOf(s.PitWall.ObservationOf(key)).ToString()),
                 State("the caption says it is not saved", s => AnyText(s, "не сохранено"), s => AnyText(s, "не сохранено") ? "«не сохранено …» on screen" : "caption not found"));
-            p.Drain(); // the history applies it: memory only (HIST-03 keeps no journal yet)
-            var applied = p.Compose();
-            Shot(ctx, "mark-memory-only", "та же отметка после применения историей: только в памяти (журнал — HIST-06)", p, applied, FullHd,
+            p.Drain(); // the history applies it: memory only — the Simulation space is never written (D-13)
+            var applied = p.Frame();
+            Shot(ctx, "mark-memory-only", "та же отметка после применения историей: только в памяти (пространство Simulation не пишется, D-13)", p, applied, FullHd,
                 DensityMode.Comfortable, WorkspaceId.PitWall, null,
                 State("the history holds the mark", _ => applied.Observations.Any(o => o.EntryId == key.EntryId && o.VisitNumber == key.VisitNumber),
                     _ => applied.Observations.Length + " observation(s)"));
@@ -775,7 +1160,7 @@ internal static class Scenes
 
         if (!ctx.WantsAny("marks-all")) return;
         p.RunTo(5400);
-        var before = p.Compose();
+        var before = p.Frame();
         var sequences = new (string Kinds, int[] Digits)[]
         {
             ("4 шины + заправка + пилот", [2, 6, 7]),
@@ -788,7 +1173,7 @@ internal static class Scenes
         };
         // The marks go through the Pit Wall view-model of a stage (the user's path), then the history applies them
         List<VisitKey> marked = new();
-        using (var input = new CaptureStage(FullHd, DensityMode.Comfortable, WorkspaceId.PitWall, p.History, ctx.Maps))
+        using (var input = ctx.Stage(new ViewSpec(FullHd, DensityMode.Comfortable, WorkspaceId.PitWall), p.History))
         {
             input.Attach(before);
             input.PitWall.Filter = VisitFilter.All;
@@ -805,7 +1190,7 @@ internal static class Scenes
             }
         }
         p.Drain();
-        var after = p.Compose();
+        var after = p.Frame();
         var kinds = after.Observations.Where(o => !o.Retracted).Aggregate(ObservationKindSet.None, (k, o) => k | o.Marks.Kinds);
         Shot(ctx, "marks-all-kinds", "ручные отметки всех видов PW-01…PW-10 в истории визитов (SC-24, 1.5 ч)", p, after, FullHd,
             DensityMode.Comfortable, WorkspaceId.PitWall, null,
@@ -828,13 +1213,13 @@ internal static class Scenes
     /// SC-14 (24 h, 60 cars, 3 classes — the scenario of 10 §8): early «—», the queue with «ещё N», the Strategist at
     /// every size and density, the other workspaces, maximized charts at 2 h, and the stint timeline of the full 24 h.
     /// </summary>
-    private static void Endurance(CaptureContext ctx)
+    internal static void Endurance(CaptureContext ctx)
     {
         if (!ctx.WantsAny("no-data", "pitwall", "strategist", "timing", "analysis", "engineer", "maximized", "stints-24h")) return;
-        using var p = new RaceControlPipeline("SC-14");
+        using var p = ctx.Pipeline("SC-14");
         var sw = Stopwatch.StartNew();
         p.RunTo(20);
-        var early = p.Compose();
+        var early = p.Frame();
         Shot(ctx, "no-data-start", "данных ещё нет: первые 20 с гонки, «—» вместо нулей", p, early, FullHd, DensityMode.Comfortable, WorkspaceId.Strategist, null,
             State("no row has a last lap yet (shown «—»)", _ => early.Rows.Length > 0 && early.Rows.All(r => !r.LastLap.IsKnown),
                 _ => early.Rows.Count(r => r.LastLap.IsKnown) + " of " + early.Rows.Length + " rows with a last lap"));
@@ -845,20 +1230,29 @@ internal static class Scenes
             if (!queue) ctx.Report.NotRunScene("pitwall-queue-more", "SC-14 had no moment with three active cards and more before 2 h");
             else
             {
-                var q = p.Compose();
+                var q = p.Frame();
                 Shot(ctx, "pitwall-queue-more", "Pit Wall: очередь из трёх машин и «ещё N» (SC-14)", p, q, FullHd, DensityMode.Comfortable, WorkspaceId.PitWall, null,
                     State("three cards and «ещё N»", s => s.PitWall.Cards.Count == 3 && s.PitWall.HasMore, s => s.PitWall.Cards.Count + " cards, «" + s.PitWall.MoreText + "»"));
             }
         }
 
         p.RunTo(7200);
-        var h2 = p.Compose();
+        var h2 = p.Frame();
         ctx.Report.Line(string.Create(CultureInfo.InvariantCulture, $"(SC-14 to 2 h: {sw.Elapsed.TotalSeconds:0} s wall time, channel losses {p.ChannelDropped}, history faults {p.Faults.Count})"));
         ctx.Report.Line("");
-        foreach (var size in DensitySizes)
-            foreach (var density in new[] { DensityMode.Compact, DensityMode.Comfortable, DensityMode.Large })
-                Shot(ctx, $"strategist-{size.Label}-{density.ToString().ToLowerInvariant()}", "Стратег, SC-14 на 2 ч", p, h2, size, density, WorkspaceId.Strategist);
-        Shot(ctx, "strategist-3440x1440-comfortable", "Стратег на 3440 × 1440 (12 §8)", p, h2, UltraWide, DensityMode.Comfortable, WorkspaceId.Strategist);
+        if (ctx.Mode == CaptureMode.Window)
+        {
+            // QA-05: 12 §8, 10 §12, UX-17 — every size and density, 150 % both ways, the maximized window of UX-01
+            foreach (var (name, view, what) in WindowScenes.StrategistViews)
+                Shot(ctx, name, "Стратег, SC-14 на 2 ч · " + what, p, h2, view);
+        }
+        else
+        {
+            foreach (var size in DensitySizes)
+                foreach (var density in new[] { DensityMode.Compact, DensityMode.Comfortable, DensityMode.Large })
+                    Shot(ctx, $"strategist-{size.Label}-{density.ToString().ToLowerInvariant()}", "Стратег, SC-14 на 2 ч", p, h2, size, density, WorkspaceId.Strategist);
+            Shot(ctx, "strategist-3440x1440-comfortable", "Стратег на 3440 × 1440 (12 §8)", p, h2, UltraWide, DensityMode.Comfortable, WorkspaceId.Strategist);
+        }
         Shot(ctx, "strategist-map", "Стратег, вкладка «Карта» в панели графиков", p, h2, FullHd, DensityMode.Comfortable, WorkspaceId.Strategist,
             s => s.Shell.ActivateTab("strategist.charts", SectionId.TrackMap),
             State("the map loaded the stored outline", s => s.Find<RaceTrackMapView>().Any(v => v.ViewModel.State == MapState.Ready),
@@ -883,7 +1277,7 @@ internal static class Scenes
 
         if (!ctx.WantsAny("stints-24h")) return;
         p.RunTo(24 * 3600);
-        var d24 = p.Compose();
+        var d24 = p.Frame();
         ctx.Report.Line(string.Create(CultureInfo.InvariantCulture, $"(SC-14 to 24 h: {sw.Elapsed.TotalSeconds:0} s wall time, channel losses {p.ChannelDropped}, history faults {p.Faults.Count})"));
         ctx.Report.Line("");
         Shot(ctx, "stints-24h", "Stint Timeline 24 ч: вся гонка (диапазон «Гонка»), Анализ", p, d24, FullHd, DensityMode.Comfortable, WorkspaceId.Analysis,
@@ -899,7 +1293,7 @@ internal static class Scenes
     }
 
     /// <summary>Scenes of 12 §8 the current code cannot show, with the task that brings them.</summary>
-    private static void NotRunYet(CaptureContext ctx)
+    internal static void NotRunYet(CaptureContext ctx)
     {
         var r = ctx.Report;
         if (ctx.Wants("mark-failed"))
@@ -908,6 +1302,543 @@ internal static class Scenes
             r.NotRunScene("recording-status", "статус записи истории в окне — UI-09 (строка состояния записи); в коде нет вида, а RaceControlFrame.Recording всегда Off без журнала HIST-06");
         if (ctx.Wants("strategy"))
             r.NotRunScene("strategy", "S-03 «Стратегия» и S-01 «Обзор гонки» — UI-04; Net и прогнозы стратегии — движок MATH-02 подключает хост INT-01: колонки стратегии показывают «—»");
+    }
+}
+
+/// <summary>
+/// QA-05: the scenes of 12 §8 in the whole window. The groups of QA-13 run again in <see cref="CaptureMode.Window"/>
+/// (the real registration, the strategy, the automatic own entry), plus the recording status with an unsaved mark
+/// (<see cref="Recording"/>) and the Strategist at every size and density of 12 §8 and 10 §12
+/// (<see cref="StrategistViews"/>). Every scene gets the window checks (<see cref="Checks"/>).
+/// </summary>
+internal static class WindowScenes
+{
+    public static readonly CaptureSize Uhd = new(3840, 2160);
+
+    /// <summary>1920 × 1080 minus the taskbar and the caption: the maximized window of UX-01 (10 §2.4, ≈ 1001 DIP).</summary>
+    public static readonly CaptureSize FullHdMaximized = new(1920, 1001);
+
+    public static readonly IReadOnlyList<Action<CaptureContext>> All =
+        [Scenes.Empty, Scenes.Quality, Scenes.LateJoin, Scenes.Marks, Recording, Scenes.Endurance];
+
+    /// <summary>
+    /// The Strategist scenes (12 §8, 10 §12, UX-16, UX-17): 1920 × 1080, 2560 × 1440 and 3840 × 2160 in Compact,
+    /// Comfortable and Large; 3840 × 2160 at Windows 150 % in each density (2560 × 1440 DIP at 144 dpi, no system DPI
+    /// change); 3840 × 2160 with the window's own UI scale 150 % (the hint of 10 §12 for 4K at Windows 100 %); 3440 × 1440;
+    /// the maximized 1920 × 1001 of UX-01 in Compact and Comfortable.
+    /// </summary>
+    public static readonly IReadOnlyList<(string Name, ViewSpec View, string What)> StrategistViews = BuildStrategistViews();
+
+    private static List<(string, ViewSpec, string)> BuildStrategistViews()
+    {
+        var list = new List<(string, ViewSpec, string)>();
+        DensityMode[] densities = [DensityMode.Compact, DensityMode.Comfortable, DensityMode.Large];
+        foreach (var size in new[] { Scenes.FullHd, Scenes.Qhd, Uhd })
+            foreach (var d in densities)
+                list.Add(($"strategist-{size.Label}-{Lower(d)}", new ViewSpec(size, d, WorkspaceId.Strategist), "разрешение и плотность (12 §8)"));
+        foreach (var d in densities)
+            list.Add(($"strategist-{Scenes.Uhd150.Label}-{Lower(d)}", new ViewSpec(Scenes.Uhd150, d, WorkspaceId.Strategist), "4K, масштаб Windows 150 %"));
+        list.Add(("strategist-3840x2160-comfortable-ui150", new ViewSpec(Uhd, DensityMode.Comfortable, WorkspaceId.Strategist, UiScale: 150),
+            "4K при Windows 100 %, масштаб окна 150 % (10 §12)"));
+        list.Add(("strategist-3440x1440-comfortable", new ViewSpec(Scenes.UltraWide, DensityMode.Comfortable, WorkspaceId.Strategist), "3440 × 1440 (12 §8)"));
+        foreach (var d in new[] { DensityMode.Compact, DensityMode.Comfortable })
+            list.Add(($"strategist-{FullHdMaximized.Label}-{Lower(d)}", new ViewSpec(FullHdMaximized, d, WorkspaceId.Strategist), "развёрнутое окно 1920 × 1080 (UX-01)"));
+        return list;
+    }
+
+    private static string Lower(DensityMode d) => d.ToString().ToLowerInvariant();
+
+    /// <summary>
+    /// UX-01 (10 §8, AC-UX-01) is a threshold only for the Strategist at 1920 × 1080 fullscreen or maximized (1001 DIP) in
+    /// Compact or Comfortable at 100 %: there a missing answer fails the scene; elsewhere it is listed as a warning.
+    /// </summary>
+    public static bool Ux01Applies(ViewSpec v) =>
+        v.Workspace == WorkspaceId.Strategist && v.Size.PixelWidth == 1920 && v.Size.PixelHeight is 1080 or 1001
+        && v.Size.ScalePercent == 100 && v.UiScale == 100 && v.Density is DensityMode.Compact or DensityMode.Comfortable;
+
+    /// <summary>The window checks of a scene (signs, not acceptance; AGENTS.md §5).</summary>
+    internal static void Checks(CaptureContext ctx, CaptureStage stage, ViewSpec view, RaceControlFrame? frame)
+    {
+        var r = ctx.Report;
+        var text = CaptureChecks.InspectText(stage.Host, out var stats);
+        Scenes.Report(r, text, LayoutFindingKind.ProportionalDigits, "numbers have tabular digits (one advance for 0–9, UX-10)");
+        Scenes.Report(r, text, LayoutFindingKind.SmallText, string.Create(CultureInfo.InvariantCulture,
+            $"text ≥ {CaptureChecks.MinLabelPx:0} px with the UI scale (UX-07)"));
+        r.Line(string.Create(CultureInfo.InvariantCulture,
+            $"           text: {stats.Runs} glyph runs, smallest {stats.MinPx:0.##} px; numbers: {stats.NumericRuns} runs, {stats.DecidedRuns} with two or more different digits checked"));
+
+        var grids = stage.Find<TimingGrid>();
+        if (grids.Count > 0)
+        {
+            var tokens = grids.Select(g => CaptureChecks.GridSizes(g, stage.Host)).ToList();
+            r.Check(tokens.All(t => t.Ok), "Live Timing sizes: data ≥ 12, secondary ≥ 11, captions ≥ 10 px (UX-07, AC-UX-04)",
+                string.Join("; ", tokens.Select(t => t.Text)));
+        }
+
+        var answers = CaptureChecks.Answers(stage.Host);
+        if (view.Workspace == WorkspaceId.Strategist && frame != null)
+        {
+            if (Ux01Applies(view))
+                Scenes.Report(r, answers, LayoutFindingKind.AnswerHidden, "answers Q1–Q8 visible without scrolling (UX-01; Q7 absent in the MVP)");
+            else if (answers.Count > 0)
+                r.Warn("answers Q1–Q8 at this size (UX-01 is measured at 1920 × 1080)", string.Join(" | ", answers.Take(8).Select(f => f.Where + " " + f.Detail)));
+            else
+                r.Line("           answers Q1–Q8 (Q7 absent): all visible without scrolling");
+        }
+
+        var charts = stage.Find<PaceChart>();
+        if (charts.Count > 0)
+        {
+            int max = charts.SelectMany(c => c.DrawnPointCounts).DefaultIfEmpty(0).Max();
+            r.Check(max <= ChartDecimation.MaxPointsPerSeries, "pace chart ≤ 2 000 points per series (B-11)",
+                string.Create(CultureInfo.InvariantCulture, $"largest series {max} points in {charts.Count} chart(s)"));
+        }
+
+        bool strip = stage.Focus?.Overview != null && stage.Recording != null;
+        r.Check(strip, "S-01 and the recording status in the window strip (UI-04, UI-09)",
+            (stage.Focus?.Overview != null ? "S-01 «" + stage.Focus.Overview.ViewModel.Freshness + "»" : "no S-01")
+            + " · " + (stage.Recording != null ? "запись «" + stage.Shell.Recording.StatusText + "»" : "no recording status"));
+    }
+
+    /// <summary>
+    /// 12 §8 «статус записи и несохранённая отметка (Pending, Failed)» on SC-24 in the Live space with the journal of HIST-06
+    /// (recording on, the manifests in the run's temporary folder, segment files in memory): first the journal writes; then
+    /// the «disk» fails (<see cref="HarnessJournalFiles.Failing"/>), a mark is pressed on a car in its stall and the history
+    /// applies it — the mark is Failed and the timeline is memory-only (06 §14.2, §14.3). Nothing is drawn as a mock-up.
+    /// </summary>
+    internal static void Recording(CaptureContext ctx)
+    {
+        if (!ctx.WantsAny("recording-", "mark-failed")) return;
+        var files = new HarnessJournalFiles();
+        string root = Path.Combine(ctx.Scratch ?? Path.Combine(Path.GetTempPath(), "ApexHUD.VisualTest"), "live-" + Guid.NewGuid().ToString("N"));
+        using var p = ctx.Pipeline("SC-24", new PipelineOptions
+        {
+            Space = HistorySpace.Live,
+            Journal = clock => new HistoryJournalOptions
+            {
+                LiveRoot = root,
+                InitialMode = HistoryRecordingMode.LiveRaces,
+                Time = clock,
+                Writer = new JournalWriterOptions { OpenFile = files.Open },
+            },
+        });
+        var full = new ViewSpec(Scenes.FullHd, DensityMode.Comfortable, WorkspaceId.Strategist, Recording: HistoryRecordingMode.LiveRaces);
+        p.RunTo(1800);
+        var on = p.Frame();
+        Scenes.Shot(ctx, "recording-on", "статус записи: запись вкл, журнал пишется (Live, SC-24, 30 мин)", p, on, full, null,
+            Scenes.State("the history records (RecordingState.Recording)", _ => on.Recording.State == RecordingState.Recording,
+                _ => on.Recording.State + " " + on.Recording.MemoryOnlyReason + string.Create(CultureInfo.InvariantCulture, $", journal {files.BytesWritten} bytes in {files.Opened} segment(s)")),
+            Scenes.State("status line «пишется на диск»", s => s.Shell.Recording.StatusText == RecordingStatusViewModel.RecordingText, s => s.Shell.Recording.StatusText),
+            Scenes.State("the switch is on", s => s.Shell.Recording.IsRecordingRequested, s => s.Shell.Recording.RequestedMode.ToString()));
+
+        if (!ctx.WantsAny("mark-failed", "recording-memory-only")) return;
+        bool found = p.RunTo(7200, f => f.Queue.Active.Any(c => c.Phase == CardPhase.InStall && !c.HasObservation));
+        if (!found)
+        {
+            ctx.Report.NotRunScene("mark-failed", "SC-24 had no car in its stall between 30 min and 2 h");
+            return;
+        }
+        var before = p.Frame();
+        var card = before.Queue.Active.First(c => c.Phase == CardPhase.InStall && !c.HasObservation);
+        var key = new VisitKey(card.EntryId, card.VisitNumber);
+        files.Failing = true; // the disk is full from now on
+        using (var input = ctx.Stage(new ViewSpec(Scenes.FullHd, DensityMode.Comfortable, WorkspaceId.PitWall, Recording: HistoryRecordingMode.LiveRaces), p.History))
+        {
+            input.Attach(before);
+            input.PitWall.FocusCard(key);
+            input.PitWall.PressOnCard(key, ObservationKind.FourTyres); // the user's path: the command goes to the history
+        }
+        p.Drain(); // the history applies it, the journal fails to write it
+        var failed = p.Frame();
+        var mark = failed.Observations.FirstOrDefault(o => o.EntryId == key.EntryId && o.VisitNumber == key.VisitNumber);
+        Scenes.Shot(ctx, "mark-failed", "диск отказал: отметка Failed «не сохранено», история только в памяти (06 §14.2, §14.3)", p, failed,
+            full with { Workspace = WorkspaceId.PitWall }, null,
+            Scenes.State("the history holds the mark", _ => mark != null, _ => failed.Observations.Length + " observation(s)"),
+            Scenes.State("the mark is Failed in the history", _ => mark != null && failed.History?.Runtime.DurabilityOf(mark.ObservationId) == DurabilityState.Failed,
+                _ => mark == null ? "no mark" : (failed.History?.Runtime.DurabilityOf(mark.ObservationId).ToString() ?? "no history")),
+            Scenes.State("Pit Wall shows it Failed", s => PitWallViewModel.SaveOf(s.PitWall.ObservationOf(key)) == SaveSign.Failed,
+                s => PitWallViewModel.SaveOf(s.PitWall.ObservationOf(key)).ToString()),
+            Scenes.State("the caption says it is not saved", s => Scenes.AnyText(s, "не сохранено"), s => Scenes.AnyText(s, "не сохранено") ? "«не сохранено …» on screen" : "caption not found"),
+            Scenes.State("the timeline is memory-only with a disk reason", _ => failed.Recording.State == RecordingState.MemoryOnly && failed.Recording.MemoryOnlyReason != MemoryOnlyReason.NotLiveSpace,
+                _ => failed.Recording.State + " " + failed.Recording.MemoryOnlyReason + ", unsaved " + failed.Recording.UnsavedObservations));
+        Scenes.Shot(ctx, "recording-memory-only", "статус записи после отказа диска: «только память · …» и несохранённые отметки (Стратег)", p, failed, full, null,
+            Scenes.State("status line «только память · …»", s => s.Shell.Recording.StatusText.StartsWith(RecordingStatusViewModel.MemoryOnlyPrefix, StringComparison.Ordinal),
+                s => s.Shell.Recording.StatusText),
+            Scenes.State("unsaved marks counted", _ => failed.Recording.UnsavedObservations >= 1, _ => failed.Recording.UnsavedObservations + " unsaved"));
+    }
+}
+
+/// <summary>Counts of <see cref="CaptureChecks.InspectText"/>.</summary>
+public readonly record struct TextStats(int Runs, int NumericRuns, int DecidedRuns, double MinPx);
+
+/// <summary>
+/// QA-05: the window checks of 12 §8 and 10 §8 on what is really drawn — the glyph runs of every visual (TextBlocks,
+/// the cells of the table drawn in <c>OnRender</c>, chart labels):
+/// <list type="bullet">
+/// <item>tabular digits (UX-10, AC-UX-07): in a run that is mostly digits, every digit 0–9 has one advance width;</item>
+/// <item>text size (UX-07, AC-UX-04): every run ≥ 10 px in effective pixels — em size times the scale of the visual
+/// within the window (UI scale 80…200 % included); the table's own tokens: data ≥ 12, secondary ≥ 11, captions ≥ 10;</item>
+/// <item>the answers Q1–Q8 of UX-01 (AC-UX-01): visible, inside the window and their slot, not in a scroll viewer, no
+/// scroll viewer scrolled; Q7 (Advanced) absent.</item>
+/// </list>
+/// Contrast is a unit test of the tokens (ThemeTokenTests, UI-01), not a harness check.
+/// </summary>
+public static class CaptureChecks
+{
+    /// <summary>UX-07 (10 §8): labels ≥ 10 px, secondary ≥ 11 px, data ≥ 12 px at 100 %.</summary>
+    public const double MinLabelPx = 10, MinSecondaryPx = 11, MinDataPx = 12;
+
+    /// <summary>Rounding of em sizes and advances.</summary>
+    public const double SizeTolerance = 0.05, AdvanceToleranceEm = 0.005;
+
+    /// <summary>Whether digit advances (in em) are one width: max − min ≤ <paramref name="toleranceEm"/>.</summary>
+    public static bool AdvancesAreTabular(IReadOnlyCollection<double> advancesEm, double toleranceEm = AdvanceToleranceEm) =>
+        advancesEm.Count == 0 || advancesEm.Max() - advancesEm.Min() <= toleranceEm;
+
+    /// <summary>A run is a number when more than half of its non-space characters are digits.</summary>
+    public static bool LooksNumeric(int digits, int nonSpace) => digits > 0 && digits * 2 > nonSpace;
+
+    /// <summary>Effective pixel size of text of <paramref name="emSize"/> DIP drawn at <paramref name="scale"/>.</summary>
+    public static double EffectivePx(double emSize, double scale) => emSize * scale;
+
+    /// <summary>Whether text of <paramref name="px"/> effective pixels reaches <paramref name="minimum"/>.</summary>
+    public static bool BigEnough(double px, double minimum) => px >= minimum - SizeTolerance;
+
+    /// <summary>Proportional digits and too small text under <paramref name="root"/> (laid out, in a presentation source).</summary>
+    public static IReadOnlyList<LayoutFinding> InspectText(FrameworkElement root, out TextStats stats)
+    {
+        var findings = new List<LayoutFinding>();
+        var acc = new Acc();
+        Walk(root, root, null, findings, acc);
+        stats = new TextStats(acc.Runs, acc.Numeric, acc.Decided, acc.Runs == 0 ? double.NaN : acc.MinPx);
+        return findings;
+    }
+
+    private sealed class Acc
+    {
+        public int Runs, Numeric, Decided;
+        public double MinPx = double.PositiveInfinity;
+    }
+
+    private static void Walk(DependencyObject d, FrameworkElement root, string? slot, List<LayoutFinding> findings, Acc acc)
+    {
+        if (d is UIElement u && !u.IsVisible) return;
+        if (d is FrameworkElement fe && AutomationProperties.GetAutomationId(fe) is { } id && id.StartsWith(LayoutChecks.SlotPrefix, StringComparison.Ordinal))
+            slot = id[LayoutChecks.SlotPrefix.Length..];
+        if (d is Visual v && !ReferenceEquals(v, root) && VisualTreeHelper.GetDrawing(v) is { } drawing)
+        {
+            Matrix toRoot;
+            try { toRoot = v.TransformToAncestor(root) is Transform t ? t.Value : Matrix.Identity; }
+            catch (InvalidOperationException) { toRoot = Matrix.Identity; }
+            var runs = new List<(GlyphRun Run, Matrix M)>();
+            CollectRuns(drawing, Matrix.Identity, runs);
+            double smallest = double.PositiveInfinity;
+            string? smallText = null;
+            foreach (var (run, m) in runs)
+            {
+                acc.Runs++;
+                double px = EffectivePx(run.FontRenderingEmSize, ScaleY(m * toRoot));
+                acc.MinPx = Math.Min(acc.MinPx, px);
+                if (px < smallest) { smallest = px; smallText = TextOf(run); }
+                var (digits, nonSpace, advances, distinct, digitText) = Digits(run);
+                if (!LooksNumeric(digits, nonSpace)) continue;
+                acc.Numeric++;
+                if (distinct < 2) continue;
+                acc.Decided++;
+                if (!AdvancesAreTabular(advances))
+                    findings.Add(new LayoutFinding(LayoutFindingKind.ProportionalDigits, Describe(v, slot), string.Create(CultureInfo.InvariantCulture,
+                        $"«{digitText}» digit advances {advances.Min():0.###}–{advances.Max():0.###} em")));
+            }
+            if (!BigEnough(smallest, MinLabelPx))
+                findings.Add(new LayoutFinding(LayoutFindingKind.SmallText, Describe(v, slot), string.Create(CultureInfo.InvariantCulture,
+                    $"«{smallText}» {smallest:0.##} px < {MinLabelPx:0} px")));
+        }
+        int n = VisualTreeHelper.GetChildrenCount(d);
+        for (int i = 0; i < n; i++) Walk(VisualTreeHelper.GetChild(d, i), root, slot, findings, acc);
+    }
+
+    /// <summary>Every glyph run of a drawing with the transform of the drawing groups around it.</summary>
+    public static void CollectRuns(Drawing drawing, Matrix transform, List<(GlyphRun Run, Matrix M)> into)
+    {
+        switch (drawing)
+        {
+            case DrawingGroup g:
+                var m = g.Transform is { } t ? t.Value * transform : transform;
+                foreach (var child in g.Children) CollectRuns(child, m, into);
+                break;
+            case GlyphRunDrawing gr when gr.GlyphRun is { } run:
+                into.Add((run, transform));
+                break;
+        }
+    }
+
+    private static double ScaleY(Matrix m) => Math.Sqrt(m.M21 * m.M21 + m.M22 * m.M22);
+
+    [ThreadStatic] private static Dictionary<GlyphTypeface, Dictionary<ushort, char>>? t_reverse;
+
+    /// <summary>Glyph → character for the digits and the space of a face (runs without characters, as the table draws them).</summary>
+    private static Dictionary<ushort, char> Reverse(GlyphTypeface face)
+    {
+        var cache = t_reverse ??= new();
+        if (cache.TryGetValue(face, out var map)) return map;
+        map = new Dictionary<ushort, char>();
+        foreach (char c in "0123456789 ")
+            if (face.CharacterToGlyphMap.TryGetValue(c, out ushort g)) map.TryAdd(g, c);
+        cache[face] = map;
+        return map;
+    }
+
+    /// <summary>
+    /// Digits of a run with their advances in em: by its characters and cluster map when it has them (TextBlock), else by
+    /// the face's glyphs of 0–9 (the table's <c>TabularText</c> and the chart labels draw glyphs without characters).
+    /// </summary>
+    internal static (int Digits, int NonSpace, List<double> Advances, int Distinct, string Text) Digits(GlyphRun run)
+    {
+        var advances = new List<double>();
+        var seen = new HashSet<char>();
+        var text = new System.Text.StringBuilder();
+        int digits = 0, nonSpace = 0;
+        double em = run.FontRenderingEmSize;
+        var glyphs = run.GlyphIndices;
+        var widths = run.AdvanceWidths;
+        if (run.Characters is { Count: > 0 } chars)
+        {
+            var map = run.ClusterMap;
+            for (int i = 0; i < chars.Count; i++)
+            {
+                char c = chars[i];
+                text.Append(c);
+                if (char.IsWhiteSpace(c)) continue;
+                nonSpace++;
+                if (!char.IsAsciiDigit(c)) continue;
+                int g = map is { Count: > 0 } ? map[i] : i;
+                // A digit is its own cluster; a ligature of several characters is not measured
+                bool single = map is not { Count: > 0 } || ((i == 0 || map[i - 1] != map[i]) && (i + 1 >= map.Count || map[i + 1] != map[i]));
+                digits++;
+                if (!single || g >= widths.Count) continue;
+                seen.Add(c);
+                advances.Add(widths[g] / em);
+            }
+        }
+        else
+        {
+            var rev = Reverse(run.GlyphTypeface);
+            for (int i = 0; i < glyphs.Count; i++)
+            {
+                if (rev.TryGetValue(glyphs[i], out char c))
+                {
+                    text.Append(c);
+                    if (c == ' ') continue;
+                    nonSpace++;
+                    digits++;
+                    seen.Add(c);
+                    advances.Add(widths[i] / em);
+                }
+                else
+                {
+                    text.Append('·');
+                    nonSpace++;
+                }
+            }
+        }
+        string s = text.ToString();
+        return (digits, nonSpace, advances, seen.Count, s.Length <= 40 ? s : s[..39] + "…");
+    }
+
+    private static string TextOf(GlyphRun run) => Digits(run).Text;
+
+    private static string Describe(Visual v, string? slot)
+    {
+        string name = v is FrameworkElement fe ? (!string.IsNullOrEmpty(fe.Name) ? fe.Name : AutomationProperties.GetAutomationId(fe) ?? "") : "";
+        string text = v is TextBlock tb ? " «" + (tb.Text.Length <= 40 ? tb.Text : tb.Text[..39] + "…") + "»" : "";
+        return (slot ?? "window") + " · " + v.GetType().Name + (name.Length > 0 ? " " + name : "") + text;
+    }
+
+    /// <summary>
+    /// The size tokens of a Live Timing table at its scale in the window (UX-07): data ≥ 12, secondary ≥ 11, captions ≥ 10
+    /// effective pixels.
+    /// </summary>
+    public static (bool Ok, string Text) GridSizes(TimingGrid grid, Visual root)
+    {
+        double scale = 1;
+        try { if (grid.TransformToAncestor(root) is Transform t) scale = ScaleY(t.Value); }
+        catch (InvalidOperationException) { }
+        var s = grid.ViewModel.Sizes;
+        double data = EffectivePx(s.DataFontSize, scale), secondary = EffectivePx(s.SecondaryFontSize, scale), caption = EffectivePx(s.CaptionFontSize, scale);
+        bool ok = BigEnough(data, MinDataPx) && BigEnough(secondary, MinSecondaryPx) && BigEnough(caption, MinLabelPx);
+        return (ok, string.Create(CultureInfo.InvariantCulture, $"data {data:0.##}, secondary {secondary:0.##}, captions {caption:0.##} px"));
+    }
+
+    /// <summary>
+    /// UX-01 (10 §8): each MVP answer of <see cref="Workspaces.StrategistAnswers"/> is a visible element with its
+    /// AutomationId, of non-zero size, inside the window and inside its slot, with no scroll viewer around it; the Advanced
+    /// answer (Q7) is absent; no scroll viewer of the window is scrolled. A finding per broken rule.
+    /// </summary>
+    public static IReadOnlyList<LayoutFinding> Answers(FrameworkElement root)
+    {
+        var findings = new List<LayoutFinding>();
+        var window = new Rect(0, 0, root.ActualWidth, root.ActualHeight);
+        foreach (var a in Workspaces.StrategistAnswers)
+        {
+            var e = ById(root, a.AutomationId);
+            string where = a.Question + " " + a.AutomationId;
+            if (a.Stage == SectionStage.Advanced)
+            {
+                if (e != null) findings.Add(new LayoutFinding(LayoutFindingKind.AnswerHidden, where, "Advanced answer present in the MVP"));
+                continue;
+            }
+            if (e == null)
+            {
+                findings.Add(new LayoutFinding(LayoutFindingKind.AnswerHidden, where, "not found or not visible"));
+                continue;
+            }
+            if (e.ActualWidth <= 0 || e.ActualHeight <= 0)
+            {
+                findings.Add(new LayoutFinding(LayoutFindingKind.AnswerHidden, where, "no size (dropped for lack of room)"));
+                continue;
+            }
+            var b = e.TransformToAncestor(root).TransformBounds(new Rect(e.RenderSize));
+            if (LayoutChecks.Exceeds(b, window))
+                findings.Add(new LayoutFinding(LayoutFindingKind.AnswerHidden, where, "outside the window " + Fmt(b)));
+            if (ById(root, LayoutChecks.SlotPrefix + a.SlotKey) is { } slot)
+            {
+                var sb = slot.TransformToAncestor(root).TransformBounds(new Rect(slot.RenderSize));
+                if (LayoutChecks.Exceeds(b, sb)) findings.Add(new LayoutFinding(LayoutFindingKind.AnswerHidden, where, "outside its slot " + a.SlotKey + " " + Fmt(b)));
+            }
+            else
+                findings.Add(new LayoutFinding(LayoutFindingKind.AnswerHidden, where, "slot " + a.SlotKey + " not visible"));
+            for (DependencyObject? p = VisualTreeHelper.GetParent(e); p != null && !ReferenceEquals(p, root); p = VisualTreeHelper.GetParent(p))
+                if (p is ScrollViewer)
+                {
+                    findings.Add(new LayoutFinding(LayoutFindingKind.AnswerHidden, where, "inside a scroll viewer"));
+                    break;
+                }
+        }
+        foreach (var sv in Find<ScrollViewer>(root))
+            if (sv.VerticalOffset != 0 || sv.HorizontalOffset != 0)
+                findings.Add(new LayoutFinding(LayoutFindingKind.AnswerHidden, "ScrollViewer " + sv.Name,
+                    string.Create(CultureInfo.InvariantCulture, $"scrolled to ({sv.HorizontalOffset:0.#}, {sv.VerticalOffset:0.#})")));
+        return findings;
+    }
+
+    private static FrameworkElement? ById(DependencyObject d, string id)
+    {
+        if (d is UIElement u && !u.IsVisible) return null;
+        if (d is FrameworkElement fe && AutomationProperties.GetAutomationId(fe) == id) return fe;
+        int n = VisualTreeHelper.GetChildrenCount(d);
+        for (int i = 0; i < n; i++)
+            if (ById(VisualTreeHelper.GetChild(d, i), id) is { } found) return found;
+        return null;
+    }
+
+    private static IEnumerable<T> Find<T>(DependencyObject d) where T : DependencyObject
+    {
+        if (d is UIElement u && !u.IsVisible) yield break;
+        if (d is T t) yield return t;
+        int n = VisualTreeHelper.GetChildrenCount(d);
+        for (int i = 0; i < n; i++)
+            foreach (var x in Find<T>(VisualTreeHelper.GetChild(d, i)))
+                yield return x;
+    }
+
+    private static string Fmt(Rect r) => string.Create(CultureInfo.InvariantCulture, $"[{r.Left:0.#},{r.Top:0.#} {r.Width:0.#}×{r.Height:0.#}]");
+}
+
+/// <summary>
+/// QA-05 output for PERF-03 (T-PERF-10, B-09, B-10, B-11): the Race Control window as a load on the UI thread while the
+/// overlays are measured (<c>ScenarioScreenshots</c> with <c>--racecontrol</c>). The whole window
+/// (<see cref="CaptureStage.ForWindow"/>, hidden presentation source, DL-024) is fed a composed frame every
+/// <see cref="FramesPerCompose"/> overlay snapshots (4 Hz at 60 Hz) from SC-14 after <c>warmSeconds</c> of race. What the app
+/// does on other threads (simulator, history, strategy, composition) runs here untimed; the UI work is timed: the
+/// <see cref="RaceControlWindow.ApplyFrame"/> call and every dispatcher operation the window then runs (layout and render
+/// passes included) — the chunks of B-10. The window is not on screen, so composition by DWM and the GPU are not in it.
+/// </summary>
+internal sealed class RaceControlUiLoad : IDisposable
+{
+    public const int FramesPerCompose = 15;
+
+    private readonly RaceControlPipeline _p;
+    private readonly CaptureStage _stage;
+    private int _n;
+
+    private RaceControlUiLoad(RaceControlPipeline p, CaptureStage stage)
+    {
+        _p = p;
+        _stage = stage;
+    }
+
+    /// <summary>The window, Strategist at 1920 × 1080 Comfortable, on <paramref name="scenarioId"/> run to <paramref name="warmSeconds"/>.</summary>
+    public static RaceControlUiLoad Start(TrackMapStore maps, string scenarioId = "SC-14", double warmSeconds = 3600)
+    {
+        var p = new RaceControlPipeline(scenarioId, new PipelineOptions { Strategy = true, AutoOwnEntry = true }) { PickOwnEntry = false };
+        try
+        {
+            p.RunTo(warmSeconds);
+            var f = p.Frame();
+            var stage = CaptureStage.ForWindow(new ViewSpec(Scenes.FullHd, DensityMode.Comfortable, WorkspaceId.Strategist), p.History, maps);
+            stage.Attach(f);
+            return new RaceControlUiLoad(p, stage);
+        }
+        catch
+        {
+            p.Dispose();
+            throw;
+        }
+    }
+
+    /// <summary>µs of each <see cref="RaceControlWindow.ApplyFrame"/> call.</summary>
+    public List<double> ApplyMicroseconds { get; } = new();
+
+    /// <summary>µs of each dispatcher operation run after a frame was applied (the chunks of B-10).</summary>
+    public List<double> OperationMicroseconds { get; } = new();
+
+    /// <summary>Frames applied.</summary>
+    public int Applied => ApplyMicroseconds.Count;
+
+    /// <summary>Largest series of the pace chart after decimation (B-11), 0 when no chart drew.</summary>
+    public int MaxChartPoints => _stage.Find<PaceChart>().SelectMany(c => c.DrawnPointCounts).DefaultIfEmpty(0).Max();
+
+    public CaptureStage Stage => _stage;
+
+    /// <summary>One overlay snapshot passed: one simulator frame; every <see cref="FramesPerCompose"/>th a frame is applied.</summary>
+    public void Frame()
+    {
+        _p.Advance(1);
+        if (++_n % FramesPerCompose != 0) return;
+        var frame = _p.Frame();
+        var dispatcher = Dispatcher.CurrentDispatcher;
+        long started = 0;
+        void OnStart(object? s, DispatcherHookEventArgs e) => started = Stopwatch.GetTimestamp();
+        void OnDone(object? s, DispatcherHookEventArgs e)
+        {
+            if (started != 0) OperationMicroseconds.Add((Stopwatch.GetTimestamp() - started) * 1e6 / Stopwatch.Frequency);
+            started = 0;
+        }
+        long t0 = Stopwatch.GetTimestamp();
+        _stage.Window.ApplyFrame(frame);
+        ApplyMicroseconds.Add((Stopwatch.GetTimestamp() - t0) * 1e6 / Stopwatch.Frequency);
+        dispatcher.Hooks.OperationStarted += OnStart;
+        dispatcher.Hooks.OperationCompleted += OnDone;
+        try
+        {
+            // The views apply the frame in their own Background chunks; pumped until the table took it (≤ 50 rounds)
+            for (int i = 0; i < 50; i++)
+            {
+                RaceControlCapture.PumpUi();
+                if (i >= 1 && !_stage.Find<LiveTimingView>().Any(v => v.ViewModel.HasPendingFrame)) break;
+            }
+        }
+        finally
+        {
+            dispatcher.Hooks.OperationStarted -= OnStart;
+            dispatcher.Hooks.OperationCompleted -= OnDone;
+        }
+    }
+
+    public void Dispose()
+    {
+        _stage.Dispose();
+        _p.Dispose();
     }
 }
 
@@ -929,6 +1860,12 @@ public enum LayoutFindingKind : byte
     OutsideWindow = 4,
     /// <summary>Text drawn in a Live Timing cell reaches past the cell (numbers are never cut, 09 §6.1).</summary>
     CellOverflow = 5,
+    /// <summary>QA-05: a number drawn with digits of different widths (UX-10: tabular digits).</summary>
+    ProportionalDigits = 6,
+    /// <summary>QA-05: text below 10 effective pixels (UX-07).</summary>
+    SmallText = 7,
+    /// <summary>QA-05: an answer Q1–Q8 of the Strategist not visible without scrolling (UX-01).</summary>
+    AnswerHidden = 8,
 }
 
 /// <summary>
