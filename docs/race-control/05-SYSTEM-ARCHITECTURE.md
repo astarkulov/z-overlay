@@ -342,7 +342,7 @@ public sealed record EntryHistory(
 | `SnapshotBuilder.cs` | буфер событий, вызовы расширенных движков, идентичность, флаги, `LiveRaceSample` | агент Telemetry Integration |
 | `AppSettings` / `SettingsPersistence` | раздел `RaceControl` (поля — [04 §10](04-PRODUCT-REQUIREMENTS.md)); `CurrentSchemaVersion` 3 → 4; миграция только добавляет значения по умолчанию; `Sanitize` ограничивает диапазоны; `ResetToDefault` не трогает `RaceControl.Window` | интеграционный агент |
 | `TelemetryConfig.FromSettings` | `EmitRaceEvents` | агент Telemetry Integration |
-| `HubWindow` | кнопка «Race Control», строка состояния записи истории | агент WPF UI |
+| `HubWindow` | кнопка «Race Control» в боковой панели — через общий путь открытия App (`RaceControlOpenReason.HubButton`), то же единственное окно; строка состояния: «Сбор истории: выкл / идёт / идёт до конца гонки», «Запись на диск: выкл / вкл / только в памяти», без хоста — «Race Control недоступен»; страница «О программе» с `ComplianceText.Ru` (UI-05, DL-054) | агент WPF UI |
 | Горячие клавиши | новая команда «Открыть Race Control» (по умолчанию не назначена) | интеграционный агент |
 
 Оверлеи не меняются. Race Control не является `MainWindow`; `ShutdownMode = OnExplicitShutdown` уже есть, поэтому закрытие окна не завершает приложение.
@@ -431,7 +431,9 @@ public interface IHistoryView                 // для стратегии, ко
 
 public interface IRaceCommandSink             // для UI
 {
-    bool TryEnqueue(RaceCommand command);     // false → UI показывает ошибку, ничего не применено
+    bool TryEnqueue(RaceCommand command);     // false → UI показывает ошибку, ничего не применено;
+                                              // SetHistoryRecording хост принимает и без идущего сбора:
+                                              // команда задаёт RaceControlHost.HistoryRecording (DL-054)
 }
 
 public interface IStrategyView

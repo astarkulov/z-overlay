@@ -1239,6 +1239,7 @@ Race Control работает внутри ApexHUD: хост потоков, н�
 Готово, когда:
 - состояние хоста, пространство и линия времени, событий в секунду, потери канала, стратегия p50 и p99, время кадра компоновщика
 - ScrubPaths применяется
+- доработка (DL-054): выполняется в ветке rc/INT-08-f2 (подключение и замеры — в файлах INT-08; DiagnosticReport.cs — sharedEdit INT-08); задача закрывается после принятия INT-08-f2; размера журнала и последнего чекпоинта в MVP нет (чекпоинты — Hardening, STOR-02/HIST-04), раздел показывает DurableSeq и счётчики журнала
 
 <a id="qa-05"></a>
 
@@ -1317,6 +1318,7 @@ Race Control работает внутри ApexHUD: хост потоков, н�
 - **Входы:** [04 §10](04-PRODUCT-REQUIREMENTS.md), [05 §10](05-SYSTEM-ARCHITECTURE.md), [06 §14](06-DATA-MODEL-AND-STORAGE.md)
 - **Создаёт:** `tests/ApexHUD.Tests/RaceControl/Integration/HostRecordingMvpTests.cs`
 - **Меняет:** `Core/RaceControl/RaceControlHost.cs`, `Core/Settings/RaceControlSettings.cs`, `App.xaml.cs`
+- **Чужие файлы:** `Core/RaceControl/Strategy/StrategyEngine.cs` (владелец MATH-02: только замер времени прохода для p50/p99 (INT-03, 11 B-07), без изменения логики стратегии (DL-054)); `Core/Diagnostics/DiagnosticReport.cs` (владелец INT-03: INT-03 закрывается в ветке rc/INT-08-f2: заполнение p50/p99 из замеров хоста (DL-054)); `tests/ApexHUD.Tests/RaceControl/Integration/DiagnosticSectionTests.cs` (владелец INT-03: тесты раздела для замеров и подключения (DL-054))
 - **Выходы:** —
 - **Тесты:** HostRecordingMvpTests
 - **Критерии приёмки:** AC-M-20, AC-M-13, AC-M-23
@@ -1332,6 +1334,7 @@ Race Control работает внутри ApexHUD: хост потоков, н�
 - переключение между гонками (DL-027, 06 §14.5): закрытие по другой гонке не удаляет историю; при возврате к сохранённой гонке с достоверным совпадением идентичности (HIST-06) сбор и запись продолжают её линию, а не создают новую; окно и оверлеи переходят на текущую линию без перезапуска ApexHUD
 - расход памяти буфера незаписанных событий при выключенной записи (до MaxUnwrittenEvents на линию, 06 §8.2, DL-043) измерен против B-12 с классом замера; закрытые линии не держат буфер дольше нужного или это обосновано замером
 - доработка (DL-053, ветка rc/INT-08-f1): после слияния rc/INT-08 и rc/UI-09 в ветку — RaceControlWindowFactory ставит RecordingStatusView.Install(window, host.Commands, settings) в окно (вывод UI-09 «RecordingStatusView в строке состояния окна» в реальном приложении); переключатель записи в окне одним путём доходит до RaceControlHost.HistoryRecording и сохраняется существующим путём сохранения настроек App; из UI файлы не пишутся; повторный SetHistoryRecording не меняет состояние; по умолчанию Off
+- доработка 2 (DL-054, ветка rc/INT-08-f2): после слияния rc/INT-03-r2 в ветку — App.xaml.cs подключает Hub (HubWindow.RaceControlHost, HubWindow.OpenRaceControl с причиной HubButton, UI-05) и диагностику (RaceControlSampler после хоста, DiagnosticContext.RaceControl в BuildDiagnosticContext); RaceControlHost публикует p50/p99 времени кадра компоновщика, StrategyEngine — p50/p99 прохода (Stopwatch.GetTimestamp, окно последних значений, без IO и без аллокаций на проход, не в потоке телеметрии); RaceControlDiagnostics заполняет эти поля вместо «не измеряется»; закрывает done INT-03
 
 <a id="ui-09"></a>
 
