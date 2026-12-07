@@ -79,7 +79,7 @@
 | INT | `App.xaml.cs`, `Program.cs`, `ApexHUD.csproj`, `ApexHUD.sln`, `RaceControlHost.cs`, `Composition/**`, `Core/Settings/**`, `Hotkeys.cs`, `DiagnosticReport.cs`, `Win32.cs`, `OverlayWindowBase.cs` |
 | UI | `Windows/RaceControl/**`, кроме частей VIZ; `Windows/HubWindow*`; `Core/Theme/LabWorkspace.cs`, `Core/Theme/LabWorkspaceIcons.cs` |
 | VIZ | `Windows/RaceControl/Controls/Charts/**`, `Views/Stints/**`, `Views/Pace/**`, `Views/TrackMap/**` |
-| RPL | `Core/Telemetry/Replay/**`, `Core/RaceControl/Replay/**`, `RecordingStudioTests.cs` (тесты записи фазы 2) |
+| RPL | `Core/Telemetry/Replay/**`, `Core/RaceControl/Replay/**`, `RecordingStudioTests.cs` (тесты записи фазы 2), `InfrastructureTests.cs` (только RecordingTests.Truncated_recording_plays_up_to_the_cut, DL-038) |
 | QA | `Core/Telemetry/Simulation/**`, `ScenarioScreenshots.cs`, `RaceControlCapture.cs`, тестовый `.csproj`, `*RealDataTests.cs`, `tests/.../Support/**`, сценарные, визуальные и мутационные тесты, `tools/mutation/phase3*.json`, `REPORT_PHASE3.md` |
 | PERF | нагрузочные тесты, `SdkReaderTests.cs` (только тест отмены, DL-036), `tools/racecontrol/**`, `docs/race-control/results/**` |
 | DOC | `docs/*.md`, `README.md` |
