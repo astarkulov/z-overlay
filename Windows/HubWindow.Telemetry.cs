@@ -155,7 +155,7 @@ public partial class HubWindow
         var info = new List<string> { "формат v" + pb.FormatVersion.ToString(Inv) };
         if (pb.FileFrames is long total) info.Add(DiagnosticReport.Count(total) + " кадров");
         long gaps = pb.FileDroppedFrames ?? pb.GapFrames; // the whole file when it has metadata, else as far as read
-        if (gaps > 0) info.Add("пропущено при записи " + DiagnosticReport.Count(gaps) + " (диск не успевал)");
+        if (gaps > 0) info.Add("пропущено при записи " + DiagnosticReport.Count(gaps) + " (медленный диск, ошибка записи или остановка по пределу)");
         if (pb.Complete == false) info.Add("файл не завершён");
         if (pb.Anonymized) info.Add("без личных данных");
         info.Add("×" + pb.Speed.ToString("0.##", Inv));
@@ -313,7 +313,7 @@ public partial class HubWindow
                             + (r.Segment > 1 ? " · файл " + r.Segment.ToString(Inv) : "");
                     color = "#FFF87171";
                     if (r.DroppedFrames > 0)
-                        reason = $"Диск не успевает: пропущено {DiagnosticReport.Count(r.DroppedFrames)} кадров записи (оверлей не затронут, пропуски отмечены в файле).";
+                        reason = $"Запись не успевает (медленный диск или занятый процессор): пропущено {DiagnosticReport.Count(r.DroppedFrames)} кадров записи (оверлей не затронут, пропуски отмечены в файле).";
                     if (r.LowDiskSpace)
                         reason = (reason.Length > 0 ? reason + " " : "") + "Мало места на диске: запись остановится, когда свободного места станет меньше 1 ГБ.";
                     break;
@@ -493,7 +493,7 @@ public partial class HubWindow
         }
         if (m.StartedUtc != default) sb.Append("\nНачало: ").Append(m.StartedUtc.ToLocalTime().ToString("dd.MM.yyyy HH:mm:ss", Inv));
         sb.Append("\nКадров: ").Append(DiagnosticReport.Count(m.Frames));
-        if (m.DroppedFrames > 0) sb.Append(" · пропущено при записи: ").Append(DiagnosticReport.Count(m.DroppedFrames)).Append(" (диск не успевал)");
+        if (m.DroppedFrames > 0) sb.Append(" · пропущено при записи: ").Append(DiagnosticReport.Count(m.DroppedFrames)).Append(" (медленный диск, ошибка записи или остановка по пределу)");
         if (m.Segment > 1) sb.Append("\nЧасть ").Append(m.Segment.ToString(Inv)).Append(" длинной сессии");
         if (!string.IsNullOrWhiteSpace(m.EndReason)) sb.Append("\nОкончание: ").Append(ReasonText(m.EndReason));
         if (m.Anonymized) sb.Append("\nИмена и ID участников заменены");

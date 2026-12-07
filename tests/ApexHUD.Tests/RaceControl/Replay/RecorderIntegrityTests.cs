@@ -17,7 +17,10 @@ namespace ApexHUD.Tests.RaceControl.Replay;
 /// <item>a normal finish keeps received = written + dropped: in the counters, in the file (<see cref="RecordingCatalog.Scan"/>
 /// and an independent record parser below) and in the metadata;</item>
 /// <item>a write error, a full disk, a killed process or a final gap record that cannot be written leave the recording
-/// incomplete in the file, the metadata and the catalog.</item>
+/// incomplete in the file, the metadata and the catalog;</item>
+/// <item>DL-038: a Dispose that returns at its limit while the writer still works leaves the recording unfinished
+/// everywhere until the writer ends; the writer thread ends and no file handle stays open (also after that limit and
+/// after a failure inside <c>RecordingFileWriter.Finish</c>); the diagnostic report names what can drop frames.</item>
 /// </list>
 /// The disk is never really filled: faults are injected at the recorder's write steps
 /// (<see cref="RecordingLimits.OnWriterStep"/>), and the writer is held by events, not by sleeping.
@@ -536,6 +539,170 @@ public class RecorderIntegrityTests
         Assert.True(rec.WaitForExit(Liveness));
         Assert.True(worst < 50, $"Write blocked for {worst:0.0} ms");
         Assert.Equal((50L, 4L, 46L), (rec.FramesReceived, rec.FramesWritten, rec.DroppedFrames));
+    }
+
+    // ------------------------------------------------------------------ DL-038: the stop limit, leaks, Finish, texts
+
+    /// <summary>No other handle holds <paramref name="file"/>: it opens for writing without sharing and can be renamed.</summary>
+    private static void AssertNoHandleOpen(string file)
+    {
+        using (new FileStream(file, FileMode.Open, FileAccess.ReadWrite, FileShare.None)) { }
+        string moved = file + ".moved";
+        File.Move(file, moved);
+        File.Move(moved, file);
+    }
+
+    private static bool HeldOpenElsewhere(string file)
+    {
+        try
+        {
+            using (new FileStream(file, FileMode.Open, FileAccess.ReadWrite, FileShare.None)) { }
+            return false;
+        }
+        catch (IOException)
+        {
+            return true;
+        }
+    }
+
+    [Fact]
+    public void A_dispose_that_returns_at_its_limit_leaves_the_recording_unfinished_until_the_writer_ends()
+    {
+        // Writer stalled on the layout; 10 frames offered: frames 0–3 queued, 4–9 dropped. Dispose waits 50 ms (its limit,
+        // 10 s in the app) and returns while the writer still stands on the layout.
+        using var tmp = new TempDir();
+        using var disk = new Disk();
+        string path = tmp.File("timeout.ahtel"), part = path + RecordingFormat.PartSuffix;
+        var frame = new TelemetryFrame(RecUtil.SmallLayout());
+        var rec = TelemetryRecorder.CreateAt(path, new RecordingLimits
+        {
+            QueueFrames = 4, StopWait = TimeSpan.FromMilliseconds(50), OnWriterStep = disk.OnStep
+        });
+        WriteFrames(rec, frame, 0, 1);
+        Assert.True(disk.Stalled.Wait(Liveness), "the recorder thread did not take the first item");
+        WriteFrames(rec, frame, 1, 10);
+        rec.Dispose();
+
+        // Dispose has returned, the writer has not ended: nothing says the recording is finished
+        Assert.False(rec.WaitForExit(TimeSpan.Zero), "Dispose returned only after the writer ended: its limit was not reached");
+        Assert.Equal(RecorderState.Stopping, rec.State);
+        Assert.Empty(rec.FinishedFiles);
+        Assert.True(File.Exists(part)); // file: still ".part", not under its final name
+        Assert.False(File.Exists(path));
+        Assert.Null(RecordingMeta.TryRead(path)); // metadata: none
+        Assert.Empty(RecordingCatalog.List(tmp.Dir)); // catalog: not listed
+        Assert.True(HeldOpenElsewhere(part)); // the writer holds it: the handle check used below does see a handle
+        Assert.Equal(0, RecordingCatalog.RecoverIncomplete(tmp.Dir)); // a file in use is not "recovered" meanwhile
+        Assert.True(File.Exists(part));
+
+        // The writer finishes in the background; then the file, the metadata, the catalog and the counters agree
+        disk.Released.Set();
+        Assert.True(rec.WaitForExit(Liveness), "the recorder thread did not finish");
+        Assert.True(rec.WaitForWriterThread(Liveness), "the recorder thread is still alive");
+        Assert.Equal(RecorderState.Stopped, rec.State);
+        Assert.Equal("stopped", rec.Reason);
+        Assert.Equal((10L, 4L, 6L), (rec.FramesReceived, rec.FramesWritten, rec.DroppedFrames));
+        Assert.Equal(new[] { path }, rec.FinishedFiles);
+        Assert.False(File.Exists(part));
+        var recs = Records(path);
+        Assert.Equal(new[] { 1, 2, 3, 3, 3, 3, 4, 0xFF }, recs.Select(x => x.Kind));
+        Assert.Equal(6, recs[^2].Value);
+        var scan = RecordingCatalog.Scan(path)!;
+        Assert.True(scan.Complete);
+        Assert.Equal((4L, 6L), (scan.Frames, scan.DroppedFrames));
+        var meta = RecordingMeta.TryRead(path)!;
+        Assert.True(meta.Complete);
+        Assert.Equal((4L, 6L), (meta.Frames, meta.DroppedFrames));
+        Assert.True(Assert.Single(RecordingCatalog.List(tmp.Dir)).Meta!.Complete);
+        AssertNoHandleOpen(path);
+        AssertNoHandleOpen(RecordingMeta.PathFor(path));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void After_the_writer_ends_its_thread_is_gone_and_no_file_handle_stays_open(bool writeError)
+    {
+        using var tmp = new TempDir();
+        using var disk = new Disk { FailAtItem = writeError ? 4 : -1 };
+        string path = tmp.File(writeError ? "error.ahtel" : "normal.ahtel");
+        var rec = TrailingDropScenario(path, disk);
+        rec.Dispose(); // already finished: returns at once
+
+        Assert.True(rec.WaitForWriterThread(Liveness), "the recorder thread is still alive");
+        Assert.Equal(writeError ? RecorderState.Failed : RecorderState.Stopped, rec.State);
+        Assert.Equal(rec.FramesReceived, rec.FramesWritten + rec.DroppedFrames);
+        Assert.False(File.Exists(path + RecordingFormat.PartSuffix));
+        AssertNoHandleOpen(path);
+        AssertNoHandleOpen(RecordingMeta.PathFor(path));
+    }
+
+    [Fact]
+    public void A_failure_inside_finish_closes_the_file_and_leaves_it_to_recovery()
+    {
+        // The last flush fails after the end marker went to the compressor (a full disk): the recording is not finished,
+        // and the ".part" must be closed at once, or recovery (which skips files still open) could not take it.
+        using var tmp = new TempDir();
+        using var disk = new Disk
+        {
+            FailStep = RecorderStep.Closing, Fault = () => new IOException("There is not enough space on the disk.", DiskFullHResult)
+        };
+        string path = tmp.File("closing.ahtel"), part = path + RecordingFormat.PartSuffix;
+        var rec = TrailingDropScenario(path, disk);
+
+        Assert.Equal(RecorderState.Failed, rec.State);
+        Assert.StartsWith("the file could not be finished", rec.Reason);
+        Assert.Equal((50L, 4L, 46L), (rec.FramesReceived, rec.FramesWritten, rec.DroppedFrames));
+        Assert.True(rec.WaitForWriterThread(Liveness), "the recorder thread is still alive");
+        Assert.Empty(rec.FinishedFiles);
+        Assert.False(File.Exists(path));
+        Assert.Null(RecordingMeta.TryRead(path));
+        Assert.Empty(RecordingCatalog.List(tmp.Dir));
+        Assert.True(File.Exists(part));
+        AssertNoHandleOpen(part); // closed by Finish itself, not left to a finalizer
+
+        Assert.Equal(1, RecordingCatalog.RecoverIncomplete(tmp.Dir)); // so recovery can take it
+        var entry = Assert.Single(RecordingCatalog.List(tmp.Dir));
+        Assert.Equal("closing.ahtel", entry.FileName);
+        Assert.False(entry.Meta!.Complete);
+        Assert.StartsWith("recovered", entry.Meta.EndReason);
+    }
+
+    [Fact]
+    public void A_file_writer_whose_finish_fails_is_closed_at_once_and_its_dispose_leaves_nothing_behind()
+    {
+        using var tmp = new TempDir();
+        string path = tmp.File("unit.ahtel"), part = path + RecordingFormat.PartSuffix;
+        var layout = RecUtil.SmallLayout();
+        var w = new RecordingFileWriter(path);
+        w.WriteLayout(layout);
+        w.WriteFrame(0, 0, new byte[layout.BufferLength]);
+
+        var ex = Assert.Throws<IOException>(() => w.Finish(() => throw new IOException("injected failure at the last flush")));
+        Assert.Equal("injected failure at the last flush", ex.Message);
+        Assert.False(File.Exists(path));
+        Assert.True(File.Exists(part));
+        AssertNoHandleOpen(part); // closed before the exception left Finish
+
+        w.Dispose(); // the anonymizer disposes its writer on a failure: nothing is left behind
+        Assert.Empty(Directory.GetFiles(tmp.Dir));
+    }
+
+    [Theory]
+    [InlineData(RecorderState.Recording, "7 кадров (запись не успевала: медленный диск или занятый процессор; отмечены в файле)")]
+    [InlineData(RecorderState.Stopped, "7 кадров (медленный диск или остановка по пределу; отмечены в файле)")]
+    [InlineData(RecorderState.Failed, "7 кадров (медленный диск или ошибка записи; файл не завершён)")]
+    public void The_diagnostic_report_names_what_can_drop_recorded_frames(RecorderState state, string expected)
+    {
+        var snap = new TelemetrySnapshot
+        {
+            IsConnected = true,
+            Source = DataSourceKind.Live,
+            Diagnostics = new PipelineDiagnostics(),
+            Recording = new RecordingStatus(state, "x.ahtel", 1000, 5, 300, 7, 1, false, state == RecorderState.Recording ? "" : "test")
+        };
+        string row = DiagnosticReport.Rows(new DiagnosticContext { Snapshot = snap }).Single(r => r.Label == "Пропущено записью").Value;
+        Assert.Equal(expected, row);
     }
 
     private static void AssertIncompleteEverywhere(TempDir tmp, string path, long frames, long droppedInFile, long droppedInMeta)

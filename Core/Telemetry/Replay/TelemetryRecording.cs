@@ -29,6 +29,11 @@ public sealed class RecordingLimits
     public bool BlockWhenFull { get; init; }
     /// <summary>Free bytes of the drive holding a directory (tests replace it).</summary>
     public Func<string, long>? FreeSpaceProbe { get; init; }
+    /// <summary>How long <see cref="TelemetryRecorder.Dispose"/> waits for the recorder thread to finish the file. Past
+    /// it Dispose returns and the file is finished in the background: until then <see cref="TelemetryRecorder.State"/>
+    /// stays <see cref="RecorderState.Stopping"/> and the file stays ".part" (not finished anywhere). The app uses
+    /// 10 s; tests shorten it to reach the limit without waiting (DL-038).</summary>
+    internal TimeSpan StopWait { get; init; } = TimeSpan.FromSeconds(10);
     /// <summary>Called by the recorder thread before each queued item is written (tests simulate a slow disk).</summary>
     internal Action? OnWriterItem { get; init; }
     /// <summary>Called by the recorder thread at each <see cref="RecorderStep"/> (tests inject faults): an exception
@@ -45,6 +50,9 @@ internal enum RecorderStep
     FinalGap,
     /// <summary>Before the end marker is written and the file is closed and renamed.</summary>
     EndMarker,
+    /// <summary>Inside <see cref="RecordingFileWriter.Finish"/>: the end marker went to the compressor, the file is not
+    /// yet flushed, closed or renamed (a failure here stands for a full disk at the last flush).</summary>
+    Closing,
     /// <summary>Before the metadata file is written.</summary>
     Metadata
 }
@@ -308,7 +316,7 @@ public sealed class TelemetryRecorder : IDisposable
         if (now - _lastWarnDrop > 30)
         {
             _lastWarnDrop = now;
-            Log.Warn("Recorder", $"The disk is not keeping up: dropping telemetry frames from the recording ({DroppedFrames} so far, marked in the file)");
+            Log.Warn("Recorder", $"The recorder is not keeping up (slow disk or busy CPU): dropping telemetry frames from the recording ({DroppedFrames} so far, marked in the file)");
         }
     }
 
@@ -347,12 +355,22 @@ public sealed class TelemetryRecorder : IDisposable
         }
     }
 
-    /// <summary>Stops and waits (bounded) until the file is finished.</summary>
+    /// <summary>
+    /// Waits until the recorder thread itself has ended (it ends right after <see cref="WaitForExit"/> is signalled).
+    /// Tests check with it that no writer thread is left behind; the app never calls it.
+    /// </summary>
+    internal bool WaitForWriterThread(TimeSpan timeout) => _thread.Join(timeout);
+
+    /// <summary>
+    /// Stops and waits (bounded, <see cref="RecordingLimits.StopWait"/>) until the file is finished. When the limit
+    /// passes first, Dispose returns anyway and the file is finished in the background: <see cref="State"/> is still
+    /// <see cref="RecorderState.Stopping"/> and the recording is not finished yet (".part", no metadata).
+    /// </summary>
     public void Dispose()
     {
         Stop();
-        if (!_done.Wait(TimeSpan.FromSeconds(10)))
-            Log.Warn("Recorder", "The recorder is still writing after 10 s; it finishes in the background");
+        if (!_done.Wait(_limits.StopWait))
+            Log.Warn("Recorder", $"The recorder is still writing after {_limits.StopWait.TotalSeconds:0.###} s; it finishes in the background");
     }
 
     // ------------------------------------------------------------------ writer thread
@@ -593,14 +611,16 @@ public sealed class TelemetryRecorder : IDisposable
                 bool finishStarted = false;
                 try
                 {
-                    _limits.OnWriterStep?.Invoke(RecorderStep.EndMarker);
+                    var step = _limits.OnWriterStep;
+                    step?.Invoke(RecorderStep.EndMarker);
                     finishStarted = true;
-                    path = file.Finish();
+                    path = file.Finish(step == null ? null : () => step(RecorderStep.Closing));
                 }
                 catch (Exception ex) when (IsWriteFailure(ex) && !finishStarted)
                 {
                     // Nothing of the end marker reached the file: keep what is there, without the marker. (A failure
-                    // inside Finish goes to the outer handler: the ".part" stays and is recovered as incomplete.)
+                    // inside Finish goes to the outer handler: Finish has closed the file, the ".part" stays and is
+                    // recovered as incomplete at the next start.)
                     complete = false;
                     reason = "write error: the recording could not be finished: " + ex.Message;
                     MarkFailed(reason, ex);

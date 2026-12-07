@@ -352,6 +352,7 @@ internal sealed class RecordingFileWriter : IDisposable
     private readonly GZipStream _gz;
     private readonly BinaryWriter _w;
     private bool _closed;
+    private bool _kept; // finished (or finished incomplete) and renamed: Dispose leaves it alone
 
     public string FinalPath { get; private set; }
     public string PartPath { get; }
@@ -435,14 +436,30 @@ internal sealed class RecordingFileWriter : IDisposable
         LastSeconds = seconds;
     }
 
-    /// <summary>Writes the end marker, closes the file and renames it to its final name (never over another file).</summary>
-    public string Finish()
+    /// <summary>
+    /// Writes the end marker, closes the file and renames it to its final name (never over another file). When writing
+    /// or closing fails (a full disk at the last flush…) the file is still closed before the exception leaves: the
+    /// ".part" stays for recovery, which needs it closed (an exclusive open), and no handle waits for a finalizer.
+    /// </summary>
+    /// <param name="beforeClose">Called after the end marker went to the compressor, before the file is flushed and
+    /// closed (tests inject a failure there: <see cref="RecorderStep.Closing"/>).</param>
+    public string Finish(Action? beforeClose = null)
     {
         if (_closed) return FinalPath;
-        _w.Write(RecordingFormat.KindEnd);
-        Close();
+        try
+        {
+            _w.Write(RecordingFormat.KindEnd);
+            beforeClose?.Invoke();
+            Close();
+        }
+        catch
+        {
+            CloseQuietly();
+            throw;
+        }
         FinalPath = FinalNameFor(FinalPath);
         File.Move(PartPath, FinalPath);
+        _kept = true;
         return FinalPath;
     }
 
@@ -459,6 +476,7 @@ internal sealed class RecordingFileWriter : IDisposable
         }
         FinalPath = FinalNameFor(FinalPath);
         File.Move(PartPath, FinalPath);
+        _kept = true;
         return FinalPath;
     }
 
@@ -479,17 +497,22 @@ internal sealed class RecordingFileWriter : IDisposable
         _file.Dispose();
     }
 
+    /// <summary>Closes after a failure (also a second time, or after a <see cref="Close"/> that failed half way):
+    /// whatever the compressor throws, the file handle is released.</summary>
     private void CloseQuietly()
     {
         _closed = true;
-        try { _gz.Dispose(); } catch (Exception ex) when (ex is IOException or ObjectDisposedException or InvalidDataException) { }
+        try { _gz.Dispose(); } catch (Exception ex) when (ex is IOException or ObjectDisposedException or InvalidDataException or NotSupportedException or UnauthorizedAccessException) { }
         try { _finalBytes = _file.Length; } catch (Exception ex) when (ex is IOException or ObjectDisposedException) { }
-        try { _file.Dispose(); } catch (IOException) { }
+        try { _file.Dispose(); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { } // the handle is closed even when the last flush fails
     }
 
+    /// <summary>Deletes the ".part" unless <see cref="Finish"/> or <see cref="FinishIncomplete"/> kept the file
+    /// (the anonymizer's "nothing is left behind" on a failure). The recorder never disposes a writer: a ".part"
+    /// it could not finish stays for recovery.</summary>
     public void Dispose()
     {
-        if (!_closed) Abort();
+        if (!_kept) Abort();
     }
 
     /// <summary>Creates a writer at <paramref name="path"/> or, if taken (also by a recorder racing for the same name),
