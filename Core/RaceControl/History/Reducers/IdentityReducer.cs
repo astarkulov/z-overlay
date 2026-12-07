@@ -123,6 +123,7 @@ internal static class IdentityReducer
     {
         var h = e.Header;
         var p = e.PayloadAs<OwnEntryAssignedPayload>();
+        int entryId = h.EntryId;
         switch (p.Source)
         {
             case OwnEntrySource.Auto:
@@ -130,23 +131,25 @@ internal static class IdentityReducer
                 // Once per timeline, and only a real participant (05 §3.2, SC-20). Any decision of the user — a choice or
                 // an explicit clear (EntryId −1, DL-021) — stands: Auto never overrides it, even when it left no entry.
                 if (s.OwnEntryId is not null || s.OwnEntrySource == OwnEntrySource.User) return s;
-                int id = h.EntryId;
-                if (id < 0 || id >= s.Entries.Length) return s;
-                var identity = s.Entries[id].Identity;
+                // The extractor knows only the CarIdx slot (PlayerCarIdx): resolved through the slot map like every other
+                // extractor event (05 §3.1, DL-042); the router's Auto already carries the EntryId.
+                entryId = RaceReducer.ResolveEntryId(s, h.EntryId, h.CarIdx);
+                if (entryId < 0) return s;
+                var identity = s.Entries[entryId].Identity;
                 if (identity.IsSpectator || identity.IsPaceCar) return s;
                 break;
             }
             case OwnEntrySource.User:
-                if (h.EntryId >= s.Entries.Length) return s;
+                if (entryId >= s.Entries.Length) return s;
                 break;
             default:
                 return s;
         }
 
-        int? own = h.EntryId >= 0 ? h.EntryId : null;
+        int? own = entryId >= 0 ? entryId : null;
         if (own == s.OwnEntryId && s.OwnEntrySource == p.Source) return s;
         s = s with { OwnEntryId = own, OwnEntrySource = p.Source };
-        return ReducerCommon.Log(s, in h, h.EntryId, 0);
+        return ReducerCommon.Log(s, in h, entryId, 0);
     }
 
     public static RaceHistoryState? WatchlistChanged(RaceHistoryState s, in RaceEvent e)

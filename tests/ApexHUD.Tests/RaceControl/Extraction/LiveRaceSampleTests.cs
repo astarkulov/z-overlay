@@ -273,9 +273,12 @@ public class LiveRaceSampleTests
     /// SC-21 / SC-20 through the production pipeline: builder → drafts → <see cref="ApexHUD.Core.RaceControl.History.TimelineRouter"/>
     /// (HIST-03, public API), with the router's own Auto from the sample (<c>TryAutoAssignOwnEntry</c>) on every heavy tick.
     /// <paramref name="onTick"/> sees each sample, the simulator's CamCarIdx of that frame and the live history state.
+    /// <paramref name="routerAuto"/> = false leaves the router's own Auto out, so only the extractor's draft can decide;
+    /// <paramref name="beforeRoute"/> sees each draft just before it is routed.
     /// </summary>
     private static void RunWithRouter(RaceSimulator sim, double seconds, ApexHUD.Core.RaceControl.History.TimelineRouter router,
-        Action<LiveRaceSample, int, RaceHistoryState?> onTick, List<RaceEventDraft>? drafts = null)
+        Action<LiveRaceSample, int, RaceHistoryState?> onTick, List<RaceEventDraft>? drafts = null, bool routerAuto = true,
+        Action<RaceEventDraft>? beforeRoute = null)
     {
         var h = new PipelineHarness(sim);
         h.Options.EmitRaceEvents = true;
@@ -286,10 +289,11 @@ public class LiveRaceSampleTests
             foreach (var d in h.Builder.Events.Items)
             {
                 drafts?.Add(d);
+                beforeRoute?.Invoke(d);
                 router.Route(in d);
             }
             var s = h.Builder.LiveSample!;
-            router.TryAutoAssignOwnEntry(s);
+            if (routerAuto) router.TryAutoAssignOwnEntry(s);
             onTick(s, h.Sim.Frame.ReadInt("CamCarIdx", -999), router.CurrentOf(HistorySpace.Live));
         });
     }
@@ -398,6 +402,59 @@ public class LiveRaceSampleTests
             checkedTicks++;
         });
         Assert.True(checkedTicks > 50 * 60, $"{checkedTicks} ticks after the choice");
+    }
+
+    [Fact]
+    public void OwnEntryAuto_OfTheExtractorAlone_SetsOurTeamInTheRouter_WhileTheCameraIsElsewhere()
+    {
+        // DL-042: without the router's own Auto the extractor's draft (CarIdx = PlayerCarIdx 3, EntryId −1) decides; the
+        // reducer resolves its slot. The camera is on car 5 from the first frame.
+        var router = new ApexHUD.Core.RaceControl.History.TimelineRouter();
+        int? own = null, cameraWhenOwnSet = null;
+        int ticksWithOwn = 0;
+        RunWithRouter(ExtractionTests.Sc21CameraAwayFromTheStart(5), 60, router, (s, simCamera, st) =>
+        {
+            Assert.Equal(simCamera, s.CameraCarIdx);
+            if (st?.OwnEntryId is not int id) return;
+            own ??= id;
+            cameraWhenOwnSet ??= s.CameraCarIdx;
+            Assert.Equal(own, id);
+            Assert.Equal(st.EntryIdByCarIdx[3], id);
+            Assert.Equal(EntryKey.Team(EnduranceScenarios.TeamId(3)), st.Entries[id].Identity.Key);
+            if (s.CameraCarIdx != 3) Assert.NotEqual(st.EntryIdByCarIdx[s.CameraCarIdx], id);
+            Assert.Equal(OwnEntrySource.Auto, st.OwnEntrySource);
+            ticksWithOwn++;
+        }, routerAuto: false);
+        Assert.Equal(5, cameraWhenOwnSet);
+        Assert.True(ticksWithOwn > 59 * 60, $"{ticksWithOwn} ticks with our team"); // from the first frame of the race
+    }
+
+    [Fact]
+    public void UsersChoice_MadeBeforeTheExtractorsAuto_StandsInTheRouter()
+    {
+        // The user chooses the team of car 5 (SetOwnEntry) just before the extractor's Auto for car 3 is routed: the Auto
+        // resolves to an entry now, and still does not override the user's choice (HIST-01 rule, DL-042).
+        var router = new ApexHUD.Core.RaceControl.History.TimelineRouter();
+        int? chosen = null;
+        int checkedTicks = 0, autos = 0;
+        RunWithRouter(ExtractionTests.Sc21CameraAwayFromTheStart(5), 60, router, (s, _, st) =>
+        {
+            if (chosen is null) return;
+            Assert.Equal(chosen, st!.OwnEntryId);
+            Assert.Equal(OwnEntrySource.User, st.OwnEntrySource);
+            Assert.Equal(EntryKey.Team(EnduranceScenarios.TeamId(5)), st.Entries[chosen.Value].Identity.Key);
+            checkedTicks++;
+        }, beforeRoute: d =>
+        {
+            if (d.Kind != RaceEventKind.OwnEntryAssigned) return;
+            autos++;
+            var st = router.CurrentOf(HistorySpace.Live)!;
+            Assert.Null(st.OwnEntryId);
+            chosen = st.EntryIdByCarIdx[5];
+            Assert.True(router.ApplyCommand(new SetOwnEntry(chosen.Value)));
+        });
+        Assert.Equal(1, autos);
+        Assert.True(checkedTicks > 59 * 60, $"{checkedTicks} ticks after the choice");
     }
 
     [Fact]

@@ -805,30 +805,25 @@ public class ExtractionTests
     }
 
     /// <summary>
-    /// Folds the recorded drafts through the HIST-01 reducer (public API). <paramref name="userSlot"/>: the user's
-    /// choice (<c>OwnEntryAssigned{User}</c>, as <c>TimelineRouter</c> writes it for <c>SetOwnEntry</c>) placed just before
-    /// the extractor's Auto: the entry of that slot, or −1 for an explicit clear (DL-021); null = no choice.
-    /// <paramref name="resolveAuto"/>: the Auto draft gets the entry of its <c>CarIdx</c> slot at that moment
-    /// (<see cref="RaceReducer.ResolveEntryId"/>), the resolution 05 §3.1 gives every extractor event.
+    /// Folds the recorded drafts, exactly as the extractor wrote them, through the HIST-01 reducer (public API).
+    /// <paramref name="userSlot"/>: the user's choice (<c>OwnEntryAssigned{User}</c>, as <c>TimelineRouter</c> writes it for
+    /// <c>SetOwnEntry</c>: with the EntryId the user picked) placed just before the extractor's Auto: the entry of that
+    /// slot, or −1 for an explicit clear (DL-021); null = no choice. The Auto draft is not touched: its CarIdx slot is
+    /// resolved by the reducer (05 §3.1, DL-042).
     /// </summary>
-    private static RaceHistoryState FoldOwn(Recorder r, int? userSlot, bool resolveAuto)
+    private static RaceHistoryState FoldOwn(Recorder r, int? userSlot)
     {
         var state = RaceHistoryState.Empty(new TimelineInfo { TimelineId = Guid.NewGuid(), RaceKey = r.B.Extractor!.LiveRaceKey });
         long seq = 0;
-        foreach (var draft in r.Events)
+        foreach (var d in r.Events)
         {
-            var d = draft;
-            if (d.Kind == RaceEventKind.OwnEntryAssigned)
+            if (d.Kind == RaceEventKind.OwnEntryAssigned && userSlot is int slot)
             {
-                if (userSlot is int slot)
-                {
-                    int entry = slot >= 0 ? state.EntryIdByCarIdx[slot] : -1;
-                    var user = RaceEventDraft.Create(RaceEventKind.OwnEntryAssigned, d.Header.SessionTime, d.Header.SessionNum, entry, -1,
-                        ValueOrigin.Manual, EventQuality.None, new OwnEntryAssignedPayload { PreviousEntryId = -1, Source = OwnEntrySource.User },
-                        null, d.Source);
-                    state = RaceReducer.Apply(state, RaceEvent.FromDraft(user, ++seq));
-                }
-                if (resolveAuto) d.Header = d.Header with { EntryId = RaceReducer.ResolveEntryId(state, -1, d.Header.CarIdx) };
+                int entry = slot >= 0 ? state.EntryIdByCarIdx[slot] : -1;
+                var user = RaceEventDraft.Create(RaceEventKind.OwnEntryAssigned, d.Header.SessionTime, d.Header.SessionNum, entry, -1,
+                    ValueOrigin.Manual, EventQuality.None, new OwnEntryAssignedPayload { PreviousEntryId = -1, Source = OwnEntrySource.User },
+                    null, d.Source);
+                state = RaceReducer.Apply(state, RaceEvent.FromDraft(user, ++seq));
             }
             state = RaceReducer.Apply(state, RaceEvent.FromDraft(d, ++seq));
         }
@@ -858,30 +853,27 @@ public class ExtractionTests
         r.Run(60);
         AssertAuto(Assert.Single(r.Of(RaceEventKind.OwnEntryAssigned)), 3);
 
-        // Auto alone: our team = the entry in slot 3 — not the entry of car 5 or of any other car the camera showed
-        var auto = FoldOwn(r, userSlot: null, resolveAuto: true);
+        // Auto alone, folded as written: our team = the entry in slot 3 — not the entry of car 5 or of any other car the
+        // camera showed
+        var auto = FoldOwn(r, userSlot: null);
         Assert.Equal(auto.EntryIdByCarIdx[3], auto.OwnEntryId);
         Assert.NotEqual(auto.EntryIdByCarIdx[5], auto.OwnEntryId);
         Assert.Equal(OwnEntrySource.Auto, auto.OwnEntrySource);
         Assert.Equal(EntryKey.Team(EnduranceScenarios.TeamId(3)), auto.Entries[auto.OwnEntryId!.Value].Identity.Key);
 
-        // The user chose car 5 before the Auto arrived: the choice stands (HIST-01 rule), resolved Auto or not
-        foreach (bool resolve in new[] { true, false })
-        {
-            var user = FoldOwn(r, userSlot: 5, resolveAuto: resolve);
-            Assert.Equal(user.EntryIdByCarIdx[5], user.OwnEntryId);
-            Assert.Equal(OwnEntrySource.User, user.OwnEntrySource);
-        }
+        // The user chose car 5 before the Auto arrived: the choice stands (HIST-01 rule), although the Auto now resolves
+        var user = FoldOwn(r, userSlot: 5);
+        Assert.Equal(user.EntryIdByCarIdx[5], user.OwnEntryId);
+        Assert.Equal(EntryKey.Team(EnduranceScenarios.TeamId(5)), user.Entries[user.OwnEntryId!.Value].Identity.Key);
+        Assert.Equal(OwnEntrySource.User, user.OwnEntrySource);
 
         // An explicit clear by the user (EntryId −1, DL-021) is a decision too: Auto does not fill it
-        var cleared = FoldOwn(r, userSlot: -1, resolveAuto: true);
+        var cleared = FoldOwn(r, userSlot: -1);
         Assert.Null(cleared.OwnEntryId);
         Assert.Equal(OwnEntrySource.User, cleared.OwnEntrySource);
     }
 
-    [Fact(Skip = "BLOCKED (TEL-03-f1, outside the task's files): IdentityReducer.OwnEntryAssigned (HIST-01) takes the Auto entry from "
-        + "Header.EntryId only and does not resolve the CarIdx slot through RaceReducer.ResolveEntryId as the other extractor events "
-        + "are resolved (05 §3.1); the extractor cannot know EntryId. Remove Skip when HIST-01 resolves it.")]
+    [Fact]
     public void OwnEntryAuto_FromTheExtractor_SetsOwnEntryId_InTheFoldAsWritten()
     {
         var r = new Recorder(Sc21CameraAwayFromTheStart(5));
@@ -889,5 +881,6 @@ public class ExtractionTests
         var s = r.Fold(); // the drafts exactly as the extractor wrote them
         Assert.Equal(s.EntryIdByCarIdx[3], s.OwnEntryId);
         Assert.Equal(OwnEntrySource.Auto, s.OwnEntrySource);
+        Assert.Equal(EntryKey.Team(EnduranceScenarios.TeamId(3)), s.Entries[s.OwnEntryId!.Value].Identity.Key);
     }
 }
