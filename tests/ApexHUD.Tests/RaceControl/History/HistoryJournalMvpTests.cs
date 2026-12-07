@@ -497,6 +497,121 @@ public sealed class HistoryJournalMvpTests : IDisposable
         Assert.Equal(1, second.Engine.Diagnostics.Journal.CatalogLookups);
     }
 
+    // ================================================================ HIST-06-f4 (DL-056): QA-11 findings F1 and F3
+
+    [Fact]
+    public void F1_after_a_restart_the_ProcessRestart_gap_starts_at_the_last_SessionTime_in_the_journal_and_every_lap_is_restored()
+    {
+        // Extractor events name the car by its slot (EntryId −1, 05 §3.1). Laps 1 and 2 of slot 3 and slot 5: the last
+        // event of the journal is the lap 2 of slot 5 at 1203.25 s (QA-11 F1: SC-24 — 6997.317 s, not 6988.117 s).
+        var first = Start();
+        var src = Drafts.Src(1);
+        first.Write(RaceStart(1, 1000, 900_000_011));
+        first.Write(Drafts.Lap(src, 1100, 3, 1), Drafts.Lap(src, 1101.5, 5, 1), Drafts.Lap(src, 1200, 3, 2), Drafts.Lap(src, 1203.25, 5, 2));
+        first.Process();
+        var id = first.Engine.Current.Timeline.TimelineId;
+        first.Engine.Dispose();
+        var dir = LineOf(id);
+        AssertSeq1ToN(Journal(dir), 7); // session, 2 teams, 4 laps
+
+        var second = Start();
+        second.Process();
+        var restored = second.Engine.Current;
+        Assert.Equal(id, restored.Timeline.TimelineId);
+        Assert.Equal(7, restored.LastSeq);
+        Assert.Equal(1203.25, restored.LastSessionTime);
+        Assert.Equal(new[] { 1, 2 }, restored.Entries[0].Laps.Select(l => l.LapNumber).ToArray()); // team 1001, slot 3
+        Assert.Equal(new[] { 1, 2 }, restored.Entries[1].Laps.Select(l => l.LapNumber).ToArray()); // team 1002, slot 5
+
+        second.Write(RaceStart(1, 26310, 900_000_011));
+        second.Write(Drafts.Flag(src, 26400, 1));
+        second.Process();
+        Assert.Equal(id, second.Engine.Current.Timeline.TimelineId);
+        second.Engine.Dispose();
+
+        var events = Journal(dir);
+        AssertSeq1ToN(events, 9); // 7 before, ProcessRestart, flag 1 (session and teams are duplicates)
+        var restart = events[7].PayloadAs<TelemetryGapPayload>();
+        Assert.Equal((RaceEventKind.TelemetryGapDetected, GapReason.ProcessRestart, 1203.25, 26310.0),
+            (events[7].Kind, restart.Reason, restart.FromSessionTime, restart.ToSessionTime)); // 06 §8.2 p.5
+    }
+
+    [Fact]
+    public void F1_the_fold_ends_at_the_last_SessionTime_of_the_journal_also_when_the_reducers_skip_that_event()
+    {
+        // 06 §8.2 p.5: the continuation starts at the last time in the journal. The last journal event here is the same
+        // team in the same slot again (1150 s) — a duplicate for the reducers (05 §7.3), so it moves no projection.
+        var src = Drafts.Src(1);
+        var timeline = new Guid("7c0a0000-0000-4000-8000-0000000000f1");
+        var key = RaceKey.LiveOnline(900_000_012, 2);
+        var events = new[]
+        {
+            RaceEvent.FromDraft(Drafts.Session(src, 1000, 900_000_012), 1),
+            RaceEvent.FromDraft(Drafts.Entry(src, 1000, 1001, 3), 2),
+            RaceEvent.FromDraft(Drafts.Flag(src, 1100, 1), 3),
+            RaceEvent.FromDraft(Drafts.Entry(src, 1150, 1001, 3), 4),
+        };
+
+        var state = HistoryJournal.Fold(timeline, key, events, 4, journalLastSessionTime: 1150);
+        Assert.Equal((4L, 1150.0), (state.LastSeq, state.LastSessionTime));
+        Assert.Equal(1, state.Counters.DuplicatesSkipped);
+        var plain = HistoryJournal.Fold(timeline, key, events, 4);
+        Assert.Equal(1100.0, plain.LastSessionTime); // the reducers alone stop at the last applied event
+        Assert.Equal(1100.0, HistoryJournal.Fold(timeline, key, events, 4, journalLastSessionTime: 900).LastSessionTime); // never back
+    }
+
+    [Fact]
+    public void F3_A_gen1_then_B_gen2_then_A_gen3_continues_A_first_with_one_SourceChanged_gap_that_has_an_end()
+    {
+        // DL-043 (в), 06 §14.5: each source generation ends with TelemetryGapDetected{SourceChanged} from its last
+        // transferred frame, end unknown (05 §7.5, TelemetryService). Race A (gen 1) ends at 1015 s; B is gen 2; A comes
+        // back in gen 3 at 1300 s. A's journal: no gap with an unknown end; first after the return — SourceChanged
+        // 1015 → 1300 s of generation 3.
+        var rig = Start();
+        rig.Write(RaceStart(1, 1000, 900_000_021));
+        rig.Write(Drafts.Flag(Drafts.Src(1), 1010, 1));
+        rig.Write(Drafts.Gap(Drafts.Src(1), GapReason.SourceChanged, 1015, double.NaN));
+        rig.Process();
+        var a = rig.Engine.Current.Timeline.TimelineId;
+
+        rig.Channel.BeginGeneration(2);
+        rig.Write(RaceStart(2, 200, 900_000_022));
+        rig.Write(Drafts.Flag(Drafts.Src(2), 210, 2));
+        rig.Process();
+        Assert.True(rig.Engine.TryEnqueue(Mark(MarkB)));
+        rig.Process();
+        var b = rig.Engine.Current.Timeline.TimelineId;
+        Assert.NotEqual(a, b);
+        rig.Write(Drafts.Gap(Drafts.Src(2), GapReason.SourceChanged, 215, double.NaN));
+        rig.Process();
+        var aDir = LineOf(a);
+        var aBefore = Journal(aDir);
+        AssertSeq1ToN(aBefore, 5); // session, 2 teams, flag 1, RaceSessionEnded{SourceChanged}
+        Assert.Equal((RaceEventKind.RaceSessionEnded, 1015.0), (aBefore[4].Kind, aBefore[4].Header.SessionTime)); // the last frame of gen 1
+
+        rig.Channel.BeginGeneration(3);
+        rig.Write(RaceStart(3, 1300, 900_000_021));
+        rig.Write(Drafts.Flag(Drafts.Src(3), 1310, 3));
+        rig.Process();
+        Assert.Equal(a, rig.Engine.Current.Timeline.TimelineId);
+        Assert.Equal(3, rig.Engine.Current.Timeline.SourceGeneration);
+        rig.Engine.Dispose();
+
+        Assert.Equal(2, Lines().Count);
+        var events = Journal(aDir);
+        AssertSeq1ToN(events, 7); // 5 before, SourceChanged, flag 3
+        var gap = events[5].PayloadAs<TelemetryGapPayload>();
+        Assert.Equal((RaceEventKind.TelemetryGapDetected, GapReason.SourceChanged, 1015.0, 1300.0, 3L),
+            (events[5].Kind, gap.Reason, gap.FromSessionTime, gap.ToSessionTime, gap.SourceGeneration));
+        Assert.Single(events, e => e.Kind == RaceEventKind.TelemetryGapDetected);
+        Assert.Equal(new uint[] { 1, 3 }, FlagsOf(events));
+        Assert.Equal(TimelineStatus.Active, Manifest(aDir).Status);
+        var bDir = LineOf(b);
+        Assert.Equal(new[] { MarkB }, MarksOf(Journal(bDir)));
+        Assert.DoesNotContain(Journal(bDir), e => e.Kind == RaceEventKind.TelemetryGapDetected); // B was not continued
+        Assert.Equal((TimelineStatus.Closed, LineCloseReason.NewRace), (Manifest(bDir).Status, Manifest(bDir).CloseReason));
+    }
+
     // ================================================================ no wrong merge (06 §14.5, DL-028)
 
     [Theory]
