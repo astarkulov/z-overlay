@@ -125,33 +125,70 @@ public class MvpScenarioTests(ITestOutputHelper output)
     }
 
     /// <summary>
-    /// E4 (07 §7, оракул а): net order B, A, D, C with ranges P1–P2, P1–P2, P3, P4. The strategy estimates the remaining
-    /// stops from the observed stints (07 §5.2); SC-01's stint lengths do not give E4's n (A 2, B 1 (1–2), C 2, D 1).
+    /// SC-01 (12 §4, DL-049, оракулы б, д по 07 §4.3, §4.4, §5.2, §7, П1, П5, П7, П9): at the E4 moment the expectation is
+    /// the independent analytics of the scenario's actual inputs (results/qa04-findings.md §4, §7), not E4's inputs —
+    /// E4 itself is checked with its literals by T-MATH-11 (<c>NetPositionTests</c>), unchanged.
+    /// <para>Literals of 12 §4: <c>E[L_stop]</c> A, C, D = 27.2 [25.27..29.13], B = 25.9, <c>X</c> = 0; <c>n</c> A 2, B 2,
+    /// C 3 (2–3), D 2; <c>ρ_D</c> = 0; net A P1, B P2, D P3 (P3–P4), C P4 (P3–P4). Tolerance 0.05 s on the losses
+    /// (qa04-findings §4.5): it covers the one-tick (1/60 s) measurement of <c>S</c> (§6.2) and the two-decimal literals.</para>
     /// </summary>
-    [Fact(Skip = "QA-04 finding (12 §4 SC-01 / 07 §7 E4 vs pipeline): at the E4 moment the pipeline gives net A 1/1/1, B 2/2/2, "
-        + "C 3/4/4, D 3/3/4 (Lo/Mid/Hi), not E4's B, A, D, C (A 1–2, B 1–2, C 4, D 3). 07 §5.2 estimates n from the observed "
-        + "stints — A 2, B 2 (stints 20, 20; E4: 1 (1–2)), C 2–3 (15, 20; E4: 2), D 2 (20, 24; E4: 1) — and E[L_stop] from "
-        + "the class visits (22.3–23.6 s; E4: 60 s). EnduranceScenarios.Sc01 (QA-03) does not imply E4's inputs. Owner: "
-        + "QA-03 scenario / 12 §4 SC-01; expectation not changed.")]
+    [Fact]
     [Trait("Test", "SC-01")]
-    public void SC01_net_order_and_ranges_match_E4()
+    public void SC01_net_position_matches_the_scenario_analytics()
     {
         var (rig, s) = Sc01AtE4();
         using (rig)
         {
+            AssertNoFaults(rig);
             var h = rig.History.Current;
-            RangeCell Net(int car) => s.EntryAt(CarEntry(h, car).EntryId)!.NetPosition;
+            EntryStrategy E(int car) => s.EntryAt(CarEntry(h, car).EntryId)!;
             for (int car = 1; car <= 4; car++)
             {
-                var es = s.EntryAt(CarEntry(h, car).EntryId)!;
+                var es = E(car);
                 output.WriteLine($"car {car}: net {es.NetPosition.Lo}/{es.NetPosition.Mid}/{es.NetPosition.Hi}, n {es.StopsRemaining.Lo}/"
-                    + $"{es.StopsRemaining.Mid}/{es.StopsRemaining.Hi}, E[L] {es.ExpectedStopLoss.Mid:0.0}, rho {es.CurrentVisitRemainder.Mid:0.0}");
+                    + $"{es.StopsRemaining.Mid}/{es.StopsRemaining.Hi}, E[L] {es.ExpectedStopLoss.Lo:0.000}/{es.ExpectedStopLoss.Mid:0.000}/"
+                    + $"{es.ExpectedStopLoss.Hi:0.000}, X {es.LastVisitLoss.Extra:0.000}, rho {es.CurrentVisitRemainder.Lo:0.000}/"
+                    + $"{es.CurrentVisitRemainder.Mid:0.000}/{es.CurrentVisitRemainder.Hi:0.000}");
             }
-            // E4: A P2 (P1–P2), B P1 (P1–P2), C P4, D P3
-            Assert.Equal((1.0, 2.0, 2.0), (Net(1).Lo, Net(1).Mid, Net(1).Hi));
-            Assert.Equal((1.0, 1.0, 2.0), (Net(2).Lo, Net(2).Mid, Net(2).Hi));
-            Assert.Equal((4.0, 4.0, 4.0), (Net(3).Lo, Net(3).Mid, Net(3).Hi));
-            Assert.Equal((3.0, 3.0, 3.0), (Net(4).Lo, Net(4).Mid, Net(4).Hi));
+            const double tol = 0.05;
+
+            // X = 0 (б: laps L, L + 1 of a visit across the line = 103.6 and 103.6 + S, N = 7.2 + S = LL) for every car's last
+            // completed visit (A lap 30, B 40, C 35, D 20)
+            for (int car = 1; car <= 4; car++)
+                Assert.InRange(E(car).LastVisitLoss.Extra, 0.0 - tol, 0.0 + tol);
+
+            // E[L_stop] = OH + E[S] + X: A, C, D 27.2 [25.27..29.13] (class median S 20, σ̂_c 1.927), B 25.9 (own S 18.7, σ̂ 0)
+            foreach (int car in new[] { 1, 3, 4 })
+            {
+                var l = E(car).ExpectedStopLoss;
+                Assert.InRange(l.Lo, 25.27 - tol, 25.27 + tol);
+                Assert.InRange(l.Mid, 27.2 - tol, 27.2 + tol);
+                Assert.InRange(l.Hi, 29.13 - tol, 29.13 + tol);
+            }
+            var lb = E(2).ExpectedStopLoss;
+            Assert.InRange(lb.Lo, 25.9 - tol, 25.9 + tol);
+            Assert.InRange(lb.Mid, 25.9 - tol, 25.9 + tol);
+            Assert.InRange(lb.Hi, 25.9 - tol, 25.9 + tol);
+
+            // n (07 §5.2 from the observed stints, K_fin = 100): A 2, B 2, C 3 (2–3), D 2
+            RangeCell N(int car) => E(car).StopsRemaining;
+            Assert.Equal((2.0, 2.0, 2.0), (N(1).Lo, N(1).Mid, N(1).Hi));
+            Assert.Equal((2.0, 2.0, 2.0), (N(2).Lo, N(2).Mid, N(2).Hi));
+            Assert.Equal((2.0, 3.0, 3.0), (N(3).Lo, N(3).Mid, N(3).Hi));
+            Assert.Equal((2.0, 2.0, 2.0), (N(4).Lo, N(4).Mid, N(4).Hi));
+
+            // ρ_D = max(0, E[LL_D] − lost 68.8) = 0 (07 §7): D has stood 64.6 s, E[LL_D] ≤ 29.13
+            var rho = E(4).CurrentVisitRemainder;
+            Assert.InRange(rho.Lo, 0.0, 0.0 + tol);
+            Assert.InRange(rho.Mid, 0.0, 0.0 + tol);
+            Assert.InRange(rho.Hi, 0.0, 0.0 + tol);
+
+            // Net position: A P1, B P2, D P3 (P3–P4), C P4 (P3–P4)
+            RangeCell Net(int car) => E(car).NetPosition;
+            Assert.Equal((1.0, 1.0, 1.0), (Net(1).Lo, Net(1).Mid, Net(1).Hi));
+            Assert.Equal((2.0, 2.0, 2.0), (Net(2).Lo, Net(2).Mid, Net(2).Hi));
+            Assert.Equal((3.0, 4.0, 4.0), (Net(3).Lo, Net(3).Mid, Net(3).Hi));
+            Assert.Equal((3.0, 3.0, 4.0), (Net(4).Lo, Net(4).Mid, Net(4).Hi));
         }
     }
 
