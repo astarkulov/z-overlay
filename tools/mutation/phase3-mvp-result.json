@@ -1,0 +1,219 @@
+[
+    {
+        "id":  "stops-ceil-to-floor",
+        "status":  "KILLED",
+        "detail":  "n(S, a) rounds the stops down: a car that needs 2.4 tanks is told 2 stops",
+        "tests":  314,
+        "failed":  77
+    },
+    {
+        "id":  "stops-plus-one",
+        "status":  "KILLED",
+        "detail":  "n(S, a) counts one stop more than needed whenever a stop is left",
+        "tests":  314,
+        "failed":  73
+    },
+    {
+        "id":  "stops-short-stint-plus-one-always",
+        "status":  "KILLED",
+        "detail":  "П10: the upper bound n_hi gets +1 even when no short stint was seen",
+        "tests":  314,
+        "failed":  53
+    },
+    {
+        "id":  "net-time-sign",
+        "status":  "KILLED",
+        "detail":  "NT = R - G: the gap is subtracted instead of added, a car far behind looks ahead",
+        "tests":  314,
+        "failed":  14
+    },
+    {
+        "id":  "finish-by-class-leader",
+        "status":  "KILLED",
+        "detail":  "K_fin of every car is taken from the leader of its own class, not from the absolute leader (07 §8.1, 07 §13 case 3)",
+        "tests":  314,
+        "failed":  1
+    },
+    {
+        "id":  "finish-crossing-ge-to-gt",
+        "status":  "KILLED",
+        "detail":  "A lap crossing exactly at the checkered flag time no longer finishes the car by itself (\u003e= becomes \u003e)",
+        "tests":  275,
+        "failed":  1
+    },
+    {
+        "id":  "pitloss-reference-current-lap",
+        "status":  "KILLED",
+        "detail":  "R_sec is read over [p_in, p_out] of the pit lap itself instead of [p_in - 1, p_out - 1] of the previous lap",
+        "tests":  314,
+        "failed":  1
+    },
+    {
+        "id":  "pace-outlier-band-sigma-only",
+        "status":  "KILLED",
+        "detail":  "The outlier band loses its 1.5 % floor: with a tight spread ordinary laps are thrown out",
+        "tests":  314,
+        "failed":  2
+    },
+    {
+        "id":  "tire-age-lower-bound",
+        "status":  "KILLED",
+        "detail":  "The lower end L - lap(v_unk) of a tyre age range is one lap too high (the age is overstated)",
+        "tests":  275,
+        "failed":  14
+    },
+    {
+        "id":  "lap-key-same-source-replaces",
+        "status":  "KILLED",
+        "detail":  "A repeat of lap (EntryId, k) with the same time source is applied again instead of being a duplicate",
+        "tests":  275,
+        "failed":  6
+    },
+    {
+        "id":  "gap-key-reason-only",
+        "status":  "KILLED",
+        "detail":  "The natural key of a gap loses its start time: a second gap of the same reason is dropped as a duplicate",
+        "tests":  275,
+        "failed":  10
+    },
+    {
+        "id":  "journal-crc-not-checked",
+        "status":  "KILLED",
+        "detail":  "The journal reader no longer compares the batch CRC: a damaged payload is decoded as if it were whole",
+        "tests":  175,
+        "failed":  3
+    },
+    {
+        "id":  "journal-length-unbounded",
+        "status":  "KILLED",
+        "detail":  "The batch length loses its 1 MiB upper bound: a forged length up to the file size is allocated and read",
+        "tests":  175,
+        "failed":  3
+    },
+    {
+        "id":  "router-horizon-exclusive",
+        "status":  "KILLED",
+        "detail":  "After a playback loop an event exactly at the horizon is applied again (\u003c= becomes \u003c)",
+        "tests":  275,
+        "failed":  2
+    },
+    {
+        "id":  "own-entry-from-camera",
+        "status":  "KILLED",
+        "detail":  "The automatic \u0027our team\u0027 follows CamCarIdx when the camera shows a car (SC-21)",
+        "tests":  275,
+        "failed":  4
+    },
+    {
+        "id":  "channel-overflow-no-marker",
+        "status":  "KILLED",
+        "detail":  "The accumulated overflow gap is closed but its TelemetryGapDetected{ChannelOverflow} marker is never written",
+        "tests":  59,
+        "failed":  9
+    },
+    {
+        "id":  "channel-complete-loses-gap",
+        "status":  "KILLED",
+        "detail":  "Complete() drops the open gap instead of handing it over as the final gap",
+        "tests":  59,
+        "failed":  9
+    },
+    {
+        "id":  "rho-negative",
+        "status":  "KILLED",
+        "detail":  "ρ = E[LL] - lost without max(0, ...): a stop longer than expected gives back time (07 §13 case 2)",
+        "tests":  314,
+        "failed":  4
+    },
+    {
+        "id":  "rho-counted-twice",
+        "status":  "KILLED",
+        "detail":  "R = 2·ρ + n·E[L]: the remainder of the visit the car is in is added twice",
+        "tests":  314,
+        "failed":  5
+    },
+    {
+        "id":  "current-pit-also-in-stops",
+        "status":  "KILLED",
+        "detail":  "A car in the pit gets its stops from its progress now, not from p_out: the stop it is making is also left in n besides ρ",
+        "tests":  314,
+        "failed":  1
+    },
+    {
+        "id":  "unknown-strategy-zero-upper",
+        "status":  "KILLED",
+        "detail":  "П5: with only the class stints (strategy unknown) n_hi is 0 instead of unbounded \u0027?\u0027",
+        "tests":  314,
+        "failed":  4
+    },
+    {
+        "id":  "no-basis-zero-stops",
+        "status":  "KILLED",
+        "detail":  "Without any representative stint (no basis) the rival gets \u00270 stops\u0027 instead of unknown",
+        "tests":  314,
+        "failed":  2
+    },
+    {
+        "id":  "short-stint-in-full-average",
+        "status":  "KILLED",
+        "detail":  "П6, П10: a representative stint below the short fraction of the median is kept among the full stints",
+        "tests":  314,
+        "failed":  12
+    },
+    {
+        "id":  "repair-stint-in-full-average",
+        "status":  "KILLED",
+        "detail":  "П11 а: a stint that ended with an anomalous (repair) stop or a stop of unknown purpose counts as full",
+        "tests":  314,
+        "failed":  30
+    },
+    {
+        "id":  "sec-broadcast-message-in-race-control",
+        "status":  "KILLED",
+        "detail":  "Race Control code declares the iRacing broadcast message (camera, replay, pit commands): the first step of writing into the sim",
+        "tests":  117,
+        "failed":  1
+    },
+    {
+        "id":  "sec-second-sdk-reader",
+        "status":  "KILLED",
+        "detail":  "The Race Control host creates its own IRacingSdkReader next to the one of TelemetryService",
+        "tests":  117,
+        "failed":  1
+    },
+    {
+        "id":  "sec-process-start-in-race-control",
+        "status":  "KILLED",
+        "detail":  "Race Control code starts another process (outside the 02 §4.4 places)",
+        "tests":  117,
+        "failed":  1
+    },
+    {
+        "id":  "sec-network-in-race-control",
+        "status":  "KILLED",
+        "detail":  "The journal writer gets an HTTP client: Race Control data could be sent off the machine",
+        "tests":  117,
+        "failed":  1
+    },
+    {
+        "id":  "priv-diagnostics-leak-subsession-id",
+        "status":  "KILLED",
+        "detail":  "The Race Control section of the diagnostic report shows the race SubSessionId (in place of the last Seq)",
+        "tests":  24,
+        "failed":  3
+    },
+    {
+        "id":  "priv-recording-on-by-default",
+        "status":  "KILLED",
+        "detail":  "History recording to disk is on by default instead of off until the user enables it",
+        "tests":  75,
+        "failed":  13
+    },
+    {
+        "id":  "window-topmost",
+        "status":  "KILLED",
+        "detail":  "The Race Control window is created topmost (stays over the sim like an overlay)",
+        "tests":  28,
+        "failed":  3
+    }
+]
