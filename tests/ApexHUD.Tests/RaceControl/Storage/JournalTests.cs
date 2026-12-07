@@ -1072,3 +1072,614 @@ public class JournalTests
         Assert.False(TempLine.Root.StartsWith(appData, StringComparison.OrdinalIgnoreCase));
     }
 }
+
+// ==================================================================== STOR-01-f2: accounting of the journal (DL-029)
+
+/// <summary>Which operation a <see cref="FaultPlan"/> makes fail.</summary>
+public enum FaultPoint { None, Open, Write, Flush }
+
+/// <summary>How much of a failing write reaches the file.</summary>
+public enum TornWrite { Nothing, Half, All }
+
+/// <summary>
+/// Fault injection for the accounting tests (STOR-01-f2, DL-029). Segment files are real files in the test's temp
+/// folder, so the journal can be read back; the <see cref="Index"/>-th open, write or flush of the run (counted over all
+/// segments, from 0) fails with <see cref="Error"/>. A failing write first lets part of its bytes reach the file
+/// (<see cref="Torn"/>): a torn write, as when the disk fills in the middle of a batch. No disk is really filled.
+/// </summary>
+internal sealed class FaultPlan
+{
+    public FaultPoint Point { get; init; }
+    public int Index { get; init; } = -1;
+    public Exception Error { get; init; } = new IOException("synthetic io error");
+    public TornWrite Torn { get; init; }
+
+    public int Opens { get; private set; }
+    public int Writes { get; private set; }
+    public int Flushes { get; private set; }
+    public bool Fired { get; private set; }
+    public string? FiredPath { get; private set; }
+    /// <summary>File length when the fault fired (0 for a segment header, ≥ 32 for a batch).</summary>
+    public long FiredOffset { get; private set; }
+    public int FiredWriteLength { get; private set; }
+    /// <summary>Bytes of the failing write that reached the file.</summary>
+    public int FiredTornBytes { get; private set; }
+    /// <summary>Bytes of the whole line after every successful write (setup measurements for the size-limit test).</summary>
+    public List<long> LineBytesAfterWrite { get; } = new();
+    private long _lineBytes;
+
+    public IJournalFile Open(string path)
+    {
+        int n = Opens++;
+        if (Point == FaultPoint.Open && n == Index)
+        {
+            Fire(path, 0, 0, 0);
+            throw Error;
+        }
+        return new FaultyFile(this, path);
+    }
+
+    private void Fire(string path, long offset, int length, int torn)
+    {
+        Fired = true;
+        FiredPath = path;
+        FiredOffset = offset;
+        FiredWriteLength = length;
+        FiredTornBytes = torn;
+    }
+
+    private sealed class FaultyFile : IJournalFile
+    {
+        private readonly FaultPlan _plan;
+        private readonly string _path;
+        private readonly FileStream _stream;
+
+        public FaultyFile(FaultPlan plan, string path)
+        {
+            _plan = plan;
+            _path = path;
+            _stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.Read, bufferSize: 0, FileOptions.None);
+        }
+
+        public long Length => _stream.Length;
+
+        public void Write(ReadOnlySpan<byte> bytes)
+        {
+            int n = _plan.Writes++;
+            if (_plan.Point == FaultPoint.Write && n == _plan.Index)
+            {
+                int torn = _plan.Torn switch { TornWrite.All => bytes.Length, TornWrite.Half => bytes.Length / 2, _ => 0 };
+                _plan.Fire(_path, _stream.Length, bytes.Length, torn);
+                _stream.Write(bytes[..torn]);
+                throw _plan.Error;
+            }
+            _stream.Write(bytes);
+            _plan._lineBytes += bytes.Length;
+            _plan.LineBytesAfterWrite.Add(_plan._lineBytes);
+        }
+
+        public void FlushToDisk()
+        {
+            int n = _plan.Flushes++;
+            if (_plan.Point == FaultPoint.Flush && n == _plan.Index)
+            {
+                _plan.Fire(_path, _stream.Length, 0, 0);
+                throw _plan.Error;
+            }
+            _stream.Flush(); // unbuffered stream: the bytes are with the OS; flushing the device is not needed in a test
+        }
+
+        public void Dispose() => _stream.Dispose();
+    }
+}
+
+/// <summary>
+/// STOR-01-f2 (DL-029, user decision 2026-12-07): accounting invariants of the journal writer. Every event accepted by
+/// <c>Append</c> is durable, failed or pending; after <c>Close</c>/<c>Dispose</c> nothing is pending and each event is in
+/// the Durable range or in the Failed range with its reason (write error, no space, size limit, failed flush); a failure
+/// while closing is reported, not lost. Faults are injected through <see cref="IJournalFile"/> (<see cref="FaultPlan"/>,
+/// <see cref="FailingFile"/>, <see cref="ProbeFile"/>) — no disk is filled. After a failure the journal reads back as
+/// whole batches with <c>Seq</c> 1, 2, 3… without holes. The telemetry thread (which also reads the SDK) never waits for
+/// the journal. Oracles (12 §3): (а) hand-computed literals of short scenarios; (в) invariants checked after every call
+/// of a script, at every fault point of the script, and the hand-written batch walker <see cref="JournalKit.WalkBatches"/>.
+/// </summary>
+public class JournalAccountingTests
+{
+    private static readonly JournalWriteResult Nothing = JournalWriteResult.Nothing;
+
+    // ================================================================ literal scenarios (hand-computed)
+
+    [Fact]
+    public void A_flush_failure_in_Dispose_is_reported_by_Close_and_kept_in_the_accounting()
+    {
+        // Manual(1) is durable at once; Flag(2), Flag(3) wait for their batch; the flush on shutdown fails.
+        using var line = new TempLine();
+        var file = new ProbeFile();
+        var w = JournalWriter.CreateNew(line.Dir, JournalKit.Timeline, new JournalWriterOptions { Time = new FakeTime(), OpenFile = _ => file });
+        Assert.Equal(new JournalWriteResult(1, 1, 0, 0, JournalFailure.None), w.Append(JournalKit.Manual(1, 1.0)));
+        Assert.Equal(Nothing, w.Append(JournalKit.Flag(2, 2.0)));
+        Assert.Equal(Nothing, w.Append(JournalKit.Flag(3, 3.0)));
+        Assert.Equal(new JournalAccounting(1, 3, 1, 0, 2, 1, 1, 0, 0, JournalFailure.None, JournalOperation.None), w.Accounting);
+
+        file.FailFlush = new IOException("synthetic flush failure");
+        Assert.Equal(new JournalWriteResult(0, 0, 2, 3, JournalFailure.IoError), w.Close());
+
+        var expected = new JournalAccounting(1, 3, 1, 2, 0, 1, 1, 2, 3, JournalFailure.IoError, JournalOperation.Flush);
+        Assert.Equal(expected, w.Accounting);
+        Assert.Equal(JournalWriterState.Disposed, w.State);
+        Assert.Equal(Nothing, w.Close()); // a second close reports nothing new
+        w.Dispose();
+        Assert.Equal(expected, w.Accounting); // still readable after Dispose
+    }
+
+    [Fact]
+    public void Dispose_alone_keeps_the_last_failed_range()
+    {
+        using var line = new TempLine();
+        var file = new FailingFile();
+        var w = JournalWriter.CreateNew(line.Dir, JournalKit.Timeline, new JournalWriterOptions { Time = new FakeTime(), OpenFile = _ => file });
+        w.Append(JournalKit.Manual(1, 1.0));
+        w.Append(JournalKit.Lap(2, 2.0));
+        w.Append(JournalKit.Lap(3, 3.0, lap: 2));
+        w.Append(JournalKit.Lap(4, 4.0, lap: 3));
+        file.FailWrite = new IOException("synthetic disk full", unchecked((int)0x80070070)); // ERROR_DISK_FULL
+        w.Dispose();
+        Assert.Equal(new JournalAccounting(1, 4, 1, 3, 0, 1, 1, 2, 4, JournalFailure.DiskFull, JournalOperation.Write), w.Accounting);
+    }
+
+    [Fact]
+    public void Disk_full_on_write_then_every_later_event_fails_with_the_same_reason()
+    {
+        using var line = new TempLine();
+        var file = new FailingFile();
+        using var w = JournalWriter.CreateNew(line.Dir, JournalKit.Timeline, new JournalWriterOptions { Time = new FakeTime(), OpenFile = _ => file });
+        Assert.Equal(new JournalWriteResult(1, 1, 0, 0, JournalFailure.None), w.Append(JournalKit.Manual(1, 1.0)));
+        w.Append(JournalKit.Flag(2, 2.0));
+        file.FailWrite = new IOException("synthetic disk full", unchecked((int)0x80070070));
+        Assert.Equal(new JournalWriteResult(0, 0, 2, 3, JournalFailure.DiskFull), w.Append(JournalKit.Manual(3, 3.0)));
+        Assert.Equal(new JournalWriteResult(0, 0, 4, 4, JournalFailure.DiskFull), w.Append(JournalKit.Flag(4, 4.0)));
+        Assert.Equal(Nothing, w.Tick());
+        Assert.Equal(Nothing, w.Flush());
+        Assert.Equal(Nothing, w.Close());
+        Assert.Equal(new JournalAccounting(1, 4, 1, 3, 0, 1, 1, 2, 4, JournalFailure.DiskFull, JournalOperation.Write), w.Accounting);
+    }
+
+    [Fact]
+    public void A_new_segment_that_cannot_be_created_fails_the_batch_with_its_reason()
+    {
+        // MaxSegmentBytes = 100: the batch of Manual(2) does not fit after the batch of Manual(1), so the writer rolls;
+        // segment 2 cannot be created (disk full, ERROR_HANDLE_DISK_FULL 39).
+        using var line = new TempLine();
+        int opened = 0;
+        var w = JournalWriter.CreateNew(line.Dir, JournalKit.Timeline, new JournalWriterOptions
+        {
+            Time = new FakeTime(),
+            MaxSegmentBytes = 100,
+            OpenFile = _ => opened++ == 0 ? new FailingFile() : throw new IOException("synthetic disk full", unchecked((int)0x80070027)),
+        });
+        Assert.Equal(new JournalWriteResult(1, 1, 0, 0, JournalFailure.None), w.Append(JournalKit.Manual(1, 1.0)));
+        Assert.Equal(new JournalWriteResult(0, 0, 2, 2, JournalFailure.DiskFull), w.Append(JournalKit.Manual(2, 2.0)));
+        Assert.Equal(2, opened);
+        Assert.Equal(Nothing, w.Close());
+        Assert.Equal(new JournalAccounting(1, 2, 1, 1, 0, 1, 1, 2, 2, JournalFailure.DiskFull, JournalOperation.OpenSegment), w.Accounting);
+    }
+
+    [Fact]
+    public void The_size_limit_reached_while_closing_fails_the_pending_events()
+    {
+        // MaxLineBytes = 33: the 32-byte segment header fits, no batch does (a batch is at least 12 + 13 bytes).
+        using var line = new TempLine();
+        var w = JournalWriter.CreateNew(line.Dir, JournalKit.Timeline, new JournalWriterOptions { Time = new FakeTime(), MaxLineBytes = 33 });
+        w.Append(JournalKit.Flag(1, 1.0));
+        w.Append(JournalKit.Flag(2, 2.0));
+        Assert.Equal(new JournalWriteResult(0, 0, 1, 2, JournalFailure.SizeLimit), w.Close());
+        Assert.Equal(new JournalAccounting(1, 2, 0, 2, 0, 0, 0, 1, 2, JournalFailure.SizeLimit, JournalOperation.SizeCheck), w.Accounting);
+        Assert.Equal(32, new FileInfo(line.Segment(1)).Length);
+        var read = JournalReader.ReadLine(line.Dir, JournalKit.Timeline);
+        Assert.Empty(read.Events);
+        Assert.Equal(0, read.LastSeq);
+    }
+
+    [Fact]
+    public void A_continued_line_already_at_its_size_limit_fails_from_its_first_seq()
+    {
+        using var line = new TempLine();
+        using (var first = JournalWriter.CreateNew(line.Dir, JournalKit.Timeline, new JournalWriterOptions { Time = new FakeTime() }))
+            first.Append(JournalKit.Manual(1, 1.0));
+        long existing = new FileInfo(line.Segment(1)).Length;
+
+        using var w = JournalWriter.ContinueInNewSegment(line.Dir, JournalKit.Timeline, 2, new JournalWriterOptions { Time = new FakeTime(), MaxLineBytes = existing });
+        Assert.Equal(JournalWriterState.Stopped, w.State);
+        Assert.Equal(new JournalWriteResult(0, 0, 2, 2, JournalFailure.SizeLimit), w.Append(JournalKit.Flag(2, 2.0)));
+        Assert.Equal(Nothing, w.Close());
+        Assert.Equal(new JournalAccounting(2, 1, 0, 1, 0, 0, 0, 2, 2, JournalFailure.SizeLimit, JournalOperation.SizeCheck), w.Accounting);
+        Assert.False(File.Exists(line.Segment(2))); // nothing was created
+    }
+
+    [Fact]
+    public void An_unexpected_exception_escapes_but_the_events_stay_accounted()
+    {
+        // Not an IO error (a defect of the file layer): it is rethrown, and the events of the call are still failed.
+        using var line = new TempLine();
+        var file = new FailingFile();
+        using var w = JournalWriter.CreateNew(line.Dir, JournalKit.Timeline, new JournalWriterOptions { Time = new FakeTime(), OpenFile = _ => file });
+        w.Append(JournalKit.Manual(1, 1.0));
+        file.FailWrite = new InvalidOperationException("synthetic defect");
+        Assert.Throws<InvalidOperationException>(() => w.Append(JournalKit.Manual(2, 2.0)));
+        Assert.Equal(JournalWriterState.Stopped, w.State);
+        Assert.Equal(new JournalAccounting(1, 2, 1, 1, 0, 1, 1, 2, 2, JournalFailure.IoError, JournalOperation.Write), w.Accounting);
+        Assert.Equal(new JournalWriteResult(0, 0, 3, 3, JournalFailure.IoError), w.Append(JournalKit.Flag(3, 3.0)));
+    }
+
+    // ================================================================ invariants at every fault point of a script
+
+    /// <summary>What the calls reported, Seq by Seq; each Seq at most once.</summary>
+    private sealed class Ledger
+    {
+        private readonly HashSet<long> _seen = new();
+        public long Durable, Failed, DurableMin = long.MaxValue, DurableMax, FailedMin = long.MaxValue, FailedMax;
+        public readonly HashSet<JournalFailure> Reasons = new();
+
+        public void Add(JournalWriteResult r)
+        {
+            if (r.HasDurable)
+            {
+                Assert.True(r.DurableFirstSeq <= r.DurableLastSeq);
+                for (long s = r.DurableFirstSeq; s <= r.DurableLastSeq; s++) Assert.True(_seen.Add(s), "Seq " + s + " reported twice");
+                Durable += r.DurableLastSeq - r.DurableFirstSeq + 1;
+                DurableMin = Math.Min(DurableMin, r.DurableFirstSeq);
+                DurableMax = Math.Max(DurableMax, r.DurableLastSeq);
+            }
+            if (r.HasFailed)
+            {
+                Assert.True(r.FailedFirstSeq <= r.FailedLastSeq);
+                Assert.NotEqual(JournalFailure.None, r.Failure);
+                for (long s = r.FailedFirstSeq; s <= r.FailedLastSeq; s++) Assert.True(_seen.Add(s), "Seq " + s + " reported twice");
+                Failed += r.FailedLastSeq - r.FailedFirstSeq + 1;
+                FailedMin = Math.Min(FailedMin, r.FailedFirstSeq);
+                FailedMax = Math.Max(FailedMax, r.FailedLastSeq);
+                Reasons.Add(r.Failure);
+            }
+            else
+            {
+                Assert.Equal(JournalFailure.None, r.Failure);
+            }
+        }
+    }
+
+    /// <summary>The invariants of DL-029, checked after every call.</summary>
+    private static void CheckInvariants(JournalWriter w, Ledger ledger)
+    {
+        var a = w.Accounting;
+        Assert.Equal(w.NextSeq - a.FirstSeq, a.Accepted);
+        Assert.Equal(a.Accepted, a.DurableCount + a.FailedCount + a.PendingCount); // accepted = durable + failed + pending
+        Assert.True(a.IsBalanced);
+        Assert.Equal(w.PendingCount, a.PendingCount);
+        Assert.Equal(a.FirstSeq - 1 + a.DurableCount, w.LastDurableSeq);
+
+        if (a.DurableCount > 0)
+        {
+            Assert.Equal(a.FirstSeq, a.DurableFirstSeq);
+            Assert.Equal(a.FirstSeq + a.DurableCount - 1, a.DurableLastSeq);
+        }
+        else
+        {
+            Assert.Equal((0L, 0L), (a.DurableFirstSeq, a.DurableLastSeq));
+        }
+
+        if (a.FailedCount > 0)
+        {
+            Assert.Equal(a.FirstSeq + a.DurableCount, a.FailedFirstSeq);   // right after the durable ones
+            Assert.Equal(a.FailedFirstSeq + a.FailedCount - 1, a.FailedLastSeq);
+            Assert.Equal(w.NextSeq - 1, a.FailedLastSeq);                  // ... up to the last accepted
+            Assert.Equal(0, a.PendingCount);
+            Assert.NotEqual(JournalFailure.None, a.Failure);
+            Assert.NotEqual(JournalOperation.None, a.FailedOperation);
+            Assert.NotEqual(JournalWriterState.Open, w.State);
+            Assert.Equal(a.Failure, w.Failure);
+            Assert.Equal(a.FailedOperation, w.FailedOperation);
+        }
+        else
+        {
+            Assert.Equal((0L, 0L), (a.FailedFirstSeq, a.FailedLastSeq));
+            Assert.Equal(JournalFailure.None, a.Failure);
+            Assert.Equal(JournalOperation.None, a.FailedOperation);
+        }
+
+        // What the calls reported is exactly the accounting (counts + bounds + no Seq twice = the same ranges).
+        Assert.Equal(a.DurableCount, ledger.Durable);
+        Assert.Equal(a.FailedCount, ledger.Failed);
+        if (ledger.Durable > 0) Assert.Equal((a.DurableFirstSeq, a.DurableLastSeq), (ledger.DurableMin, ledger.DurableMax));
+        if (ledger.Failed > 0)
+        {
+            Assert.Equal((a.FailedFirstSeq, a.FailedLastSeq), (ledger.FailedMin, ledger.FailedMax));
+            Assert.Equal(new[] { a.Failure }, ledger.Reasons);
+        }
+    }
+
+    private static JournalWriterOptions ScriptOptions(FakeTime time, FaultPlan plan, long? maxLineBytes = null)
+    {
+        var o = new JournalWriterOptions { Time = time, OpenFile = plan.Open, MaxSegmentBytes = 400 }; // small segments: many rolls
+        return maxLineBytes is long m ? o with { MaxLineBytes = m } : o;
+    }
+
+    private sealed record ScriptRun(List<RaceEvent> Appended, JournalWriteResult CloseResult, bool FiredInClose);
+
+    /// <summary>
+    /// A fixed script that reaches every write path of 06 §7: automatic batches by the 1 s tick, by 256 events and by
+    /// <c>Flush</c>, user input in its own batch after the pending automatic ones, several segments, and <c>Close</c> with
+    /// events pending. The invariants are checked after every call.
+    /// </summary>
+    private static ScriptRun RunScript(JournalWriter w, FakeTime time, FaultPlan plan, Ledger ledger)
+    {
+        var appended = new List<RaceEvent>();
+        long seq = 1;
+        double t = 0;
+        void Add(RaceEvent e)
+        {
+            appended.Add(e);
+            seq++;
+            ledger.Add(w.Append(e));
+            CheckInvariants(w, ledger);
+        }
+        void Call(Func<JournalWriteResult> f)
+        {
+            ledger.Add(f());
+            CheckInvariants(w, ledger);
+        }
+
+        for (int i = 0; i < 3; i++) Add(JournalKit.Flag(seq, t += 1, (uint)seq));
+        Call(w.Tick);                                           // not due yet
+        Add(JournalKit.Manual(seq, t += 1));                    // pending flags, then the mark alone, one flush
+        Add(JournalKit.Flag(seq, t += 1));
+        Add(JournalKit.Lap(seq, t += 1, lap: 1));
+        time.Advance(TimeSpan.FromSeconds(1));
+        Call(w.Tick);                                           // the 1 s batch
+        for (int i = 0; i < 3; i++) Add(JournalKit.Lap(seq, t += 1, lap: 2 + i));
+        Call(w.Flush);
+        for (int i = 0; i < 256; i++) Add(JournalKit.Flag(seq, t += 0.01, (uint)seq)); // the 256th writes the batch
+        Add(JournalKit.Manual(seq, t += 1));
+        Add(JournalKit.Flag(seq, t += 1));
+        Add(JournalKit.Manual(seq, t += 1));
+        for (int i = 0; i < 4; i++) Add(JournalKit.Lap(seq, t += 1, lap: 10 + i)); // pending at shutdown
+
+        bool firedBefore = plan.Fired;
+        var close = w.Close();
+        ledger.Add(close);
+        CheckInvariants(w, ledger);
+
+        // After Close nothing is pending: every accepted event was reported once, durable or failed.
+        var a = w.Accounting;
+        Assert.Equal(JournalWriterState.Disposed, w.State);
+        Assert.Equal(0, a.PendingCount);
+        Assert.Equal(appended.Count, a.Accepted);
+        Assert.Equal(a.Accepted, a.DurableCount + a.FailedCount);
+        Assert.Equal(a.Accepted, ledger.Durable + ledger.Failed);
+        Assert.Equal(Nothing, w.Close());
+        w.Dispose();
+        Assert.Equal(a, w.Accounting);
+        return new ScriptRun(appended, close, !firedBefore && plan.Fired);
+    }
+
+    /// <summary>The journal on disk after the run: whole batches only, <c>Seq</c> 1, 2, 3… without holes, every durable event.</summary>
+    private static JournalReadResult CheckReadBack(TempLine line, ScriptRun run, JournalAccounting a)
+    {
+        var read = JournalReader.ReadLine(line.Dir, JournalKit.Timeline);
+        Assert.Equal(Enumerable.Range(1, read.Events.Count).Select(i => (long)i), read.Events.Select(e => e.Seq));
+        Assert.Equal(read.Events.Count, read.LastSeq);
+        Assert.InRange(read.LastSeq, a.DurableLastSeq, a.FirstSeq + a.Accepted - 1); // durable ones are all there
+        for (int i = 0; i < read.Events.Count; i++) JournalKit.AssertSame(run.Appended[i], read.Events[i]);
+        foreach (var seg in read.Segments.Where(s => s.Batches > 0))
+        {
+            var walked = JournalKit.WalkBatches(JournalKit.ReadShared(seg.Path));
+            Assert.Equal(walked.Count, seg.Batches);
+            Assert.Equal(walked[^1].Offset + 12 + walked[^1].Length, seg.ValidEnd); // valid data ends with a whole batch
+        }
+        return read;
+    }
+
+    private static readonly (Func<Exception> Error, JournalFailure Expected)[] Errors =
+    [
+        (() => new IOException("synthetic disk full", unchecked((int)0x80070070)), JournalFailure.DiskFull),        // ERROR_DISK_FULL 112
+        (() => new IOException("synthetic handle disk full", unchecked((int)0x80070027)), JournalFailure.DiskFull), // ERROR_HANDLE_DISK_FULL 39
+        (() => new IOException("synthetic io error"), JournalFailure.IoError),
+        (() => new UnauthorizedAccessException("synthetic access denied"), JournalFailure.AccessDenied),
+    ];
+
+    [Theory]
+    [InlineData(FaultPoint.Open, JournalOperation.OpenSegment)]
+    [InlineData(FaultPoint.Write, JournalOperation.Write)]
+    [InlineData(FaultPoint.Flush, JournalOperation.Flush)]
+    public void At_every_fault_point_every_event_ends_durable_or_failed_with_its_reason(FaultPoint point, JournalOperation expectedOperation)
+    {
+        var tornModes = point == FaultPoint.Write ? new[] { TornWrite.Nothing, TornWrite.Half, TornWrite.All } : new[] { TornWrite.Nothing };
+        int faultedRuns = 0, firedInClose = 0, firedInCreate = 0, tornBatches = 0;
+        for (int index = 0; ; index++)
+        {
+            Assert.True(index < 1000, "the script has fewer operations");
+            bool anyFired = false;
+            foreach (var (error, expected) in Errors)
+            foreach (var torn in tornModes)
+            {
+                var plan = new FaultPlan { Point = point, Index = index, Error = error(), Torn = torn };
+                using var line = new TempLine();
+                var time = new FakeTime();
+                JournalWriter w;
+                try
+                {
+                    w = JournalWriter.CreateNew(line.Dir, JournalKit.Timeline, ScriptOptions(time, plan));
+                }
+                catch (Exception ex) when (plan.Fired)
+                {
+                    Assert.Same(plan.Error, ex); // the first segment cannot be started: nothing was accepted
+                    anyFired = true;
+                    firedInCreate++;
+                    continue;
+                }
+                Assert.False(plan.Fired);
+
+                var ledger = new Ledger();
+                var run = RunScript(w, time, plan, ledger);
+                var a = w.Accounting;
+                if (!plan.Fired)
+                {
+                    Assert.Equal(0, a.FailedCount);
+                    Assert.Equal(a.Accepted, a.DurableCount);
+                    continue;
+                }
+                anyFired = true;
+                faultedRuns++;
+                Assert.True(a.FailedCount > 0);
+                Assert.Equal(expected, a.Failure);
+                Assert.Equal(expectedOperation, a.FailedOperation);
+                if (run.FiredInClose)
+                {
+                    // The failure happened in Close: its Failed range is the result of Close, not lost.
+                    firedInClose++;
+                    Assert.True(run.CloseResult.HasFailed);
+                    Assert.Equal(a.FailedLastSeq, run.CloseResult.FailedLastSeq);
+                    Assert.Equal(expected, run.CloseResult.Failure);
+                }
+
+                var read = CheckReadBack(line, run, a);
+                if (point == FaultPoint.Write && plan.FiredOffset >= JournalFormat.SegmentHeaderBytes)
+                {
+                    // A batch write failed: the segment's valid data ends at a whole batch — before the torn batch, or
+                    // after it when all its bytes reached the file (reported failed, yet on disk: 06 §3, STOR-01 note).
+                    tornBatches++;
+                    var seg = read.Segments.Single(s => string.Equals(Path.GetFileName(s.Path), Path.GetFileName(plan.FiredPath), StringComparison.OrdinalIgnoreCase));
+                    Assert.Same(read.Segments[^1], seg);
+                    if (torn == TornWrite.All)
+                    {
+                        Assert.Equal(plan.FiredOffset + plan.FiredWriteLength, seg.ValidEnd);
+                        Assert.Equal(0, seg.TailBytes);
+                    }
+                    else
+                    {
+                        Assert.Equal(plan.FiredOffset, seg.ValidEnd);
+                        Assert.Equal(plan.FiredTornBytes, seg.TailBytes);
+                    }
+                }
+            }
+            if (!anyFired) break; // the index is past the last operation of the script: every point was covered
+        }
+
+        Assert.True(faultedRuns > 0);
+        Assert.True(firedInClose > 0, "a fault in Close was covered");
+        if (point == FaultPoint.Write) Assert.True(tornBatches > 0);
+        if (point != FaultPoint.Flush) Assert.True(firedInCreate > 0); // CreateNew opens and writes the header
+    }
+
+    [Fact]
+    public void At_every_size_limit_only_durable_events_are_on_disk()
+    {
+        // Setup only: the line bytes after each write of the unlimited script (the same layout for every limit).
+        List<long> marks;
+        using (var probeLine = new TempLine())
+        {
+            var probe = new FaultPlan();
+            var time = new FakeTime();
+            var w = JournalWriter.CreateNew(probeLine.Dir, JournalKit.Timeline, ScriptOptions(time, probe));
+            RunScript(w, time, probe, new Ledger());
+            Assert.Equal(0, w.Accounting.FailedCount);
+            marks = probe.LineBytesAfterWrite;
+        }
+        long total = marks[^1];
+        var limits = marks.SelectMany(m => new[] { m - 1, m, m + 1 }).Where(m => m > JournalFormat.SegmentHeaderBytes).Distinct().Order().ToList();
+        int limitedRuns = 0;
+        foreach (long limit in limits)
+        {
+            using var line = new TempLine();
+            var plan = new FaultPlan();
+            var time = new FakeTime();
+            var w = JournalWriter.CreateNew(line.Dir, JournalKit.Timeline, ScriptOptions(time, plan, limit));
+            var run = RunScript(w, time, plan, new Ledger());
+            var a = w.Accounting;
+            if (limit >= total)
+            {
+                Assert.Equal(0, a.FailedCount);
+            }
+            else
+            {
+                limitedRuns++;
+                Assert.True(a.FailedCount > 0, "limit " + limit + " < " + total);
+                Assert.Equal(JournalFailure.SizeLimit, a.Failure);
+                Assert.Equal(JournalOperation.SizeCheck, a.FailedOperation);
+            }
+            long onDisk = Directory.EnumerateFiles(line.Dir).Sum(f => new FileInfo(f).Length);
+            Assert.InRange(onDisk, JournalFormat.SegmentHeaderBytes, limit);
+            var read = CheckReadBack(line, run, a);
+            Assert.Equal(a.DurableLastSeq, read.LastSeq); // nothing failed reached the disk at the limit
+            Assert.Equal(JournalStopReason.None, read.StopReason);
+        }
+        Assert.True(limitedRuns > 0);
+    }
+
+    // ================================================================ the SDK and telemetry thread never wait for the journal
+
+    [Fact]
+    public void A_hanging_flush_holds_only_the_history_thread()
+    {
+        // The history thread is inside Flush(true) of a manual mark and does not return (a hanging disk). The
+        // telemetry thread — the one that also reads the SDK (TelemetryService) — gets an immediate refusal from every
+        // journal call instead of waiting: there is no lock to wait on. Synchronisation by events, no sleeps.
+        using var line = new TempLine();
+        using var entered = new ManualResetEventSlim(false);
+        using var release = new ManualResetEventSlim(false);
+        var file = new ProbeFile { OnFlush = () => { entered.Set(); release.Wait(); } };
+        var w = JournalWriter.CreateNew(line.Dir, JournalKit.Timeline, new JournalWriterOptions { Time = new FakeTime(), OpenFile = _ => file });
+        JournalWriteResult historyResult = default;
+        Exception? historyError = null;
+        var history = new Thread(() =>
+        {
+            try { historyResult = w.Append(JournalKit.Manual(1, 1.0)); }
+            catch (Exception ex) { historyError = ex; }
+            finally { entered.Set(); } // never leave the test thread waiting
+        }) { Name = "ApexHUD-History", IsBackground = true };
+        var errors = new List<Exception?>();
+        var telemetry = new Thread(() =>
+        {
+            errors.Add(Record(() => w.Append(JournalKit.Flag(2, 2.0))));
+            errors.Add(Record(() => w.Tick()));
+            errors.Add(Record(() => w.Flush()));
+            errors.Add(Record(() => w.Close()));
+            errors.Add(Record(() => JournalReader.ReadLine(line.Dir)));
+        }) { Name = JournalWriter.TelemetryThreadName, IsBackground = true };
+        try
+        {
+            history.Start();
+            Assert.True(entered.Wait(TimeSpan.FromSeconds(30)), "the history thread did not reach the flush");
+            telemetry.Start();
+            Assert.True(telemetry.Join(TimeSpan.FromSeconds(30)), "the telemetry thread waited for the journal");
+            Assert.True(history.IsAlive); // it finished while the history thread still hung in the flush
+            Assert.Equal(5, errors.Count);
+            Assert.All(errors, e => Assert.IsType<InvalidOperationException>(e));
+        }
+        finally
+        {
+            release.Set();
+            Assert.True(history.Join(TimeSpan.FromSeconds(30)));
+        }
+        Assert.Null(historyError);
+        Assert.Equal(new JournalWriteResult(1, 1, 0, 0, JournalFailure.None), historyResult);
+        Assert.Equal(2, w.NextSeq); // the refused calls changed nothing
+        Assert.Equal(new JournalAccounting(1, 1, 1, 0, 0, 1, 1, 0, 0, JournalFailure.None, JournalOperation.None), w.Accounting);
+        w.Dispose();
+    }
+
+    private static Exception? Record(Action a)
+    {
+        try { a(); return null; }
+        catch (Exception ex) { return ex; }
+    }
+
+    [Fact]
+    public void The_writer_has_nothing_another_thread_could_wait_on()
+    {
+        // No lock, monitor, wait handle, sleep or task in the writer: whatever the disk does, only the calling (history)
+        // thread is held. Code with comments and string contents blanked (SourceScanner).
+        string code = SourceScanner.Source("Core/RaceControl/Storage/JournalWriter.cs").Structure;
+        foreach (string word in new[] { "lock", "Monitor", "Wait", "Semaphore", "Mutex", "Sleep", "SpinWait", "Task", "Interlocked", "volatile", "Barrier", "ReaderWriterLock" })
+            Assert.DoesNotMatch(@"\b" + word, code);
+    }
+}
