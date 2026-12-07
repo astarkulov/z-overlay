@@ -591,6 +591,106 @@ public class TimelineRouterTests
         SinkRecorder.AssertSeqContinuous(applied, a.LastSeq);
     }
 
+    // ================================================================ HIST-06-f4 (DL-056, QA-11 F3): the end of a generation
+
+    /// <summary>
+    /// QA-11 F3, DL-043 (в): every generation ends with TelemetryGapDetected{SourceChanged} from its last transferred frame,
+    /// end unknown (05 §7.5). A (gen 1, last frame 115 s) → B (gen 2) → A (gen 3 at 330 s): A continues, its first event
+    /// after the return is one SourceChanged gap 115 → 330 s of generation 3; no gap of A keeps an unknown end. With
+    /// <paramref name="otherRaces"/> = 2, a third race C (gen 3) comes between B and A (A then returns in gen 4 at 450 s).
+    /// </summary>
+    [Theory]
+    [InlineData(1, 330.0, 3L)]
+    [InlineData(2, 450.0, 4L)]
+    public void F3_A_then_other_generations_then_A_continues_with_one_SourceChanged_gap_from_the_last_frame_of_A(int otherRaces, double back, long backGen)
+    {
+        var sink = new SinkRecorder();
+        var router = new TimelineRouter(sink, Ids.Sequential());
+        router.Route(Drafts.Session(Drafts.Src(1), 100, 5001));
+        router.Route(Drafts.Flag(Drafts.Src(1), 110, 1));
+        router.Route(Drafts.Gap(Drafts.Src(1), GapReason.SourceChanged, 115, double.NaN)); // the end of generation 1
+        for (int i = 0; i < otherRaces; i++)
+        {
+            var g = Drafts.Src(2 + i);
+            router.Route(Drafts.Session(g, 200 + 100 * i, 5002 + i));
+            router.Route(Drafts.Flag(g, 210 + 100 * i, (uint)(10 + i)));
+            router.Route(Drafts.Gap(g, GapReason.SourceChanged, 215 + 100 * i, double.NaN));
+        }
+        router.Route(Drafts.Session(Drafts.Src(backGen), back, 5001)); // A again, its session time went on
+        router.Route(Drafts.Flag(Drafts.Src(backGen), back + 10, 3));
+
+        var tl = router.Timelines;
+        Assert.Equal(1 + otherRaces, tl.Length);
+        var a = sink.Of(tl[0].Timeline.TimelineId);
+        Assert.Equal(new[]
+            {
+                RaceEventKind.RaceSessionStarted, RaceEventKind.RaceFlagChanged, RaceEventKind.RaceSessionEnded,
+                RaceEventKind.TelemetryGapDetected, RaceEventKind.RaceFlagChanged,
+            },
+            a.Select(x => x.Kind).ToArray());
+        Assert.Equal(115.0, a[2].SessionTime); // the session of gen 1 ends at its last transferred frame
+        Assert.Equal(GapReason.SourceChanged, a[3].GapReason);
+        var gap = Assert.Single(tl[0].Gaps);
+        Assert.Equal((GapReason.SourceChanged, 115.0, back, backGen), (gap.Reason, gap.From, gap.To, gap.SourceGeneration));
+        Assert.Equal((TimelineStatus.Active, backGen), (tl[0].Timeline.Status, tl[0].Timeline.SourceGeneration));
+        Assert.Contains(sink.Changes, c => c.TimelineId == tl[0].Timeline.TimelineId && c.Change == TimelineChange.Resumed);
+        SinkRecorder.AssertSeqContinuous(a, 5);
+        // The other races were closed by a source change and not continued: their own end is not applied to them.
+        for (int i = 1; i < tl.Length; i++)
+        {
+            Assert.Equal(TimelineStatus.Closed, tl[i].Timeline.Status);
+            Assert.Empty(tl[i].Gaps);
+            SinkRecorder.AssertSeqContinuous(sink.Of(tl[i].Timeline.TimelineId), tl[i].LastSeq);
+        }
+        Assert.Equal(0, router.FlushOpenGapsAtEnd());
+    }
+
+    [Fact]
+    public void F3_the_end_of_a_generation_is_applied_with_an_unknown_end_when_the_stream_ends_with_the_timeline_open()
+    {
+        var router = new TimelineRouter(null, Ids.Sequential());
+        router.Route(Drafts.Session(Drafts.Src(1), 100, 5001));
+        router.Route(Drafts.Flag(Drafts.Src(1), 110, 1));
+        router.Route(Drafts.Gap(Drafts.Src(1), GapReason.SourceChanged, 115, double.NaN));
+        Assert.Empty(router.Primary!.Gaps); // held: the same race may continue the timeline in the next generation
+        Assert.Equal(2, router.Primary!.LastSeq); // session, flag 1
+
+        Assert.Equal(1, router.FlushOpenGapsAtEnd()); // 05 §7.4: no loss stays invisible
+        var gap = Assert.Single(router.Primary!.Gaps);
+        Assert.Equal((GapReason.SourceChanged, 115.0, double.NaN, 1L), (gap.Reason, gap.From, gap.To, gap.SourceGeneration));
+        Assert.Equal(3, router.Primary!.LastSeq);
+        Assert.Equal(0, router.FlushOpenGapsAtEnd()); // nothing twice
+    }
+
+    [Fact]
+    public void F3_the_end_of_a_generation_is_applied_at_once_when_the_user_closes_the_timeline()
+    {
+        var router = new TimelineRouter(null, Ids.Sequential());
+        router.Route(Drafts.Session(Drafts.Src(1), 100, 5001));
+        router.Route(Drafts.Flag(Drafts.Src(1), 110, 1));
+        router.Route(Drafts.Gap(Drafts.Src(1), GapReason.SourceChanged, 115, double.NaN));
+        Assert.True(router.CloseTimeline(router.Primary!.Timeline.TimelineId));
+
+        var st = router.Timelines[0];
+        var gap = Assert.Single(st.Gaps);
+        Assert.Equal((GapReason.SourceChanged, 115.0, double.NaN), (gap.Reason, gap.From, gap.To));
+        Assert.Equal(TimelineStatus.Closed, st.Timeline.Status);
+    }
+
+    [Fact]
+    public void F3_an_offline_timeline_gets_the_end_of_its_generation_at_once()
+    {
+        // DL-031 (б): an offline timeline never continues after a source change, so nothing is held for it.
+        var router = new TimelineRouter(null, Ids.Sequential());
+        router.Route(Drafts.Session(Drafts.Src(1), 100, 0, sessionNum: 0));
+        router.Route(Drafts.Flag(Drafts.Src(1), 110, 1, sessionNum: 0));
+        router.Route(Drafts.Gap(Drafts.Src(1), GapReason.SourceChanged, 115, double.NaN, sessionNum: 0));
+
+        var gap = Assert.Single(router.Primary!.Gaps);
+        Assert.Equal((GapReason.SourceChanged, 115.0, double.NaN), (gap.Reason, gap.From, gap.To));
+        Assert.Equal(0, router.FlushOpenGapsAtEnd());
+    }
+
     [Theory]
     [InlineData(5003, 2, 42, SessionKind.Race, 1500)]     // another SubSessionId, same track and time going on
     [InlineData(5001, 3, 42, SessionKind.Race, 1500)]     // same SubSessionId, another SessionNum

@@ -1130,9 +1130,29 @@ internal sealed class HistoryJournal : IAppliedEventSink
         if (r.Outcome == RecoveryOutcome.Failed)
             Log.Warn("RaceControl", "History journal: saved timelines could not be checked (" + r.MemoryOnlyReason + ")");
         if (r.Outcome != RecoveryOutcome.Recovered || r.Line is null || r.LineDirectory is null) return;
-        var state = Fold(r.Line.TimelineId, r.Line.RaceKey, r.Events, r.NextSeq - 1);
+        // The fold takes every event of the journal as read back after the repair (06 §8.2 p.4), as LookUp does: the
+        // reducers drop true duplicates themselves, with the entry resolved from the slot (05 §7.3). Recovery's event list
+        // is deduplicated by natural keys computed before the slot is resolved (EntryId −1 of extractor events), which
+        // drops laps, pit transitions and driver changes of different cars (HIST-06-f4, F1). Its list is used only when
+        // the journal cannot be read back the same.
+        var read = JournalReader.ReadLine(r.LineDirectory, r.Line.TimelineId);
+        var state = !read.ViewOnly && read.StopReason != JournalStopReason.ReadError && read.LastSeq == r.NextSeq - 1
+            ? Fold(r.Line.TimelineId, r.Line.RaceKey, read.Events, read.LastSeq, LastSessionTimeOf(read))
+            : Fold(r.Line.TimelineId, r.Line.RaceKey, r.Events, r.NextSeq - 1, r.LastSessionTime);
         Restore(state, r.LineDirectory, r.CanContinueWriting ? MemoryOnlyReason.None : r.MemoryOnlyReason);
     }
+
+    /// <summary>The last session time in the journal (06 §8.2 p.5): of every event read, skipped unknown ones included.</summary>
+    internal static double LastSessionTimeOf(JournalReadResult read)
+    {
+        double last = double.NaN;
+        foreach (var e in read.Events) last = LaterTime(last, e.Header.SessionTime);
+        foreach (var s in read.Skipped) last = LaterTime(last, s.SessionTime);
+        return last;
+    }
+
+    private static double LaterTime(double a, double b) =>
+        !double.IsFinite(b) ? a : double.IsNaN(a) || b > a ? b : a;
 
     /// <summary>
     /// Before the router sees a Live online <c>RaceSessionStarted</c> that matches nothing in memory: the newest saved
@@ -1161,7 +1181,7 @@ internal sealed class HistoryJournal : IAppliedEventSink
             if (saved.Status == TimelineStatus.Aborted) return; // the user's refusal (06 §14.5): a new timeline
             var read = JournalReader.ReadLine(saved.Directory, saved.TimelineId);
             if (read.ViewOnly || read.Events.Count == 0 || read.StopReason == JournalStopReason.ReadError) return;
-            var state = Fold(saved.TimelineId, saved.RaceKey, read.Events, read.LastSeq);
+            var state = Fold(saved.TimelineId, saved.RaceKey, read.Events, read.LastSeq, LastSessionTimeOf(read));
             if (Router.Matches(state, in d)) Restore(state, saved.Directory, MemoryOnlyReason.None);
             return; // only the newest saved timeline of the race is a candidate
         }
@@ -1170,9 +1190,12 @@ internal sealed class HistoryJournal : IAppliedEventSink
     /// <summary>
     /// Folds journal events into a restored state (06 §8.2 p.4). The race key comes from the journal (DL-028): SubSessionId
     /// and TrackId of <c>RaceSessionStarted</c>, SessionNum of its header; no roster hash (0, as the router). Marks in the
-    /// journal are Durable.
+    /// journal are Durable. <c>LastSessionTime</c> is the last session time in the journal (<paramref name="journalLastSessionTime"/>,
+    /// skipped unknown events and events the reducers found duplicate included) when that is later than the fold's: the
+    /// continuation gap starts there and a reliable match compares with it (06 §8.2 p.5, §14.5; HIST-06-f4, F1).
     /// </summary>
-    internal static RaceHistoryState Fold(Guid timelineId, RaceKey manifestKey, IReadOnlyList<RaceEvent> events, long lastSeq)
+    internal static RaceHistoryState Fold(Guid timelineId, RaceKey manifestKey, IReadOnlyList<RaceEvent> events, long lastSeq,
+        double journalLastSessionTime = double.NaN)
     {
         var key = manifestKey;
         double coverage = double.NaN;
@@ -1198,6 +1221,8 @@ internal sealed class HistoryJournal : IAppliedEventSink
         };
         var state = RaceReducer.ApplyAll(RaceHistoryState.Empty(info), events);
         if (state.LastSeq < lastSeq) state = state with { LastSeq = lastSeq };
+        double last = LaterTime(state.LastSessionTime, journalLastSessionTime);
+        if (!last.Equals(state.LastSessionTime)) state = state with { LastSessionTime = last };
         var durability = state.Runtime.ObservationDurability;
         foreach (var id in state.Observations.Keys) durability = durability.SetItem(id, DurabilityState.Durable);
         return state with

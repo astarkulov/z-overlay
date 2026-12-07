@@ -85,7 +85,9 @@ public readonly record struct RouterCounters(
 /// <c>RaceSessionEnded{SourceChanged}</c>; an event of a new generation never goes into a timeline of an older one before
 /// that timeline is closed. The same online race may continue the closed timeline in the new generation on a reliable match,
 /// after a <c>SourceChanged</c> gap (DL-031 (а)). A draft of an older generation (a gap marker closed in it, 05 §7.5) still
-/// goes to that generation's timeline.</para>
+/// goes to that generation's timeline. The end of a generation (<c>SourceChanged</c>, end unknown) on an online Live
+/// timeline is held until the timeline continues — then it is the continuation gap, with its end — or closes for another
+/// cause, or the stream ends while it is open (DL-043 (в), HIST-06-f4).</para>
 /// <para><b>Races</b>: <c>RaceSessionStarted</c> decides the race (RaceKey, 05 §3.1). Another race in the same space closes
 /// the current timeline. A timeline is never closed by a timer (06 §8.2 p.6): only by another race in its space, a source
 /// change or <see cref="CloseTimeline"/> (the user). Closing never deletes: a closed Live timeline continues when its race
@@ -331,6 +333,7 @@ public sealed class TimelineRouter
             return;
         }
         if (space == HistorySpace.IracingReplay) slot = SyncReplaySlot(slot, in draft) ?? slot;
+        if (TryHoldSourceChange(slot, in draft)) return;
         ApplyDraft(slot, in draft);
         // Events that waited for this race come right after its session start (no-op when nothing waits).
         if (draft.Kind == RaceEventKind.RaceSessionStarted) FlushPending(slot, space, gen);
@@ -369,8 +372,11 @@ public sealed class TimelineRouter
 
     /// <summary>
     /// End of the stream (channel completed, or the engine's final pass): gaps still waiting for "the next event" on open
-    /// timelines — a history restart (05 §13) or an iRacing replay being watched (05 §9.4) — are applied now with an
-    /// unknown end (NaN), so no loss stays invisible (05 §7.4). Returns how many were applied.
+    /// timelines — a history restart (05 §13), an iRacing replay being watched (05 §9.4) or the end of a source generation
+    /// whose timeline is still open (<see cref="TryHoldSourceChange"/>) — are applied now with an unknown end (NaN), so no
+    /// loss stays invisible (05 §7.4). Returns how many were applied. A held source change of a timeline already closed by
+    /// that change is not applied: its end of observation is its <c>RaceSessionEnded{SourceChanged}</c>, and a closed line
+    /// is not written again.
     /// </summary>
     public int FlushOpenGapsAtEnd()
     {
@@ -378,9 +384,10 @@ public sealed class TimelineRouter
         foreach (var s in _slots)
         {
             if (s.Dormant || s.State.Timeline.Status != TimelineStatus.Active) continue;
-            if (s.PendingRestart is null && !(s.InReplay && s.Space == HistorySpace.Live)) continue;
+            if (s.PendingRestart is null && !(s.InReplay && s.Space == HistorySpace.Live) && s.HeldSourceChange is null) continue;
             long before = s.State.LastSeq;
             FlushOpenGaps(s, double.NaN);
+            ReleaseHeldSourceChange(s);
             n += (int)(s.State.LastSeq - before);
         }
         return n;
@@ -676,8 +683,11 @@ public sealed class TimelineRouter
             }
         }
 
-        // The continued timeline keeps its own last session time for the gap (taken before it is reopened).
+        // The continued timeline keeps its own last session time for the gap (taken before it is reopened): the last
+        // session time of its journal (06 §8.2 p.5) — a restored state carries it (HistoryJournal.Fold), a closed one of
+        // this process has applied everything it journaled, its RaceSessionEnded{SourceChanged} included (F1, F3).
         double gapFrom = chosen?.State.LastSessionTime ?? double.NaN;
+        ulong heldDropped = chosen is not null && change is TimelineChange.Adopted or TimelineChange.Resumed ? TakeHeldSourceChange(chosen) : 0;
         chosen = change switch
         {
             TimelineChange.Adopted => Adopt(chosen!, gen),
@@ -692,9 +702,10 @@ public sealed class TimelineRouter
         if (change is TimelineChange.Adopted or TimelineChange.Resumed)
         {
             // 06 §8.2 p.5, §14.5: first after recovery — ProcessRestart; first after a close in this process — SourceChanged;
-            // from the timeline's last session time to the first new frame. Written once, here (DL-031 (в)).
+            // from the timeline's last session time to the first new frame. Written once, here (DL-031 (в)); the held end
+            // of the old generation (SourceChanged, end unknown) gets its end in it (DL-043 (в)).
             var reason = change == TimelineChange.Adopted ? GapReason.ProcessRestart : GapReason.SourceChanged;
-            var gap = GapDraft(reason, gapFrom, first, 0, 0, 0, gen, space, sessionNum);
+            var gap = GapDraft(reason, gapFrom, first, heldDropped, 0, 0, gen, space, sessionNum);
             ApplyEvent(chosen, in gap);
             _synthetic++;
         }
@@ -735,10 +746,11 @@ public sealed class TimelineRouter
             // TelemetryGapDetected{SourceChanged} — closing does not delete, and the race is not split into two timelines.
             _closedByUser[sp] = null;
             double from = closed.State.LastSessionTime;
+            ulong heldDropped = TakeHeldSourceChange(closed);
             slot = Resume(closed, gen);
             _current[sp] = slot;
             _sink?.OnTimelineChanged(slot.State, TimelineChange.Resumed);
-            var gap = GapDraft(GapReason.SourceChanged, from, draft.Header.SessionTime, 0, 0, 0, gen, space, slot.State.Timeline.RaceKey.SessionNum);
+            var gap = GapDraft(GapReason.SourceChanged, from, draft.Header.SessionTime, heldDropped, 0, 0, gen, space, slot.State.Timeline.RaceKey.SessionNum);
             ApplyEvent(slot, in gap);
             _synthetic++;
             FlushPending(slot, space, gen);
@@ -899,8 +911,14 @@ public sealed class TimelineRouter
     {
         if (!s.Dormant)
         {
+            // A source change keeps the held end of its generation for a continuation (DL-043 (в)); the session ends at
+            // the last frame of that generation, so the journal's last session time is where a continuation starts (F1).
+            // Any other close applies it now with an unknown end.
             double t = double.IsFinite(s.State.LastSessionTime) ? s.State.LastSessionTime : 0;
+            double heldFrom = HeldSourceChangeFrom(s);
+            if (cause == TimelineCloseCause.SourceChanged && double.IsFinite(heldFrom) && heldFrom > t) t = heldFrom;
             FlushOpenGaps(s, double.NaN);
+            if (cause != TimelineCloseCause.SourceChanged) ReleaseHeldSourceChange(s);
             if (endSession && (s.State.Session is null || double.IsNaN(s.State.Session.EndedSessionTime)))
             {
                 var ended = RaceEventDraft.Create(RaceEventKind.RaceSessionEnded, t, s.State.Timeline.RaceKey.SessionNum, -1, -1,
@@ -1040,6 +1058,48 @@ public sealed class TimelineRouter
         }
     }
 
+    /// <summary>
+    /// The end of a source generation (05 §3.3, §7.5: <c>TelemetryGapDetected{SourceChanged}</c> from the last transferred
+    /// frame, end unknown) on an online Live timeline is held, not applied: the same race may continue the timeline in a
+    /// later generation (DL-031 (а)), and then this gap gets its end there — one <c>SourceChanged</c> gap from the last
+    /// session time of the journal to the first new frame, the first event of the continuation (DL-043 (в), 06 §14.5).
+    /// Applied at once with an unknown end, it would have the natural key (reason, from) of that continuation gap, which
+    /// would then be a duplicate (05 §7.3). The held end is applied with an unknown end when the timeline is closed for
+    /// any other cause (<see cref="Close"/>) or the stream ends while it is still open (<see cref="FlushOpenGapsAtEnd"/>).
+    /// Offline timelines never continue after a source change (DL-031 (б)): theirs is applied as before.
+    /// </summary>
+    private static bool TryHoldSourceChange(Slot slot, in RaceEventDraft draft)
+    {
+        if (draft.Kind != RaceEventKind.TelemetryGapDetected || slot.Space != HistorySpace.Live || slot.Dormant) return false;
+        if (slot.State.Timeline.RaceKey.SubSessionId <= 0 || draft.Source.SourceGeneration != slot.Generation) return false;
+        if (slot.State.Timeline.Status != TimelineStatus.Active) return false;
+        if (slot.HeldSourceChange is not null) return false; // one end per generation; a second one is applied as it is
+        var p = draft.PayloadAs<TelemetryGapPayload>();
+        if (p.Reason != GapReason.SourceChanged || !double.IsNaN(p.ToSessionTime)) return false;
+        slot.HeldSourceChange = draft;
+        return true;
+    }
+
+    /// <summary>Takes the held end of a generation for the continuation gap; returns its lost-event count.</summary>
+    private static ulong TakeHeldSourceChange(Slot slot)
+    {
+        if (slot.HeldSourceChange is not { } h) return 0;
+        slot.HeldSourceChange = null;
+        return h.PayloadAs<TelemetryGapPayload>().Dropped;
+    }
+
+    /// <summary>Session time where the held end of a generation starts; NaN when none is held.</summary>
+    private static double HeldSourceChangeFrom(Slot slot) =>
+        slot.HeldSourceChange is { } h ? h.PayloadAs<TelemetryGapPayload>().FromSessionTime : double.NaN;
+
+    /// <summary>Applies the held end of a generation as it came: <c>SourceChanged</c> with an unknown end.</summary>
+    private void ReleaseHeldSourceChange(Slot slot)
+    {
+        if (slot.HeldSourceChange is not { } h) return;
+        slot.HeldSourceChange = null;
+        ApplyEvent(slot, in h);
+    }
+
     private static RaceEventDraft GapDraft(GapReason reason, double from, double to, ulong dropped, uint fromSeq, uint toSeq,
         long gen, HistorySpace space, int sessionNum)
     {
@@ -1151,5 +1211,7 @@ public sealed class TimelineRouter
         public bool InReplay;
         public double ReplayFrom = double.NaN;
         public RestartGap? PendingRestart;
+        /// <summary>Online Live only: the end of this timeline's generation, held for a continuation (DL-043 (в)).</summary>
+        public RaceEventDraft? HeldSourceChange;
     }
 }
