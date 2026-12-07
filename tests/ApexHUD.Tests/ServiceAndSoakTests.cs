@@ -10,6 +10,22 @@ using Xunit.Abstractions;
 
 namespace ApexHUD.Tests;
 
+/// <summary>
+/// <see cref="SoakAndPerformanceTests.Endurance_two_hours_no_errors_and_bounded_memory"/> compares two
+/// <see cref="GC.GetTotalMemory(bool)"/> readings, and that counter covers the managed heap of the whole
+/// test process. While other collections ran in parallel, their live objects landed between the two readings
+/// (+9…24 MB against the 4 MB limit in full runs; a few hundred KB alone). xUnit runs a collection with
+/// <c>DisableParallelization = true</c> on its own, after the parallel collections, so the limit, the race
+/// length and the checks stay exactly as written (DL-057, PERF-06-f2,
+/// docs/race-control/results/sdk-reader-timing-investigation.md §10).
+/// </summary>
+[CollectionDefinition(Name, DisableParallelization = true)]
+public sealed class ProcessMemorySensitiveCollection
+{
+    public const string Name = "ProcessMemorySensitive";
+}
+
+[Collection(ProcessMemorySensitiveCollection.Name)] // DL-057: whole-process memory readings run without parallel tests
 public class SoakAndPerformanceTests
 {
     private readonly ITestOutputHelper _out;
