@@ -133,11 +133,11 @@ public readonly record struct RaceEventHeader(
 
 | Kind | Производитель | Основные поля | Естественный ключ | Этап |
 |---|---|---|---|---|
-| `RaceSessionStarted` | экстрактор | тип сессии, трасса, круги/время, правила окончания | `RaceKey` | M |
+| `RaceSessionStarted` | экстрактор | тип сессии, трасса, круги/время, правила окончания; в полезной нагрузке `SubSessionId` и `TrackId`, `SessionNum` — в заголовке. Открывается для каждой сессии события (Practice, Qualify, Warmup, Race): разный `SessionNum` даёт отдельные линии, они не сливаются; не-гоночные линии может отбрасывать только роутер (HIST-06), не экстрактор | `RaceKey` | M |
 | `RaceSessionEnded` | экстрактор / роутер | причина: Checkered, SessionChanged, Disconnected, SourceChanged | `RaceKey` | M |
 | `EntryRegistered` | экстрактор (SessionInfo) | `EntryKey`, `CarIdx`, номер, класс, машина, команда, пилот | `EntryKey` | M |
 | `EntryIdentityChanged` | экстрактор | `CarIdx`, старый и новый `EntryId` | (`CarIdx`, `Seq` смены) | M |
-| `DriverChanged` | экстрактор (SessionInfo), ручная отметка | старый/новый `DriverId`, способ, связанный визит | (`EntryId`, новый `DriverId`, визит) | M |
+| `DriverChanged` | экстрактор (SessionInfo), ручная отметка | старый/новый `DriverId`, способ, связанный визит: визит, открытый у машины в момент применения версии SessionInfo с новым `UserID` (`Quality = None`); без открытого визита — `VisitNumber = −1`, `Quality = Inferred`; если SessionInfo запоздал после выезда (LV-06), начало стинта перепривязывают редьюсеры (`StintReducer.RebindStintStart`) | (`EntryId`, новый `DriverId`, визит) | M |
 | `LapCompleted` | экстрактор | номер круга, время пересечения (интерполяция), время круга и его источник, позиции, флаги круга, пилот | (`EntryId`, номер круга) | M |
 | `PitEntered` | `PitStateTracker` | номер визита, круг, доля круга, время | (`EntryId`, визит) | M |
 | `PitStallReached` | `PitStateTracker` | время, способ: свой бокс по SDK (измерение) или остановка на пит-лейне (вывод) | (`EntryId`, визит) | M |
@@ -146,10 +146,10 @@ public readonly record struct RaceEventHeader(
 | `PitVisitCompleted` | `PitStateTracker` | итог: времена, пит-лейн, стоянка, потеря на участке, вид визита, качество | (`EntryId`, визит) | M |
 | `RefuelObserved` | `FuelTracker` (только наша машина) | начало, конец, литры, скорость | (`EntryId`, визит) | M |
 | `OwnPitServiceObserved` | экстрактор (только наша машина) | запрошенный сервис, счётчики шин, ремонт — если доступно ([03](03-SDK-CAPABILITY-MATRIX.md)) | (`EntryId`, визит) | M (поля — BLOCKED до живой проверки) |
-| `RaceFlagChanged` | экстрактор | старые/новые флаги сессии, фаза | (`SessionTime`, флаги) | M |
+| `RaceFlagChanged` | экстрактор | старые/новые флаги сессии, фаза. Флаги — по маске уровня гонки `RaceEventExtractor.RaceFlagMask` (Checkered, White, Green, Yellow, Red, Debris, YellowWaving, OneLapToGreen, GreenHeld, Caution, CautionWaving; SDK-17), фаза — из `SessionState` и этих битов. Флаги собственной машины клиента событие не порождают (это `CarFlagChanged`) | (`SessionTime`, флаги) | M |
 | `CarFlagChanged` | экстрактор | флаги машины (чёрный, ремонт, дисквалификация), если доступны | (`EntryId`, `SessionTime`) | A |
-| `TelemetryGapDetected` | сервис, роутер, канал | от, до, причина, число потерянных событий | (причина, от) | M |
-| `ResultsSnapshotObserved` | экстрактор (SessionInfo) | по участникам: кругов, последний и лучший круг, позиция | (версия SessionInfo) | M |
+| `TelemetryGapDetected` | сервис, роутер, канал; экстрактор — `LateJoin` (§3.3): при начале линии в идущей гонке (`SessionState` ≥ 4 и у кого-то `CarIdxLapCompleted` ≥ 1) разрыв от 0 до времени первого кадра, сразу после `RaceSessionStarted` и `EntryRegistered` | от, до, причина, число потерянных событий | (причина, от) | M |
+| `ResultsSnapshotObserved` | экстрактор (SessionInfo) | по участникам: кругов, последний и лучший круг, позиция (позиции с 1, 0 — неизвестно; `ClassPosition` = значение YAML + 1, в SessionInfo счёт с 0) | (версия SessionInfo) | M |
 | `ManualObservationAdded` | UI → команда | `ObservationId`, визит, отметки PW-01…PW-10, заметка | `ObservationId` | M |
 | `ManualObservationCorrected` | UI | `ObservationId`, новые отметки | (`ObservationId`, `Seq`) | M |
 | `ManualObservationRetracted` / `Reinstated` | UI | `ObservationId` | (`ObservationId`, `Seq`) | M |
@@ -170,7 +170,7 @@ public readonly record struct RaceEventHeader(
 | `FuelTracker` | EXTEND: завершённая заправка как `RefuelObservation` (отдельно от `TakeNewRefuelMeasurement`, который уже потребляет `SnapshotBuilder`) | только наша машина |
 | `SnapshotBuilder.ApplyIdentityChanges` | EXTEND: `EntryRegistered`, `EntryIdentityChanged`, `DriverChanged` | существующая логика переназначения `CarIdx` переиспользуется |
 | Флаги и сессия | EXTEND: `RaceFlagChanged`, `RaceSessionStarted/Ended`, `ResultsSnapshotObserved` при новой версии SessionInfo (не чаще раза в 10 с) | |
-| Режим реплея | `ReplayMode` = NotReplay, LiveEdge, Replay — по переменным реплея ([03](03-SDK-CAPABILITY-MATRIX.md)) | порог «живого края» — BLOCKED до живой проверки |
+| Режим реплея | `ReplayMode` = NotReplay, LiveEdge, Replay — по переменным реплея ([03](03-SDK-CAPABILITY-MATRIX.md)); `SnapshotBuilder` классифицирует режим на каждом кадре (`ReplayModeDetector`) и пишет его в `RaceEventSource.Replay` каждого черновика и в `LiveRaceSample.Replay`; поколение, подключение, эпоху и пространство ставит `TelemetryService` через `SnapshotBuilder.EventSource` до `Build` и при передаче в канал сохраняет `Replay` черновика | порог «живого края» — BLOCKED до живой проверки |
 | `LiveRaceSample` (новый) | сводка на тяжёлом такте: прогресс, пит-лейн, поверхность, последние/лучшие круги, позиции, отрывы и интервалы, время/круги до конца, флаги, свежесть | неизменяемый объект в `Volatile`-слоте; стратегия не вызывает движки потока телеметрии |
 | `BuildOptions.EmitRaceEvents` | новый флаг | `true`, когда работает `RaceControlHost`; у индексатора — свой экземпляр `SnapshotBuilder` |
 
