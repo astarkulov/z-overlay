@@ -39,6 +39,38 @@ public sealed record AlertContext
     public Func<int, int, StationaryVerdict?>? Verdict { get; init; }
     /// <summary>Event behind the net-position change (the largest contribution of 07 §10), 0 when none.</summary>
     public long NetChangeRelatedSeq { get; init; }
+    /// <summary>
+    /// K_next of 07 §5.1 (DL-044): the first lap of <see cref="StopsEstimate.PlannedStopLaps"/> of the own car from the
+    /// stop model, ≤ 0 when there is no reliable plan (<see cref="StrategyComputation.OwnPlannedStopLap"/>).
+    /// </summary>
+    public int OwnPlannedStopLap { get; init; } = -1;
+    /// <summary>Progress_own (07 §2.1) the plan was made from; NaN unknown.</summary>
+    public double OwnProgress { get; init; } = double.NaN;
+    /// <summary>The own car is on pit road: the stop being made is the planned one, its fuel is changing (no alert).</summary>
+    public bool OwnOnPitRoad { get; init; }
+    /// <summary>The reserve m of 07 §5.1, laps: the existing fuel margin setting (<see cref="StrategySettings.FuelMarginLaps"/>).</summary>
+    public double FuelMarginLaps { get; init; } = StrategySettings.Default.FuelMarginLaps;
+}
+
+/// <summary>What the fuel saving of 07 §5.1 (DL-044) is measured to.</summary>
+public enum FuelSaveTarget : byte
+{
+    /// <summary>No reliable target distance D: no alert.</summary>
+    None = 0,
+    /// <summary>n_own ≥ 1: to the next planned stop (lap <see cref="FuelSaveEstimate.StopLap"/>).</summary>
+    PlannedStop = 1,
+    /// <summary>n_own = 0 (last stint): to the finish, D = L_rem.</summary>
+    Finish = 2,
+}
+
+/// <summary>
+/// The needed fuel saving of 07 §5.1 (DL-044): s = b − F_now / (D + m), l/lap. An estimate of what is <b>needed</b>,
+/// never a promise that it can be achieved. <see cref="IsAlert"/> when s &gt; 0 with a reliable D.
+/// </summary>
+public readonly record struct FuelSaveEstimate(FuelSaveTarget Target, double SavePerLap, double Distance, int StopLap)
+{
+    public static FuelSaveEstimate None { get; } = new(FuelSaveTarget.None, double.NaN, double.NaN, -1);
+    public bool IsAlert => Target != FuelSaveTarget.None && SavePerLap > 0;
 }
 
 /// <summary>
@@ -117,8 +149,11 @@ public sealed class AlertTracker
                 h.OwnEntryId ?? -1, fuel.RaceLapsRemaining);
             Condition(AlertKind.OwnPitWindowCloses, w == OwnWindowState.Closing, AlertSeverity.Warning, now,
                 h.OwnEntryId ?? -1, fuel.LapsOnFuel);
-            bool save = StopsModel.IsUsable(fuel) && double.IsFinite(fuel.SaveNeededPerLap) && fuel.SaveNeededPerLap > 0;
-            Condition(AlertKind.FuelSaveNeeded, save, AlertSeverity.Warning, now, h.OwnEntryId ?? -1, fuel.SaveNeededPerLap);
+            // 07 §5.1, DL-044: to the next planned stop, on the last stint to the finish; no reliable D → no alert.
+            bool onPitRoad = ctx.OwnOnPitRoad || live.CarAt(live.PlayerCarIdx).OnPitRoad;
+            var save = Alerts.FuelSave(fuel, ctx.OwnProgress, ctx.OwnPlannedStopLap, ctx.FuelMarginLaps, onPitRoad);
+            Condition(AlertKind.FuelSaveNeeded, save.IsAlert, AlertSeverity.Warning, now, h.OwnEntryId ?? -1, save.SavePerLap,
+                save.Target == FuelSaveTarget.PlannedStop ? save.StopLap : double.NaN);
         }
 
         NetChange(ctx, h.OwnEntryId ?? -1, now);
@@ -165,7 +200,8 @@ public sealed class AlertTracker
     private static EntryStrategy? EntryAt(ImmutableArray<EntryStrategy?> entries, int id) =>
         id >= 0 && id < entries.Length ? entries[id] : null;
 
-    private void Condition(AlertKind kind, bool active, AlertSeverity severity, double time, int entryId = -1, double value = double.NaN)
+    private void Condition(AlertKind kind, bool active, AlertSeverity severity, double time, int entryId = -1, double value = double.NaN,
+        double reference = double.NaN)
     {
         _conditions.TryGetValue(kind, out var c);
         if (active && !c.Active)
@@ -174,7 +210,7 @@ public sealed class AlertTracker
             _conditions[kind] = (true, episode);
             Raise(new StrategyAlert
             {
-                Kind = kind, Severity = severity, EntryId = entryId, SessionTime = time, Value = value,
+                Kind = kind, Severity = severity, EntryId = entryId, SessionTime = time, Value = value, Reference = reference,
                 DedupKey = Alerts.Key(kind, entryId, episode, 0),
             });
         }
@@ -313,6 +349,57 @@ public static class Alerts
         if (!(tankLaps > 0)) return OwnWindowState.Unknown;
         if (fuel.PitStopsRemaining * tankLaps < fuel.RaceLapsRemaining) return OwnWindowState.NotYet;
         return double.IsFinite(fuel.LapsOnFuel) && fuel.LapsOnFuel <= closingLaps ? OwnWindowState.Closing : OwnWindowState.Open;
+    }
+
+    /// <summary>
+    /// "Нужно экономить топливо" (07 §5.1, DL-044) from existing values only — b, F_now, n_own, L_rem of
+    /// <c>FuelTracker</c> (<see cref="OwnFuelSample"/>), the reserve m of the fuel settings and K_next from the stop model
+    /// (<see cref="StopsEstimate.PlannedStopLaps"/>): no second burn or reserve model.
+    /// <code>
+    /// D = K_next − Progress_own   if n_own ≥ 1
+    /// D = L_rem                   if n_own = 0
+    /// s = b − F_now / (D + m)
+    /// </code>
+    /// No reliable D → <see cref="FuelSaveEstimate.None"/> (no alert): fuel data not usable (<see cref="StopsModel.IsUsable"/>,
+    /// which also needs a known race end), no F_now or m, no planned stop while n_own ≥ 1, D ≤ 0 or not a number, or the
+    /// car on pit road (the stop being made is the planned one: D = 0, and its fuel is changing).
+    /// </summary>
+    public static FuelSaveEstimate FuelSave(in OwnFuelSample fuel, double progress, int plannedStopLap, double marginLaps, bool onPitRoad)
+    {
+        if (onPitRoad || !StopsModel.IsUsable(fuel)) return FuelSaveEstimate.None;
+        double f = fuel.FuelLevelLiters;
+        if (!double.IsFinite(f) || f < 0 || !double.IsFinite(marginLaps) || marginLaps < 0) return FuelSaveEstimate.None;
+        FuelSaveTarget target;
+        double d;
+        int lap = -1;
+        if (fuel.PitStopsRemaining >= 1)
+        {
+            if (plannedStopLap <= 0 || !double.IsFinite(progress)) return FuelSaveEstimate.None;
+            target = FuelSaveTarget.PlannedStop;
+            lap = plannedStopLap;
+            d = plannedStopLap - progress;
+        }
+        else
+        {
+            target = FuelSaveTarget.Finish;
+            d = fuel.RaceLapsRemaining;
+        }
+        if (!double.IsFinite(d) || d <= 0) return FuelSaveEstimate.None;
+        return new FuelSaveEstimate(target, fuel.BurnPerLap - f / (d + marginLaps), d, lap);
+    }
+
+    /// <summary>
+    /// Text of the fuel-save alert (07 §5.1, DL-044): the <b>needed</b> saving as an estimate, never as achievable:
+    /// «нужно ≈ 0.43 л/круг до планового пита на круге 100 (оценка)» (Reference = K_next) or «… до финиша (оценка)».
+    /// </summary>
+    public static string FuelSaveText(in StrategyAlert alert)
+    {
+        var inv = System.Globalization.CultureInfo.InvariantCulture;
+        string s = double.IsFinite(alert.Value) ? alert.Value.ToString("0.00", inv) : "?";
+        string to = double.IsFinite(alert.Reference) && alert.Reference > 0
+            ? "до планового пита на круге " + ((long)Math.Round(alert.Reference)).ToString(inv)
+            : "до финиша";
+        return $"нужно ≈ {s} л/круг {to} (оценка)";
     }
 
     /// <summary>

@@ -189,10 +189,204 @@ public class AlertsTests
         var closing = t.Evaluate(Ctx(Fuel(1, 26, 0.8)));
         Assert.Equal(AlertKind.OwnPitWindowCloses, closing[^1].Kind);
         Assert.Equal(0.8, closing[^1].Value, 9);
-        var save = t.Evaluate(Ctx(Fuel(1, 26, 0.8, save: 0.12)));
+        // DL-044 (07 §5.1): FuelTracker's saving to the finish is not the target while a stop is left — without a planned
+        // stop there is no alert. With K_next = 101 at P = 100.5 (D = 0.5), F_now = 0.8·3.1 = 2.48 l, m = 1:
+        // s = 3.1 − 2.48 / 1.5 = 1.44667 l/lap.
+        Assert.Equal(2, t.Evaluate(Ctx(Fuel(1, 26, 0.8, save: 0.12))).Length);
+        AlertContext Planned(OwnFuelSample f) => Ctx(f) with { OwnPlannedStopLap = 101, OwnProgress = 100.5, FuelMarginLaps = 1 };
+        var save = t.Evaluate(Planned(Fuel(1, 26, 0.8, save: 0.12) with { FuelLevelLiters = 2.48 }));
         Assert.Equal(AlertKind.FuelSaveNeeded, save[^1].Kind);
-        Assert.Equal(0.12, save[^1].Value, 9);
-        Assert.Equal(3, t.Evaluate(Ctx(Fuel(1, 26, 0.8, save: 0.12))).Length);
+        Assert.Equal(1.44667, save[^1].Value, 5);
+        Assert.Equal(101, save[^1].Reference, 9);
+        Assert.Equal(3, t.Evaluate(Planned(Fuel(1, 26, 0.8, save: 0.12) with { FuelLevelLiters = 2.48 })).Length);
+    }
+
+    // ================================================================== fuel saving (07 §5.1, DL-044, E7b)
+
+    /// <summary>E7b inputs: b = 3.10 l/lap, tank 85 l, the given fuel, stops left and laps to the finish.</summary>
+    private static OwnFuelSample E7b(int stops, double lapsLeft, double fuel) => new()
+    {
+        Available = true, Confidence = FuelConfidence.Good, PitStopsRemaining = stops, TankLiters = 85, BurnPerLap = 3.10,
+        FuelLevelLiters = fuel, RaceLapsRemaining = lapsLeft,
+    };
+
+    [Fact]
+    [Trait("Test", "T-MATH-13")]
+    public void E7b_saving_to_the_next_planned_stop()
+    {
+        // Not the last stint, D = 100 − 86 = 14, m = 1: s = 3.10 − 40/15 = 0.4333 l/lap — an alert.
+        var s = Alerts.FuelSave(E7b(1, 40, 40.0), 86, 100, 1, false);
+        Assert.Equal(FuelSaveTarget.PlannedStop, s.Target);
+        Assert.Equal(0.4333, s.SavePerLap, 4);
+        Assert.Equal(14, s.Distance, 9);
+        Assert.Equal(100, s.StopLap);
+        Assert.True(s.IsAlert);
+
+        var (h, entries) = Race();
+        var a = Assert.Single(new AlertTracker().Evaluate(new AlertContext
+        {
+            History = h, Entries = entries, Live = Fx.Live(5000) with { OwnFuel = E7b(1, 40, 40.0) },
+            OwnPlannedStopLap = 100, OwnProgress = 86, FuelMarginLaps = 1,
+        }));
+        Assert.Equal((AlertKind.FuelSaveNeeded, AlertSeverity.Warning, 0), (a.Kind, a.Severity, a.EntryId));
+        Assert.Equal(0.4333, a.Value, 4);
+        Assert.Equal(100, a.Reference, 9);
+        Assert.Equal("нужно ≈ 0.43 л/круг до планового пита на круге 100 (оценка)", Alerts.FuelSaveText(a));
+    }
+
+    [Fact]
+    [Trait("Test", "T-MATH-13")]
+    public void E7b_saving_to_the_finish_on_the_last_stint()
+    {
+        // Last stint, D = L_rem = 12, m = 1: s = 3.10 − 40/13 = 0.0231 — an alert; with 41.0 l: 3.10 − 41/13 = −0.0538 — none.
+        var s = Alerts.FuelSave(E7b(0, 12, 40.0), double.NaN, -1, 1, false);
+        Assert.Equal(FuelSaveTarget.Finish, s.Target);
+        Assert.Equal(0.0231, s.SavePerLap, 4);
+        Assert.Equal(12, s.Distance, 9);
+        Assert.True(s.IsAlert);
+        var enough = Alerts.FuelSave(E7b(0, 12, 41.0), double.NaN, -1, 1, false);
+        Assert.Equal(-0.0538, enough.SavePerLap, 4);
+        Assert.False(enough.IsAlert);
+
+        var (h, entries) = Race();
+        var t = new AlertTracker();
+        AlertContext Ctx(double fuel) => new() { History = h, Entries = entries, Live = Fx.Live(5000) with { OwnFuel = E7b(0, 12, fuel) }, FuelMarginLaps = 1 };
+        Assert.Empty(t.Evaluate(Ctx(41.0)));
+        var a = Assert.Single(t.Evaluate(Ctx(40.0)));
+        Assert.Equal(AlertKind.FuelSaveNeeded, a.Kind);
+        Assert.Equal(0.0231, a.Value, 4);
+        Assert.True(double.IsNaN(a.Reference));
+        Assert.Equal("нужно ≈ 0.02 л/круг до финиша (оценка)", Alerts.FuelSaveText(a));
+        Assert.Single(t.Evaluate(Ctx(40.0)));   // one alert per episode
+    }
+
+    [Fact]
+    [Trait("Test", "T-MATH-13")]
+    public void No_reliable_target_distance_gives_no_fuel_alert()
+    {
+        // Every case would need saving if D were taken anyway (40 l at 3.10 l/lap lasts 12.9 laps).
+        // E7b: no planned stop while n_own ≥ 1.
+        Assert.Equal(FuelSaveTarget.None, Alerts.FuelSave(E7b(1, 40, 40.0), 86, -1, 1, false).Target);
+        Assert.Equal(FuelSaveTarget.None, Alerts.FuelSave(E7b(1, 40, 40.0), 86, 0, 1, false).Target);
+        Assert.Equal(FuelSaveTarget.None, Alerts.FuelSave(E7b(1, 40, 40.0), double.NaN, 100, 1, false).Target);
+        // D ≤ 0: the planned stop is now or behind.
+        Assert.Equal(FuelSaveTarget.None, Alerts.FuelSave(E7b(1, 40, 40.0), 100, 100, 1, false).Target);
+        Assert.Equal(FuelSaveTarget.None, Alerts.FuelSave(E7b(1, 40, 40.0), 100.4, 100, 1, false).Target);
+        // Race end unknown (last stint and with a plan: FuelTracker's 0 stops without an end is not an answer).
+        Assert.Equal(FuelSaveTarget.None, Alerts.FuelSave(E7b(0, double.NaN, 40.0), double.NaN, -1, 1, false).Target);
+        Assert.Equal(FuelSaveTarget.None, Alerts.FuelSave(E7b(1, double.NaN, 40.0), 86, 100, 1, false).Target);
+        Assert.Equal(FuelSaveTarget.None, Alerts.FuelSave(E7b(0, 0, 40.0), double.NaN, -1, 1, false).Target);
+        // Fuel data not usable: not available (crew, spectator), no burn, no confidence, no tank, no fuel level, stops unknown.
+        Assert.Equal(FuelSaveTarget.None, Alerts.FuelSave(E7b(0, 12, 40.0) with { Available = false }, double.NaN, -1, 1, false).Target);
+        Assert.Equal(FuelSaveTarget.None, Alerts.FuelSave(E7b(0, 12, 40.0) with { BurnPerLap = double.NaN }, double.NaN, -1, 1, false).Target);
+        Assert.Equal(FuelSaveTarget.None, Alerts.FuelSave(E7b(0, 12, 40.0) with { Confidence = FuelConfidence.None }, double.NaN, -1, 1, false).Target);
+        Assert.Equal(FuelSaveTarget.None, Alerts.FuelSave(E7b(0, 12, 40.0) with { TankLiters = double.NaN }, double.NaN, -1, 1, false).Target);
+        Assert.Equal(FuelSaveTarget.None, Alerts.FuelSave(E7b(0, 12, 40.0) with { FuelLevelLiters = double.NaN }, double.NaN, -1, 1, false).Target);
+        Assert.Equal(FuelSaveTarget.None, Alerts.FuelSave(E7b(-1, 12, 40.0), double.NaN, -1, 1, false).Target);
+        // Unknown reserve m; on pit road (the planned stop is being made, the fuel is changing).
+        Assert.Equal(FuelSaveTarget.None, Alerts.FuelSave(E7b(0, 12, 40.0), double.NaN, -1, double.NaN, false).Target);
+        Assert.Equal(FuelSaveTarget.None, Alerts.FuelSave(E7b(0, 12, 40.0), double.NaN, -1, 1, true).Target);
+        Assert.Equal(FuelSaveTarget.None, Alerts.FuelSave(E7b(1, 40, 40.0), 86, 100, 1, true).Target);
+
+        // The tracker: no plan, then the player's car on pit road — no alert at all.
+        var (h, entries) = Race();
+        var t = new AlertTracker();
+        Assert.Empty(t.Evaluate(new AlertContext
+        {
+            History = h, Entries = entries, Live = Fx.Live(5000) with { OwnFuel = E7b(1, 40, 40.0) }, OwnProgress = 86, FuelMarginLaps = 1,
+        }));
+        var inPit = Fx.Live(5001, (Fx.SlotOf(0), Fx.Car(LivePitPhase.InStall, 3))) with { OwnFuel = E7b(0, 12, 40.0), PlayerCarIdx = Fx.SlotOf(0) };
+        Assert.Empty(t.Evaluate(new AlertContext { History = h, Entries = entries, Live = inPit, FuelMarginLaps = 1 }));
+    }
+
+    [Fact]
+    [Trait("Test", "T-MATH-13")]
+    public void Fuel_alert_text_states_a_needed_estimate_and_no_promise()
+    {
+        foreach (var a in new[]
+        {
+            new StrategyAlert { Kind = AlertKind.FuelSaveNeeded, Value = 0.4333, Reference = 100 },
+            new StrategyAlert { Kind = AlertKind.FuelSaveNeeded, Value = 0.0231 },
+        })
+        {
+            string text = Alerts.FuelSaveText(a);
+            Assert.StartsWith("нужно ≈ ", text);
+            Assert.EndsWith("(оценка)", text);
+            foreach (string promise in new[] { "гарант", "достиж", "хватит", "успеете" })
+                Assert.DoesNotContain(promise, text, StringComparison.OrdinalIgnoreCase);
+        }
+    }
+
+    // A synthetic 24-hour laps race: 864 laps of 100 s; the team runs stints of 24 laps (crossings) with a full tank of
+    // 85 l, which at 3.10 l/lap lasts 27.42 laps; pit entry at .95, exit at .05 of a lap; m = 1. Every lap the alert sees
+    // the FuelTracker values (n_own by the 07 §5.1 formula, F_now) and K_next of the stop model over the completed stints.
+    private const int RaceLaps24h = 864, Stint24h = 24;
+    private const double Tank24h = 85, Burn24h = 3.10, Margin24h = 1;
+
+    private static List<StrategyAlert> FuelAlertsOf24hRace(Func<int, double> burnOfStint)
+    {
+        var (h, entries) = Race();
+        var t = new AlertTracker();
+        var stints = new List<CompletedStint>();
+        var raised = new List<StrategyAlert>();
+        var keys = new HashSet<ulong>();
+        for (int j = 0; j * Stint24h < RaceLaps24h; j++)
+        {
+            double exit = j == 0 ? 0 : j * Stint24h + 0.05;
+            double b = burnOfStint(j);
+            for (int lap = j * Stint24h; lap < Math.Min((j + 1) * Stint24h, RaceLaps24h); lap++)
+            {
+                double p = lap + 0.5;
+                double age = p - exit;
+                double fuel = Tank24h - b * age;
+                double left = RaceLaps24h - p;
+                int n = Math.Max(0, (int)Math.Ceiling(((left + Margin24h) * b - fuel) / Tank24h));   // n_own, 07 §5.1
+                var plan = StopsModel.ForRival(new RivalStopsInput
+                {
+                    Stints = stints.ToArray(), FirstStintStartKnown = true, CurrentStintLaps = age, Progress = p,
+                    DistanceToFinish = left, MinLaneSeconds = 60,
+                });
+                int k = plan.Basis == StopsBasis.OwnStints && plan.PlannedStopLaps.Count > 0 ? plan.PlannedStopLaps[0] : -1;
+                var own = new OwnFuelSample
+                {
+                    Available = true, Confidence = FuelConfidence.Good, PitStopsRemaining = n, TankLiters = Tank24h,
+                    BurnPerLap = b, FuelLevelLiters = fuel, LapsOnFuel = fuel / b, RaceLapsRemaining = left,
+                };
+                // Window alerts come and go every stint; the fuel alerts are collected per pass (Recent keeps the last 50).
+                foreach (var a in t.Evaluate(new AlertContext
+                {
+                    History = h, Entries = entries, Live = Fx.Live(p * 100) with { OwnFuel = own },
+                    OwnPlannedStopLap = k, OwnProgress = p, FuelMarginLaps = Margin24h,
+                }))
+                    if (a.Kind == AlertKind.FuelSaveNeeded && keys.Add(a.DedupKey)) raised.Add(a);
+            }
+            stints.Add(new CompletedStint(Stint24h, StintEndKind.NormalStop));
+        }
+        return raised;
+    }
+
+    [Fact]
+    [Trait("Test", "T-MATH-13")]
+    public void A_24_hour_race_with_stops_ahead_and_normal_burn_has_no_fuel_alert()
+    {
+        // Invariant: K_next = ceil(24j + 0.05 + 24) = 24j + 25, D + m = 25.95 − a, F_now = 85 − 3.10·a ≥ 3.10·(25.95 − a)
+        // = 80.445 − 3.10·a at every age a → s ≤ 0. Last stint (n_own = 0): F_now ≥ 3.10·(24.95 − a) = 77.345 − 3.10·a.
+        // FuelTracker's saving to the finish without the planned stops would be positive almost all race (DL-043 a).
+        Assert.Empty(FuelAlertsOf24hRace(_ => Burn24h));
+    }
+
+    [Fact]
+    [Trait("Test", "T-MATH-13")]
+    public void A_24_hour_race_with_overburn_against_the_planned_stop_alerts_once_for_that_stint()
+    {
+        // Stint 20 (exit 480.05) burns 3.40 l/lap against the planned stop K_next = 505: at P = 480.5 (a = 0.45)
+        // F_now = 85 − 3.40·0.45 = 83.47, D = 24.5, s = 3.40 − 83.47/25.5 = 0.12667 l/lap. The stint stays short of the
+        // margin to its end; after the stop the burn is normal again and the episode ends.
+        var alerts = FuelAlertsOf24hRace(j => j == 20 ? 3.40 : Burn24h);
+        var a = Assert.Single(alerts);
+        Assert.Equal(0.12667, a.Value, 5);
+        Assert.Equal(505, a.Reference, 9);
+        Assert.Equal(48050, a.SessionTime, 6);
     }
 
     [Fact]
