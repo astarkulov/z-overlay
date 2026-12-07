@@ -28,7 +28,7 @@
 |---|---|---|---|
 | M0 | CORE-01, COMP-01, COMP-03, QA-02, QA-03, PIT-02, MATH-06 | 14 | 2 |
 | M1 | TEL-01, TEL-02, PIT-01, HIST-01, MATH-01, UI-01, INT-02, STOR-01, MATH-07, PERF-06 | 20 | 2 |
-| M2 | TEL-03, HIST-02, HIST-03, PIT-03, UI-02, UI-03, VIZ-01, STOR-05, MATH-08, QA-12 | 20 | 2 |
+| M2 | TEL-03, HIST-02, HIST-03, PIT-03, UI-02, UI-03, VIZ-01, STOR-05, MATH-08, QA-12, RPL-05 | 22 | 3 |
 | M3 | TEL-04, MATH-02, UI-04, HIST-06 | 8 | 1 |
 | M4 | INT-01, QA-04 | 4 | 1 |
 | M5 | UI-05, INT-03, QA-05, QA-07M, PERF-01, INT-08, UI-09 | 14 | 2 |
@@ -79,7 +79,7 @@
 | INT | `App.xaml.cs`, `Program.cs`, `ApexHUD.csproj`, `ApexHUD.sln`, `RaceControlHost.cs`, `Composition/**`, `Core/Settings/**`, `Hotkeys.cs`, `DiagnosticReport.cs`, `Win32.cs`, `OverlayWindowBase.cs` |
 | UI | `Windows/RaceControl/**`, кроме частей VIZ; `Windows/HubWindow*`; `Core/Theme/LabWorkspace.cs`, `Core/Theme/LabWorkspaceIcons.cs` |
 | VIZ | `Windows/RaceControl/Controls/Charts/**`, `Views/Stints/**`, `Views/Pace/**`, `Views/TrackMap/**` |
-| RPL | `Core/Telemetry/Replay/**`, `Core/RaceControl/Replay/**` |
+| RPL | `Core/Telemetry/Replay/**`, `Core/RaceControl/Replay/**`, `RecordingStudioTests.cs` (тесты записи фазы 2) |
 | QA | `Core/Telemetry/Simulation/**`, `ScenarioScreenshots.cs`, `RaceControlCapture.cs`, тестовый `.csproj`, `*RealDataTests.cs`, `tests/.../Support/**`, сценарные, визуальные и мутационные тесты, `tools/mutation/phase3*.json`, `REPORT_PHASE3.md` |
 | PERF | нагрузочные тесты, `tools/racecontrol/**`, `docs/race-control/results/**` |
 | DOC | `docs/*.md`, `README.md` |
