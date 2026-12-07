@@ -9,10 +9,14 @@ using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
 using ApexHUD.Core.Native;
+using ApexHUD.Core.RaceControl;
+using ApexHUD.Core.RaceControl.Contracts;
 using ApexHUD.Core.Settings;
 using ApexHUD.Core.Telemetry;
 using ApexHUD.Core.Updates;
 using Forms = System.Windows.Forms;
+using HistoryRecordingState = ApexHUD.Core.RaceControl.Contracts.RecordingState;
+using RaceControlOpenReason = ApexHUD.Windows.RaceControl.RaceControlOpenReason;
 
 namespace ApexHUD.Windows;
 
@@ -72,6 +76,8 @@ public partial class HubWindow : Window
         InitTelemetryPages(onPlaybackCommand, diagnostics);
         InitProfilePages(onSwitchProfile);
         InitOverviewPage();
+        InitAboutPage();
+        IsVisibleChanged += (_, _) => UpdateRaceControlEntry();
 
         FooterVersionText.Text = $"ApexHUD {UpdateService.CurrentVersionString}";
         UpdateStatusText.Text = $"Текущая версия: v{UpdateService.CurrentVersionString}";
@@ -95,7 +101,8 @@ public partial class HubWindow : Window
         // Raised while InitializeComponent is still creating the later elements
         if (PageOverview == null || PageWidgets == null || PagePosition == null || PageAppearance == null || PageHudPrefs == null
             || PageRecordings == null || PageDiagnostics == null || PageLayouts == null || PageHotkeys == null
-            || TabRecordings == null || TabDiagnostics == null || TabLayouts == null || TabHotkeys == null) return;
+            || TabRecordings == null || TabDiagnostics == null || TabLayouts == null || TabHotkeys == null
+            || PageAbout == null || TabAbout == null) return;
 
         var pages = new (RadioButton Tab, ScrollViewer Page, string Title)[]
         {
@@ -107,7 +114,8 @@ public partial class HubWindow : Window
             (TabHudPrefs, PageHudPrefs, "Настройки HUD"),
             (TabRecordings, PageRecordings, "Записи и воспроизведение"),
             (TabHotkeys, PageHotkeys, "Горячие клавиши"),
-            (TabDiagnostics, PageDiagnostics, "Диагностика")
+            (TabDiagnostics, PageDiagnostics, "Диагностика"),
+            (TabAbout, PageAbout, "О программе")
         };
         foreach (var (tab, page, title) in pages)
         {
@@ -648,6 +656,7 @@ public partial class HubWindow : Window
             _ => ""
         };
         StatusText.Text = $"{src} • {state}";
+        UpdateRaceControlEntry();
         UpdateTelemetryPages(snap);
         UpdateProfilePages(snap);
         UpdateOverviewNow(snap);
@@ -1077,6 +1086,110 @@ public partial class HubWindow : Window
 
     private void OpenReleases_Click(object sender, RoutedEventArgs e)
         => UpdateService.OpenReleasesPage(_availableUpdate?.ReleaseUrl);
+
+    // ---- Race Control entry and the About page (UI-05, 05 §10, 02 §8) ----
+
+    private RaceControlHost? _raceControlHost;
+    private Action<RaceControlOpenReason>? _openRaceControl;
+
+    /// <summary>
+    /// The Race Control host (INT-01), set by the app after it is created. The history line reads only its in-memory
+    /// state (volatile fields, no IO). Null: Race Control is not available and the button is disabled.
+    /// </summary>
+    public RaceControlHost? RaceControlHost
+    {
+        get => _raceControlHost;
+        set { _raceControlHost = value; UpdateRaceControlEntry(); }
+    }
+
+    /// <summary>
+    /// The app's open path for the Race Control window — the same one the tray and the hotkey use (one window, 10 §7.1).
+    /// The Hub passes <see cref="RaceControlOpenReason.HubButton"/>: the only reason that may restore a minimized window.
+    /// Null: the button is disabled.
+    /// </summary>
+    public Action<RaceControlOpenReason>? OpenRaceControl
+    {
+        get => _openRaceControl;
+        set { _openRaceControl = value; UpdateRaceControlEntry(); }
+    }
+
+    private void RaceControlButton_Click(object sender, RoutedEventArgs e)
+    {
+        RequestRaceControl(_openRaceControl);
+        UpdateRaceControlEntry(); // the first open starts collection (04 §10)
+    }
+
+    /// <summary>The Hub button's request: the open path with <see cref="RaceControlOpenReason.HubButton"/>; false when there is none.</summary>
+    internal static bool RequestRaceControl(Action<RaceControlOpenReason>? open)
+    {
+        if (open == null) return false;
+        open(RaceControlOpenReason.HubButton);
+        return true;
+    }
+
+    /// <summary>UI thread: button state and the history line. Skipped while the Hub is hidden in the tray.</summary>
+    private void UpdateRaceControlEntry()
+    {
+        if (RaceControlButton == null || RaceControlStatusText == null) return;
+        bool available = _raceControlHost != null && _openRaceControl != null;
+        if (RaceControlButton.IsEnabled != available) RaceControlButton.IsEnabled = available;
+        if (!IsVisible) return;
+
+        string line = RaceControlStatusLine(_raceControlHost, canOpen: _openRaceControl != null);
+        if (!string.Equals(RaceControlStatusText.Text, line, StringComparison.Ordinal))
+            RaceControlStatusText.Text = line;
+    }
+
+    /// <summary>The history line from the host's in-memory state only (volatile reads, no IO, no waiting).</summary>
+    internal static string RaceControlStatusLine(RaceControlHost? host, bool canOpen) =>
+        host == null
+            ? RaceControlStatusLine(false, false, false, HistoryRecordingMode.Off, null)
+            : RaceControlStatusLine(canOpen, host.IsCollecting, host.IsWindowOpen, host.HistoryRecording,
+                host.History?.Current.Runtime.Recording);
+
+    /// <summary>
+    /// The history line under the button (05 §10, 04 §10). Collection: off until the window is first opened; on while the
+    /// window is open; with the window closed and recording Off it goes on only to the end of the current race. Disk: the
+    /// history thread's own recording state while collecting (<paramref name="live"/>), otherwise the setting.
+    /// </summary>
+    internal static string RaceControlStatusLine(bool available, bool collecting, bool windowOpen,
+        HistoryRecordingMode setting, HistoryRecordingState? live)
+    {
+        if (!available) return "Race Control недоступен";
+        string collection = !collecting ? "выкл"
+            : windowOpen || setting != HistoryRecordingMode.Off ? "идёт"
+            : "идёт до конца гонки";
+        string disk = (collecting ? live : null) switch
+        {
+            HistoryRecordingState.Recording => "вкл",
+            HistoryRecordingState.MemoryOnly => "только в памяти",
+            HistoryRecordingState.Off => "выкл",
+            _ => setting == HistoryRecordingMode.LiveRaces ? "вкл" : "выкл",
+        };
+        return $"Сбор истории: {collection}\nЗапись на диск: {disk}";
+    }
+
+    /// <summary>The About page: version and the iRacing rules text exactly as ComplianceText has it (COMP-03).</summary>
+    private void InitAboutPage()
+    {
+        AboutVersionText.Text = $"ApexHUD v{UpdateService.CurrentVersionString}";
+        AboutComplianceTitle.Text = ComplianceText.Ru.Title;
+        AboutComplianceShort.Text = ComplianceText.Ru.Short;
+        AboutCompliancePanel.Children.Clear();
+        foreach (string paragraph in AboutParagraphs)
+            AboutCompliancePanel.Children.Add(new TextBlock
+            {
+                Text = paragraph,
+                FontSize = 12,
+                Foreground = FormatHelpers.GetFrozenBrush("#FFC9C9CF"),
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 0, 0, 8)
+            });
+        AboutRulesReviewedText.Text = $"Дата последней сверки с правилами iRacing: {ComplianceText.RulesReviewedOn}";
+    }
+
+    /// <summary>The paragraphs the About page shows: the Russian ComplianceText, unchanged (the Hub is in Russian).</summary>
+    internal static IReadOnlyList<string> AboutParagraphs => ComplianceText.Ru.Paragraphs;
 
     private void MinimizeToTray_Click(object sender, RoutedEventArgs e) => _onMinimizeToTray();
     private void ExitApp_Click(object sender, RoutedEventArgs e) => _onExitApp();
