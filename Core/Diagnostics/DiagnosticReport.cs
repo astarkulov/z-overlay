@@ -219,7 +219,15 @@ public static class DiagnosticReport
                 _ => "ошибка: " + Trim(Log.Sanitize(r.Reason), 160)
             });
             Add(rec, "Текущая запись", $"{Mb(r.Bytes)} · {Clock(r.Seconds)} · файл {r.Segment.ToString(Inv)} · кадров {Count(r.Frames)}");
-            Add(rec, "Пропущено записью", r.DroppedFrames == 0 ? "0" : $"{Count(r.DroppedFrames)} кадров (диск не успевал; отмечены в файле)");
+            // DL-038: what can drop frames in each state (a full queue while recording; plus the queue left at a limit stop,
+            // or the frame being written and the queue at a write error — then the file is not finished)
+            string dropCause = r.State switch
+            {
+                RecorderState.Failed => "медленный диск или ошибка записи; файл не завершён",
+                RecorderState.Stopped => "медленный диск или остановка по пределу; отмечены в файле",
+                _ => "запись не успевала: медленный диск или занятый процессор; отмечены в файле"
+            };
+            Add(rec, "Пропущено записью", r.DroppedFrames == 0 ? "0" : $"{Count(r.DroppedFrames)} кадров ({dropCause})");
         }
         var pb = s?.Playback;
         if (pb != null)

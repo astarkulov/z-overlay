@@ -231,6 +231,11 @@ public class SettingsTests : IDisposable
 
 public class RecordingTests
 {
+    /// <summary>How long a test waits for the recorder thread to finish its file: a liveness bound, never an assertion
+    /// about speed. Measured worst case under full CPU load: 17.0 s from Dispose to the finished file
+    /// (docs/race-control/results/recorder-integrity.md §5, §8).</summary>
+    private static readonly TimeSpan RecorderExitLimit = TimeSpan.FromSeconds(60);
+
     [Fact]
     public void Recording_replays_through_the_pipeline_identically()
     {
@@ -289,6 +294,14 @@ public class RecordingTests
             {
                 int frame = 0;
                 h.Run(20, _ => rec.Write(h.Sim.Frame, h.Sim.SessionInfoVersion, () => h.Sim.Yaml, frame++ / 60.0));
+                // DL-038: Dispose alone waits for the recorder thread only up to its own limit and then returns while the
+                // file may still be ".part". Wait for the end explicitly (bounded, never forever) and check the final
+                // state before the file is read, so an unfinished recording fails here and says so.
+                rec.Stop();
+                Assert.True(rec.WaitForExit(RecorderExitLimit),
+                    $"the recorder thread did not finish the file within {RecorderExitLimit.TotalSeconds:0} s (state {rec.State}): the recording is not finished, so it cannot be read");
+                Assert.Equal(RecorderState.Stopped, rec.State);
+                Assert.True(File.Exists(path), "the recorder stopped but the finished file is missing under its final name");
             }
             var bytes = File.ReadAllBytes(path);
             File.WriteAllBytes(path, bytes[..(bytes.Length * 2 / 3)]);
