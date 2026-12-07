@@ -81,7 +81,7 @@
 | VIZ | `Windows/RaceControl/Controls/Charts/**`, `Views/Stints/**`, `Views/Pace/**`, `Views/TrackMap/**` |
 | RPL | `Core/Telemetry/Replay/**`, `Core/RaceControl/Replay/**`, `RecordingStudioTests.cs` (тесты записи фазы 2) |
 | QA | `Core/Telemetry/Simulation/**`, `ScenarioScreenshots.cs`, `RaceControlCapture.cs`, тестовый `.csproj`, `*RealDataTests.cs`, `tests/.../Support/**`, сценарные, визуальные и мутационные тесты, `tools/mutation/phase3*.json`, `REPORT_PHASE3.md` |
-| PERF | нагрузочные тесты, `tools/racecontrol/**`, `docs/race-control/results/**` |
+| PERF | нагрузочные тесты, `SdkReaderTests.cs` (только тест отмены, DL-036), `tools/racecontrol/**`, `docs/race-control/results/**` |
 | DOC | `docs/*.md`, `README.md` |
 | ORCH | `docs/race-control/**`, `AGENTS.md` |
 
