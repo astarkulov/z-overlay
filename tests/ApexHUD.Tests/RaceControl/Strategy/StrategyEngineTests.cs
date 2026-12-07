@@ -3,6 +3,7 @@ using ApexHUD.Core.RaceControl.Contracts;
 using ApexHUD.Core.RaceControl.Strategy;
 using ApexHUD.Core.Telemetry;
 using ApexHUD.Tests.RaceControl.Composition;
+using ApexHUD.Tests.RaceControl.Scenarios;
 using ApexHUD.Tests.RaceControl.Storage;
 
 namespace ApexHUD.Tests.RaceControl.Strategy;
@@ -310,46 +311,54 @@ public class StrategyEngineTests
     /// <summary>
     /// A synthetic laps race, 3 laps left for the overall leader Q (class 2, P = 50.8, 100 s/lap). Class 1: A, B, C.
     /// Every car: stint 1 = 20 laps from the observed start to visit 1, stint 2 = 22 laps to visit 2; visits are
-    /// green Stops with Λ = 60, S = 30, R_sec = 15 (LL = 45, OH = 15) exiting at lap fraction 0.05.
+    /// green Stops with Λ = 60, S = 30, R_sec = 15 (LL = 45, OH = 15) entering at progress k − 0.05 and exiting at
+    /// k + 0.05 (07 §2.1), across the line.
+    /// <para>Visit laps are written as the history holds them (DL-048): <see cref="PitVisit.EntryLap"/>,
+    /// <see cref="PitVisit.ExitLap"/> and the start lap of a stint after a visit are CarIdxLap of PitStateTracker — the lap
+    /// being driven, one more than the laps completed. The visit "of lap k" enters on CarIdxLap k at 0.95 (P = k − 0.05)
+    /// and leaves on CarIdxLap k + 1 at 0.05 (P = k + 0.05). The progress values, and so every expectation below, are those
+    /// the fixture had before it was written in CarIdxLap.</para>
     /// </summary>
     internal static class Calc
     {
         public const int A = 0, B = 1, C = 2, Q = 3;
 
-        public static PitVisit Done(int number, int exitLap, double time) => new()
+        /// <summary>A green stop entered on CarIdxLap <paramref name="lap"/> (P = lap − 0.05), left on lap + 1 (P = lap + 0.05).</summary>
+        public static PitVisit Done(int number, int lap, double time) => new()
         {
             VisitNumber = number, Kind = VisitKind.Stop, End = VisitEnd.Completed,
-            EntryTime = time, EntryLap = exitLap - 1, EntryLapPct = 0.95, StallStart = time + 20, StallEnd = time + 50,
-            ExitTime = time + 60, ExitLap = exitLap, ExitLapPct = 0.05,
+            EntryTime = time, EntryLap = lap, EntryLapPct = 0.95, StallStart = time + 20, StallEnd = time + 50,
+            ExitTime = time + 60, ExitLap = lap + 1, ExitLapPct = 0.05,
             LaneSeconds = 60, StationarySeconds = 30, ReferencePassSeconds = 15, LaneLossSeconds = 45,
         };
 
-        public static EntryHistory Car(int id, int cls, int secondExitLap = 40, bool inPit = false)
+        public static EntryHistory Car(int id, int cls, int secondStopLap = 40, bool inPit = false)
         {
-            var visits = ImmutableList.Create(Done(1, 20, 2000), Done(2, secondExitLap, 4000));
+            var visits = ImmutableList.Create(Done(1, 20, 2000), Done(2, secondStopLap, 4000));
+            // Start and end laps of a stint at a visit: CarIdxLap of the visit's exit and entry (PitReducer).
             var stints = ImmutableList.Create(
-                new StintRecord { StintNumber = 1, StartVisit = 0, StartLap = 0, StartTime = 0, Laps = 20, EndVisit = 1, EndTime = 2000, EndLap = 19 },
-                new StintRecord { StintNumber = 2, StartVisit = 1, StartLap = 20, StartTime = 2060, Laps = 22, EndVisit = 2, EndTime = 4000, EndLap = secondExitLap - 1 });
+                new StintRecord { StintNumber = 1, StartVisit = 0, StartLap = 0, StartTime = 0, Laps = 20, EndVisit = 1, EndTime = 2000, EndLap = 20 },
+                new StintRecord { StintNumber = 2, StartVisit = 1, StartLap = 21, StartTime = 2060, Laps = 22, EndVisit = 2, EndTime = 4000, EndLap = secondStopLap });
             if (inPit)
             {
-                // Visit 3 open since 4980 at 49.90, stopped in the box; it closed stint 3 (19 laps).
+                // Visit 3 open since 4980 at P = 49.90 (CarIdxLap 50 at 0.90), stopped in the box; it closed stint 3 (19 laps).
                 visits = visits.Add(new PitVisit
                 {
                     VisitNumber = 3, Kind = VisitKind.Unknown, End = VisitEnd.Open,
-                    EntryTime = 4980, EntryLap = 49, EntryLapPct = 0.90, StallStart = 4985,
+                    EntryTime = 4980, EntryLap = 50, EntryLapPct = 0.90, StallStart = 4985,
                 });
                 stints = stints.Add(new StintRecord
                 {
-                    StintNumber = 3, StartVisit = 2, StartLap = secondExitLap, StartTime = 4060, Laps = 19, EndVisit = 3, EndTime = 4980, EndLap = 49,
+                    StintNumber = 3, StartVisit = 2, StartLap = secondStopLap + 1, StartTime = 4060, Laps = 19, EndVisit = 3, EndTime = 4980, EndLap = 50,
                 });
             }
             else
-                stints = stints.Add(new StintRecord { StintNumber = 3, StartVisit = 2, StartLap = secondExitLap, StartTime = 4060 });
+                stints = stints.Add(new StintRecord { StintNumber = 3, StartVisit = 2, StartLap = secondStopLap + 1, StartTime = 4060 });
             return Fx.Entry(id, cls) with { Visits = visits, Stints = stints };
         }
 
         public static RaceHistoryState History(bool cInPit = false) => Fx.History(5000,
-            Car(A, Fx.OwnClass), Car(B, Fx.OwnClass), cInPit ? Car(C, Fx.OwnClass, secondExitLap: 30, inPit: true) : Car(C, Fx.OwnClass),
+            Car(A, Fx.OwnClass), Car(B, Fx.OwnClass), cInPit ? Car(C, Fx.OwnClass, secondStopLap: 30, inPit: true) : Car(C, Fx.OwnClass),
             Car(Q, Fx.OtherClass)) with { OwnEntryId = A };
 
         public static LiveCarSample OnTrack(double progress, double gap) => Fx.Car() with
@@ -432,6 +441,209 @@ public class StrategyEngineTests
         cts.Cancel();
         Assert.ThrowsAny<OperationCanceledException>(() =>
             StrategyCalculator.Compute(Calc.History(), Calc.Live(), StrategySettings.Default, cts.Token));
+    }
+
+    // ================================================================== visit laps are CarIdxLap (DL-048, qa04-findings §2–§3)
+
+    // Every place of the pass that turns a visit mark into progress, one test each (StrategyEngine.VisitProgress):
+    // p_in, p_out of a completed visit (N, X) — E3 below for p_out as the stint start, SC-01 for N; p_in of the open
+    // visit (ρ) and its expected exit — T-MATH-25 (Calc, ρ = 27 with p_in 49.90, p_out 50.05); the start-lap fallback
+    // after a visit without its exit fraction; a PartialStart stint after a gap (no visit, completed laps, 05 §7.3).
+
+    /// <summary>
+    /// E3 (07 §5.2, оракул а) through the pass: one rival, stints 27, 28, 26 between green stops "of laps 27, 55, 81" with
+    /// the pit lane across the line (entry 0.94 on CarIdxLap k, exit 0.06 on CarIdxLap k + 1, as SC-04 and the history
+    /// record them), P = 92.0 at the lap-92 crossing, 70 laps to go (K_fin = 92 + 70 = 162).
+    /// By hand (07 §2.1, П9): p_exit = 82 − 1 + 0.06 = 81.06, a = 92 − 81.06 = 10.94; window
+    /// [floor(92 + 26 − 10.94), floor(92 + 28 − 10.94)] = [107, 109] — E3 "через 15–17"; n(28) = ceil(52.94/28) = 2,
+    /// n(27) = ceil(53.94/27) = 2, n(26) = ceil(54.94/26) = 3 — E3 "2 (2–3)". CarIdxLap taken as progress (the defect)
+    /// gives p_exit 82.06, a = 9.94 and the window 108–110.
+    /// </summary>
+    [Fact]
+    [Trait("Test", "SC-04")]
+    public void E3_window_through_the_pass_is_107_to_109_with_visit_laps_in_CarIdxLap()
+    {
+        static PitVisit Stop(int number, int lap, double time) => new()
+        {
+            VisitNumber = number, Kind = VisitKind.Stop, End = VisitEnd.Completed,
+            EntryTime = time, EntryLap = lap, EntryLapPct = 0.94, StallStart = time + 10, StallEnd = time + 40,
+            ExitTime = time + 50, ExitLap = lap + 1, ExitLapPct = 0.06,
+            LaneSeconds = 50, StationarySeconds = 30, ReferencePassSeconds = 12, LaneLossSeconds = 38,
+        };
+        var rival = Fx.Entry(0) with
+        {
+            Visits = ImmutableList.Create(Stop(1, 27, 2694), Stop(2, 55, 5494), Stop(3, 81, 8094)),
+            Stints = ImmutableList.Create(
+                new StintRecord { StintNumber = 1, StartVisit = 0, StartLap = 0, StartTime = 0, Laps = 27, EndVisit = 1, EndTime = 2694, EndLap = 27 },
+                new StintRecord { StintNumber = 2, StartVisit = 1, StartLap = 28, StartTime = 2744, Laps = 28, EndVisit = 2, EndTime = 5494, EndLap = 55 },
+                new StintRecord { StintNumber = 3, StartVisit = 2, StartLap = 56, StartTime = 5544, Laps = 26, EndVisit = 3, EndTime = 8094, EndLap = 81 },
+                new StintRecord { StintNumber = 4, StartVisit = 3, StartLap = 82, StartTime = 8144 }),
+        };
+        var h = Fx.History(9200, rival) with { OwnEntryId = null };
+        var live = Fx.Live(9200, (Fx.SlotOf(0), Calc.OnTrack(92.0, 0))) with
+        {
+            EndRule = RaceEndRule.Laps,
+            LapsRemaining = ValueCell.Known(70, ValueOrigin.Measured, Freshness.Fresh),
+        };
+
+        var es = StrategyCalculator.Compute(h, live, StrategySettings.Default, default).Entries[0]!;
+
+        Assert.Equal(92 + 15, es.PitWindowLaps.Lo);
+        Assert.Equal(92 + 17, es.PitWindowLaps.Hi);
+        Assert.Equal((2.0, 2.0, 3.0), (es.StopsRemaining.Lo, es.StopsRemaining.Mid, es.StopsRemaining.Hi));
+    }
+
+    /// <summary>
+    /// SC-01 analytics (оракул б, qa04-findings §4.1, §7) for one visit: 100 s laps, a flat profile, pit lane 0.12 lap
+    /// across the line at 1/1.6 of the speed — 12.0 s of normal pass (R_sec), 19.2 s + S on pit road. The stop "of lap 30"
+    /// with S = 20: entry CarIdxLap 30 at 0.94 (p_in 29.94), exit CarIdxLap 31 at 0.06 (p_out 30.06). Laps 30 = 94 + 9.6
+    /// = 103.6, 31 = 1.6 + 20 + 8 + 94 = 123.6, the rest 100. Then LL = 39.2 − 12 = 27.2, OH = 27.2 − 20 = 7.2, N over laps
+    /// 30, 31 = 3.6 + 23.6 = 27.2, X = 0, and E[L_stop] = OH + E[S] + X = 7.2 + 20 + 0 = 27.2 (07 §4.3; E[S] — the class
+    /// median of the one stop). CarIdxLap taken as progress (the defect) sums laps 31, 32: N = 23.6, X = −3.6.
+    /// </summary>
+    [Fact]
+    [Trait("Test", "SC-01")]
+    public void SC01_visit_loss_counts_the_laps_of_the_visit_so_X_is_0_and_E_L_stop_is_27_2()
+    {
+        const int k = 30;
+        var laps = ImmutableList.CreateBuilder<LapRecord>();
+        double crossing = 0;
+        for (int n = 1; n <= 36; n++)
+        {
+            double time = n == k ? 103.6 : n == k + 1 ? 123.6 : 100;
+            crossing += time;
+            laps.Add(new LapRecord
+            {
+                LapNumber = n, CrossingTime = crossing, LapTime = time, Source = LapTimeSource.SdkLastLap,
+                StintNumber = n <= k ? 1 : 2,
+                Flags = n == k ? LapFlags.PitIn : n == k + 1 ? LapFlags.PitOut : LapFlags.Clean,
+            });
+        }
+        double entryTime = 2900 + 94, exitTime = entryTime + 39.2;
+        var visit = new PitVisit
+        {
+            VisitNumber = 1, Kind = VisitKind.Stop, End = VisitEnd.Completed,
+            EntryTime = entryTime, EntryLap = k, EntryLapPct = 0.94, StallStart = entryTime + 11.2, StallEnd = entryTime + 31.2,
+            ExitTime = exitTime, ExitLap = k + 1, ExitLapPct = 0.06,
+            LaneSeconds = 39.2, StationarySeconds = 20, ReferencePassSeconds = 12, LaneLossSeconds = 27.2,
+        };
+        var car = Fx.Entry(0) with
+        {
+            Laps = laps.ToImmutable(),
+            Visits = ImmutableList.Create(visit),
+            Stints = ImmutableList.Create(
+                new StintRecord { StintNumber = 1, StartVisit = 0, StartLap = 0, StartTime = 0, Laps = k, EndVisit = 1, EndTime = entryTime, EndLap = k },
+                new StintRecord { StintNumber = 2, StartVisit = 1, StartLap = k + 1, StartTime = exitTime, Laps = 6 }),
+        };
+        var h = Fx.History(crossing + 50, car) with { OwnEntryId = null };
+        var live = Fx.Live(crossing + 50, (Fx.SlotOf(0), Calc.OnTrack(36.5, 0))) with
+        {
+            EndRule = RaceEndRule.Laps,
+            LapsRemaining = ValueCell.Known(64, ValueOrigin.Measured, Freshness.Fresh),
+        };
+
+        var es = StrategyCalculator.Compute(h, live, StrategySettings.Default, default).Entries[0]!;
+
+        var b = es.LastVisitLoss;
+        Assert.Equal(27.2, b.LaneLoss, 9);
+        Assert.Equal(7.2, b.Overhead, 9);
+        Assert.Equal(27.2, b.NetLoss, 9);
+        Assert.Equal(0, b.Extra, 9);
+        Assert.False(b.Provisional);        // laps 32…36 are clean after k_out = 31
+        Assert.Equal(27.2, es.ExpectedStopLoss.Mid, 9);
+    }
+
+    /// <summary>
+    /// SC-01 through the pipeline (simulator → history → strategy, <see cref="RaceControlRig"/>) at the E4 moment — D has
+    /// stood 64.6 s in its stall on lap 44 (as MvpScenarioTests). Analytics of the scenario (оракул б, qa04-findings §4.1,
+    /// §4.2, §7): OH = 19.2 − 12.0 = 7.2 s, X = 0; E[S] — the class median 20 s for A, C, D (A and D have one typical stop,
+    /// both stops of C at 30 s are anomalies against the class, П6), B its own 18.7 s (two typical); E[L_stop] = 7.2 + 20 +
+    /// 0 = 27.2 s for A, C, D and 7.2 + 18.7 + 0 = 25.9 s for B. The last visit of A (lap 30): X = 0. The tolerance 0.05 s
+    /// covers a 60 Hz tick of the measured S (qa04-findings §6.2). CarIdxLap taken as progress (the defect) gave 23.6 and
+    /// 22.3 s with X = −3.6 s.
+    /// </summary>
+    [Fact]
+    [Trait("Test", "SC-01")]
+    [Trait("Category", "Scenario")]
+    public void SC01_pipeline_expected_stop_loss_is_27_2_and_B_25_9_with_X_0()
+    {
+        using var rig = RaceControlRig.For("SC-01");
+        double stallStart = -1;
+        rig.RunUntil(t =>
+        {
+            var surface = new int[64];
+            var laps = new int[64];
+            t.Raw.ReadIntArray("CarIdxTrackSurface", surface, -1);
+            t.Raw.ReadIntArray("CarIdxLapCompleted", laps, -1);
+            if (stallStart < 0 && surface[4] == 1 && laps[4] >= 44) stallStart = t.SessionTime;
+            return stallStart >= 0 && t.SessionTime - stallStart >= 64.6 - 1e-9;
+        });
+        long frames = rig.Frames;
+        rig.RunUntil(t => t.Frame > frames);
+        var s = rig.ComputeStrategyNow()!;
+        Assert.Empty(rig.Faults);
+        Assert.Equal(0, rig.Strategy.ComputationsFailed);
+
+        var h = rig.History.Current;
+        EntryStrategy Of(int carIdx) => s.EntryAt(h.EntryIdByCarIdx[carIdx])!;
+        const double tol = 0.05;
+        foreach (int car in new[] { 1, 3, 4 })
+            Assert.InRange(Of(car).ExpectedStopLoss.Mid, 27.2 - tol, 27.2 + tol);
+        Assert.InRange(Of(2).ExpectedStopLoss.Mid, 25.9 - tol, 25.9 + tol);
+        Assert.InRange(Of(1).LastVisitLoss.Extra, -tol, tol);
+        Assert.InRange(Of(1).LastVisitLoss.Overhead, 7.2 - tol, 7.2 + tol);
+    }
+
+    /// <summary>
+    /// Start-lap fallback (StintStartProgress): A's visit 2 lost its exit fraction, so stint 3 starts at its start lap —
+    /// CarIdxLap 41 of that visit, i.e. lap 41 − 1 = 40 on the 07 §2.1 scale (the earliest point of the exit lap, the
+    /// widest age). LongerRace (T-MATH-13): P = 50.5, a = 50.5 − 40 = 10.5, Ŝ_mid = med(20, 22) = 21, n_mid =
+    /// ceil((29.5 − (21 − 10.5))/21) = 1, the planned stop at the mark 50.5 + 21 − 10.5 = 61.0 (the seen fraction gave
+    /// 61.05). Start lap 41 taken as progress (the defect): a = 9.5, mark 62.0.
+    /// </summary>
+    [Fact]
+    [Trait("Test", "T-MATH-13")]
+    public void A_stint_after_a_visit_without_its_exit_fraction_starts_one_lap_before_the_visit_CarIdxLap()
+    {
+        var h = Calc.History();
+        var a = h.Entries[Calc.A];
+        a = a with { Visits = a.Visits.SetItem(1, a.Visits[1] with { ExitLapPct = double.NaN }) };
+        Assert.Equal(41, a.Stints[2].StartLap);
+        h = h with { Entries = h.Entries.SetItem(Calc.A, a) };
+
+        var r = StrategyCalculator.Compute(h, LongerRace(40), StrategySettings.Default, default);
+
+        Assert.True(r.OwnPlannedStop.IsKnown);
+        Assert.Equal(61.0, r.OwnPlannedStop.Mark, 9);
+    }
+
+    /// <summary>
+    /// PartialStart stint after a gap (05 §7.3, 06 §14.4): no start visit, its start lap is "the first lap seen after the
+    /// gap minus 1" — completed laps, already the 07 §2.1 scale, so it is not shifted. B in LongerRace: stints 20 and 22
+    /// to green stops, stint 3 from visit 2 cut by a gap (end unknown, 3 laps), stint 4 from the gap end with its first
+    /// lap seen being 46 → start lap 45. P = 50.2, a_lo = 50.2 − 45 = 5.2, start unobserved → the window starts now and
+    /// ends at floor(P + Ŝ_hi − a_lo) = floor(50.2 + 22 − 5.2) = 67 (NetPositionModel.WithUnknownUpperAge). Subtracting 1
+    /// here as after a visit would give a_lo 6.2 and 66.
+    /// </summary>
+    [Fact]
+    [Trait("Test", "T-MATH-13")]
+    public void A_PartialStart_stint_after_a_gap_starts_at_its_completed_lap_count()
+    {
+        var h = Calc.History();
+        var b = h.Entries[Calc.B];
+        b = b with
+        {
+            Stints = b.Stints
+                .SetItem(2, b.Stints[2] with { Laps = 3, Coverage = CoverageFlags.PartialEnd })
+                .Add(new StintRecord { StintNumber = 4, StartVisit = 0, StartLap = 45, StartTime = 4600, Coverage = CoverageFlags.PartialStart }),
+        };
+        h = h with { Entries = h.Entries.SetItem(Calc.B, b) };
+
+        var es = StrategyCalculator.Compute(h, LongerRace(40), StrategySettings.Default, default).Entries[Calc.B]!;
+
+        Assert.True(es.PitWindowLaps.IsKnown);
+        Assert.Equal(50, es.PitWindowLaps.Lo);
+        Assert.Equal(67, es.PitWindowLaps.Hi);
     }
 
     // ================================================================== fuel saving to the planned stop (07 §5.1, DL-044)

@@ -217,7 +217,7 @@ public static class StrategyCalculator
                 foreach (var v in c.Entry.Visits)
                 {
                     if (v.Kind != VisitKind.Stop || v.End != VisitEnd.Completed) continue;
-                    var b = PitLossModel.Breakdown(v, LapProgress(v.EntryLap, v.EntryLapPct), LapProgress(v.ExitLap, v.ExitLapPct),
+                    var b = PitLossModel.Breakdown(v, VisitProgress(v.EntryLap, v.EntryLapPct), VisitProgress(v.ExitLap, v.ExitLapPct),
                         c.Entry.Laps, c.PaceCenter, cd.ReferencePass);
                     cd.Breakdowns.Add(b);
                     cd.BreakdownOf[(c.Entry.EntryId, v.VisitNumber)] = b;
@@ -294,7 +294,7 @@ public static class StrategyCalculator
                     var lane = PitLossModel.ExpectedLaneLoss(cd.Breakdowns, expS, c.Freshness);
                     var v = c.OpenVisit!;
                     rho = PitLossModel.CurrentVisitRemainder(live.SessionTime, v.EntryTime, c.Progress,
-                        LapProgress(v.EntryLap, v.EntryLapPct), stopsProgress, cd.ReferencePass, lane);
+                        VisitProgress(v.EntryLap, v.EntryLapPct), stopsProgress, cd.ReferencePass, lane);
                 }
                 rhoOf[e.EntryId] = rho;
 
@@ -449,33 +449,49 @@ public static class StrategyCalculator
         return list;
     }
 
-    /// <summary>Progress where a stint began: the exit of its start visit, else its start lap, else the race start.</summary>
+    /// <summary>
+    /// Progress where a stint began, on the 07 §2.1 scale: the exit of its start visit; else its start lap — after a
+    /// visit that is the visit's CarIdxLap, taken at the start of that lap, CarIdxLap − 1 (<see cref="VisitProgress"/>
+    /// with fraction 0: the exit fraction is unknown, the earliest point gives the widest age); without a start visit (race start, late join,
+    /// PartialStart after a gap or a restart: "first lap seen after it minus 1", 05 §7.3) it already counts completed
+    /// laps and is taken as is; else the race start.
+    /// </summary>
     private static double StintStartProgress(EntryHistory e, StintRecord stint)
     {
         if (stint.StartVisit > 0)
+        {
             foreach (var v in e.Visits)
                 if (v.VisitNumber == stint.StartVisit)
                 {
-                    double p = LapProgress(v.ExitLap, v.ExitLapPct);
+                    double p = VisitProgress(v.ExitLap, v.ExitLapPct);
                     if (double.IsFinite(p)) return p;
                     break;
                 }
-        return stint.StartLap >= 0 ? stint.StartLap : stint.StartVisit == 0 ? 0 : double.NaN;
+            return VisitProgress(stint.StartLap, 0);
+        }
+        return stint.StartLap >= 0 ? stint.StartLap : 0;
     }
 
     /// <summary>p_out of the open visit: the seen exit, otherwise the median exit point of the class after p_in (П1).</summary>
     private static double ExpectedExit(PitVisit v, ClassData cd)
     {
-        double seen = LapProgress(v.ExitLap, v.ExitLapPct);
+        double seen = VisitProgress(v.ExitLap, v.ExitLapPct);
         if (double.IsFinite(seen)) return seen;
-        double pIn = LapProgress(v.EntryLap, v.EntryLapPct);
+        double pIn = VisitProgress(v.EntryLap, v.EntryLapPct);
         if (!double.IsFinite(pIn) || !double.IsFinite(cd.MedianExitPct)) return double.NaN;
         double pOut = Math.Floor(pIn) + cd.MedianExitPct;
         return pOut > pIn ? pOut : pOut + 1;
     }
 
-    /// <summary>Progress on the 07 §2.1 scale from a lap counter and a lap fraction; NaN when either is unknown.</summary>
-    public static double LapProgress(int lap, double pct) => lap >= 0 && double.IsFinite(pct) ? lap + pct : double.NaN;
+    /// <summary>
+    /// Progress on the 07 §2.1 scale (P = laps completed + lap fraction) of a visit mark. <see cref="PitVisit.EntryLap"/>,
+    /// <see cref="PitVisit.ExitLap"/> and <see cref="StintRecord.StartLap"/> of a stint that began at a visit are the
+    /// CarIdxLap of PitStateTracker (the lap being driven, RaceEventExtractor.CleanPass), one more than the laps
+    /// completed, so P = CarIdxLap − 1 + fraction (DL-048, results/qa04-findings.md §2). The only conversion of a visit
+    /// lap in the strategy; NaN when the lap (−1) or the fraction is unknown.
+    /// </summary>
+    public static double VisitProgress(int carIdxLap, double pct) =>
+        carIdxLap >= 0 && double.IsFinite(pct) ? carIdxLap - 1 + pct : double.NaN;
 
     private static double LastLap(EntryHistory e)
     {

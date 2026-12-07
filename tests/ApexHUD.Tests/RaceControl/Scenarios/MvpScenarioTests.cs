@@ -242,10 +242,7 @@ public class MvpScenarioTests(ITestOutputHelper output)
     }
 
     /// <summary>E3 (07 §5.2, оракул а): the window opens in 15–17 laps from lap 92, i.e. laps 107–109.</summary>
-    [Fact(Skip = "QA-04 finding (12 §4 SC-04 / 07 §7 E3 vs pipeline): at the lap-92 crossing the pipeline gives the window 108–110, E3 gives 107–109 "
-        + "(\"через 15–17\"). The stint age a is counted from p_out of the last visit (07 §13 П9: progress, exit at 82.06 → "
-        + "a ≈ 9.94), E3 counts it from the line at the end of lap 81 (a = 11). With SC-04's pit lane across the line "
-        + "the two differ by the out-lap. Owner: MATH-01/MATH-08 (StopsModel) or 07 §5.2/E3; expectation not changed.")]
+    [Fact]   // Skip of QA-04 removed by MATH-02-f2 (DL-048): the visit lap (CarIdxLap) is now converted to 07 §2.1 progress
     [Trait("Test", "SC-04")]
     public void SC04_rival_pit_window_opens_in_15_to_17_laps_E3()
     {
