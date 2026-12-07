@@ -5,6 +5,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Threading;
 using ApexHUD.Core.Diagnostics;
+using ApexHUD.Core.RaceControl.Contracts;
 using ApexHUD.Core.Settings;
 using ApexHUD.Core.Telemetry.Replay;
 using ApexHUD.Core.Telemetry.Sdk;
@@ -35,6 +36,24 @@ public sealed class TelemetryServiceOptions
     public bool DisableTrackMap { get; init; }
     /// <summary>Refuel rate storage (null = the default %AppData% file).</summary>
     public RefuelRateStore? RefuelRates { get; init; }
+    /// <summary>
+    /// Race Control event channel (01 §3.1, 05 §5): while <see cref="TelemetryConfig.EmitRaceEvents"/> is set, the frame
+    /// events of <see cref="SnapshotBuilder.Events"/> and the service's own gap events go here, stamped with generation,
+    /// connection, playback epoch and history space. Null = the service behaves exactly as in v1.4.0 (R-01).
+    /// The service only writes; <c>Complete</c> belongs to the owner of the channel (<c>RaceControlHost</c>).
+    /// </summary>
+    public IRaceEventChannel? RaceEvents { get; init; }
+    /// <summary>
+    /// Test seam: called on the telemetry thread after every frame that <c>Build</c> turned into a snapshot, before the
+    /// frame buffer goes to the channel (tests put drafts into <see cref="SnapshotBuilder.Events"/> here). Runs inside the
+    /// frame's error handling: an exception counts as a failed frame.
+    /// </summary>
+    internal Action<SnapshotBuilder, BuildOptions, TelemetryFrame>? AfterBuild { get; init; }
+    /// <summary>
+    /// Where the service takes the builder's latest <see cref="LiveRaceSample"/> for its slot. Null = the builder
+    /// (<see cref="TelemetryService.BuilderLiveSample"/>); tests supply samples here.
+    /// </summary>
+    internal Func<SnapshotBuilder, LiveRaceSample?>? LiveSampleSource { get; init; }
 }
 
 /// <summary>
@@ -56,6 +75,17 @@ public sealed class TelemetryServiceOptions
 /// <see cref="TelemetryServiceOptions.StaleAfterSeconds"/> = Stale (the last snapshot is re-published marked
 /// stale; pauses, loading screens and hitches no longer cause reconnects). The source decides when the producer is
 /// gone (status bit cleared, sim process exited, end of file) and reports Disconnected.
+///
+/// Race Control (01 §3.1, 05 §5, TEL-04), only with <see cref="TelemetryServiceOptions.RaceEvents"/> and
+/// <see cref="TelemetryConfig.EmitRaceEvents"/>; otherwise nothing below runs and the builder does not extract:
+///  * after every built frame the frame buffer goes to the channel, stamped with generation, <see cref="ConnectionId"/>,
+///    <see cref="PlaybackEpoch"/> and the history space of the source kind (the replay mode of a draft is kept);
+///  * gap events of the service itself, from the last transferred frame to the first one after (session time; the end
+///    is NaN when the session changed or the time went back): reconnect, Lost, Stale, forward seek, recording gap
+///    records, Race Control switched off for a while (reason Unknown) — one gap per interruption, most severe reason;
+///    a source switch writes SourceChanged (end NaN) in the old generation before the channel starts the new one;
+///  * the latest <see cref="LiveRaceSample"/> goes to the <see cref="LiveSample"/> slot.
+/// No IO and no per-frame allocation on this path; the telemetry thread never waits for the channel.
 /// </summary>
 public sealed class TelemetryService : IDisposable
 {
@@ -91,6 +121,23 @@ public sealed class TelemetryService : IDisposable
         public double FpsWindowStart;
         public double LastDemoTime;
         public double LastErrorLog = double.NegativeInfinity;
+        /// <summary>A source of this generation was connected before (a playback that opens again starts over).</summary>
+        public bool HadConnection;
+
+        // ---- Race Control (TEL-04): only used while EmitActive
+        public bool EmitActive;
+        /// <summary>Session time / number / playback position / connection of the last frame whose events went to the
+        /// channel (or that a seek reached). NaN time = nothing transferred in this generation yet.</summary>
+        public double LastTxTime = double.NaN;
+        public int LastTxSessionNum;
+        public double LastTxPosition = double.NaN;
+        public int LastTxConnection;
+        /// <summary>Why the stream of transferred frames was interrupted since <see cref="LastTxTime"/>.</summary>
+        public bool OutageStale, OutageLost, OutageSeek, OutagePaused;
+        /// <summary>Recorder gap frames of the playback seen up to the last transferred frame.</summary>
+        public long LastGapFrames;
+        /// <summary>The builder's sample last handed to the slot (reference comparison).</summary>
+        public LiveRaceSample? LastSourceSample;
     }
 
     private readonly TelemetryServiceOptions _opt;
@@ -111,6 +158,12 @@ public sealed class TelemetryService : IDisposable
     private int _started;
     private int _disposed;
 
+    // Race Control (TEL-04). Written by the worker only; read by any thread.
+    private readonly Func<SnapshotBuilder, LiveRaceSample?> _liveSampleSource;
+    private int _connectionId;
+    private int _playbackEpoch;
+    private LiveRaceSample? _liveSample;
+
     public event Action<TelemetrySnapshot>? SnapshotReady;
 
     public TelemetryService(TelemetryConfig config, TelemetryServiceOptions? options = null)
@@ -121,7 +174,35 @@ public sealed class TelemetryService : IDisposable
         if (!_opt.DisableTrackMap)
             _builder.MapLearner = new TrackMap.TrackMapLearner(_opt.TrackMapStore ?? new TrackMap.TrackMapStore());
         _builder.RefuelRates = _opt.RefuelRates ?? new RefuelRateStore();
+        _liveSampleSource = _opt.LiveSampleSource ?? BuilderLiveSample;
     }
+
+    /// <summary>
+    /// SDK connection counter (05 §3.1): +1 on every successful <c>TryConnect</c> of any source. Monotonic in the
+    /// process (never reset by a source switch), so a value identifies one connection. 0 before the first one.
+    /// </summary>
+    public int ConnectionId => Volatile.Read(ref _connectionId);
+
+    /// <summary>
+    /// Playback epoch (05 §3.1, §9.2): +1 when a playback starts over or jumps — a finished seek (back: rebuilt from the
+    /// first frame; forward: run without transferring events), a loop, a playback file opened again. Monotonic in the
+    /// process. Events of a new epoch may repeat what an earlier epoch delivered; the history router suppresses them.
+    /// </summary>
+    public int PlaybackEpoch => Volatile.Read(ref _playbackEpoch);
+
+    /// <summary>
+    /// Volatile slot of the latest <see cref="LiveRaceSample"/> (05 §2, §5), last one wins. Null without Race Control,
+    /// after a source switch and before the builder's first sample. Stamped with the generation, connection, epoch and
+    /// space of the service; when the source goes Stale or Lost the last sample is re-published with that freshness.
+    /// </summary>
+    public LiveRaceSample? LiveSample => Volatile.Read(ref _liveSample);
+
+    /// <summary>
+    /// The builder's latest <see cref="LiveRaceSample"/>. The builder publishes it with TEL-03
+    /// (<c>SnapshotBuilder.LiveSample</c>, not in this baseline): when TEL-03 is merged this returns
+    /// <c>builder.LiveSample</c>; until then the builder has none.
+    /// </summary>
+    internal static LiveRaceSample? BuilderLiveSample(SnapshotBuilder builder) => null;
 
     /// <summary>Waits (bounded) for a track map save still being written, so a map learned just before exit is kept.</summary>
     public void FlushTrackMap(TimeSpan timeout)
@@ -231,6 +312,7 @@ public sealed class TelemetryService : IDisposable
         var cs = Volatile.Read(ref _config);
         if (cs.Generation != w.Generation || cs.Config.SourceKey != w.SourceKey) SwitchSource(w, cs);
         var cfg = cs.Config;
+        UpdateEmission(w, cfg);
         double now = Now;
         HandleCommands(w);
 
@@ -279,6 +361,10 @@ public sealed class TelemetryService : IDisposable
                     w.LastFrameAt = now;
                     w.LastGoodBuildAt = now;
                     _builder.ResetConnection(); // same online session keeps its race state (see SnapshotBuilder)
+                    Interlocked.Increment(ref _connectionId);
+                    // A playback that opens again reads from its first frame: what follows repeats earlier events
+                    if (source is TelemetryPlaybackSource && w.HadConnection) Interlocked.Increment(ref _playbackEpoch);
+                    w.HadConnection = true;
                 }
                 else
                 {
@@ -288,6 +374,7 @@ public sealed class TelemetryService : IDisposable
             }
             if (!source.IsConnected)
             {
+                MarkOutage(w, lost: true);
                 PublishIdle(w, ConnectionState.Disconnected, now);
                 WaitWake(token, 100);
                 return;
@@ -302,6 +389,7 @@ public sealed class TelemetryService : IDisposable
         {
             if (w.HadFrame) _builder.Diagnostics.Reconnects++;
             _builder.ResetConnection();
+            MarkOutage(w, lost: true);
             StopRecording(w, "source disconnected");
             w.HadFrame = false;
             w.IsStale = false;
@@ -333,6 +421,7 @@ public sealed class TelemetryService : IDisposable
                 if (!w.IsStale)
                 {
                     w.IsStale = true;
+                    MarkOutage(w, lost: false);
                     _builder.Diagnostics.StaleEpisodes++;
                     if (source.Kind == DataSourceKind.Live) Log.Info("Telemetry", $"No new telemetry for {age:0.0} s — data marked stale");
                 }
@@ -350,6 +439,10 @@ public sealed class TelemetryService : IDisposable
             // A looping playback restarts the same session: start clean so pit counts etc. do not accumulate
             w.PlaybackLoop = pbLoop.LoopCount;
             _builder.Reset();
+            // A new epoch has its own continuity: a wait before the loop (Stale) is not a gap of the new pass
+            Interlocked.Increment(ref _playbackEpoch);
+            w.OutageStale = w.OutageLost = w.OutageSeek = w.OutagePaused = false;
+            w.LastGapFrames = pbLoop.GapFrames;
         }
         w.FpsFrames++;
         UpdateSourceFps(w, now);
@@ -362,10 +455,12 @@ public sealed class TelemetryService : IDisposable
         try
         {
             built = _builder.Build(frame, _buildOptions);
+            if (built != null) _opt.AfterBuild?.Invoke(_builder, _buildOptions, frame);
         }
         catch (Exception ex)
         {
             _builder.Diagnostics.ProcessingErrors++;
+            if (w.EmitActive) AccountFailedFrame(_opt.RaceEvents!, _builder.Events);
             if (now - w.LastErrorLog > 5.0)
             {
                 w.LastErrorLog = now;
@@ -373,13 +468,17 @@ public sealed class TelemetryService : IDisposable
             }
             // One bad frame keeps the last good data; persistent failure is reported as an error state
             if (now - w.LastGoodBuildAt >= _opt.StaleAfterSeconds)
+            {
+                MarkOutage(w, lost: true);
                 PublishIdle(w, ConnectionState.ProcessingError, now);
+            }
             return;
         }
         if (built == null) return;
 
         w.LastGoodBuildAt = now;
         w.IsStale = false;
+        if (w.EmitActive) TransferFrame(w, source, frame, built.SessionTimeSeconds);
         Decorate(built, w, source);
         w.LastBuilt = built;
         Publish(built, w);
@@ -407,6 +506,203 @@ public sealed class TelemetryService : IDisposable
         _buildOptions.RelativeCarsEachSide = cfg.RelativeCarsEachSide;
         _buildOptions.StandingsMaxRows = cfg.StandingsMaxRows;
         _buildOptions.LearnTrackMap = kind == DataSourceKind.Live;
+        // Without a channel nothing would read the events: the builder runs exactly the v1.4.0 path (R-01)
+        _buildOptions.EmitRaceEvents = _opt.RaceEvents != null && cfg.EmitRaceEvents;
+    }
+
+    // ================================================================ Race Control (TEL-04)
+
+    /// <summary>History space of a source kind (05 §3.1). The router moves Live frames off the live edge to IracingReplay.</summary>
+    internal static HistorySpace SpaceOf(DataSourceKind kind) => kind switch
+    {
+        DataSourceKind.Live => HistorySpace.Live,
+        DataSourceKind.Playback => HistorySpace.FilePlayback,
+        DataSourceKind.Simulation => HistorySpace.Simulation,
+        DataSourceKind.Demo => HistorySpace.Demo,
+        _ => HistorySpace.Unknown
+    };
+
+    private RaceEventSource StampOf(Worker w, ITelemetrySource? source) =>
+        new(w.Generation, _connectionId, _playbackEpoch, source == null ? HistorySpace.Demo : SpaceOf(source.Kind), ReplayMode.NotReplay);
+
+    /// <summary>
+    /// Race Control switched on or off (<see cref="TelemetryConfig.EmitRaceEvents"/>, not part of the source key: the
+    /// generation stays). On: the channel learns the current generation. Off: the slot empties; if it comes back in the
+    /// same generation, the time in between is a gap (reason Unknown).
+    /// </summary>
+    private void UpdateEmission(Worker w, TelemetryConfig cfg)
+    {
+        bool want = _opt.RaceEvents != null && cfg.EmitRaceEvents;
+        if (want == w.EmitActive) return;
+        w.EmitActive = want;
+        if (want)
+        {
+            _opt.RaceEvents!.BeginGeneration(w.Generation);
+            return;
+        }
+        if (!double.IsNaN(w.LastTxTime)) w.OutagePaused = true;
+        w.LastSourceSample = null;
+        Volatile.Write(ref _liveSample, null);
+    }
+
+    /// <summary>The source stopped delivering (Stale) or is gone (Lost): remembered for the gap, the slot degrades.</summary>
+    private void MarkOutage(Worker w, bool lost)
+    {
+        if (!w.EmitActive) return;
+        if (lost) w.OutageLost = true;
+        else w.OutageStale = true;
+        var s = Volatile.Read(ref _liveSample);
+        var f = lost ? Freshness.Lost : Freshness.Stale;
+        if (s != null && s.Freshness < f) Volatile.Write(ref _liveSample, s with { Freshness = f });
+    }
+
+    /// <summary>
+    /// A new generation (05 §3.3, §7.5): the old one ends with <c>TelemetryGapDetected{SourceChanged}</c> from its last
+    /// transferred frame (end NaN: what followed in that source is unknown), stamped with the old generation, and only
+    /// then the channel starts the new generation (a pending overflow gap stays in the old one).
+    /// </summary>
+    private void EndGeneration(Worker w, IRaceEventChannel ch, long newGeneration)
+    {
+        if (!double.IsNaN(w.LastTxTime))
+        {
+            var stamp = StampOf(w, w.Source);
+            var gap = CreateGapDraft(GapReason.SourceChanged, w.LastTxTime, double.NaN, w.LastTxSessionNum, in stamp);
+            ch.TryWrite(in gap);
+        }
+        ch.BeginGeneration(newGeneration);
+    }
+
+    private void ResetTransferState(Worker w)
+    {
+        w.LastTxTime = double.NaN;
+        w.LastTxSessionNum = 0;
+        w.LastTxPosition = double.NaN;
+        w.LastTxConnection = _connectionId;
+        w.OutageStale = w.OutageLost = w.OutageSeek = w.OutagePaused = false;
+        w.LastGapFrames = 0;
+        w.LastSourceSample = null;
+        Volatile.Write(ref _liveSample, null);
+    }
+
+    /// <summary>
+    /// After a built frame (01 §3.1): first the gap that this frame closes, then the frame's events, then the slot.
+    /// </summary>
+    private void TransferFrame(Worker w, ITelemetrySource source, TelemetryFrame frame, double sessionTime)
+    {
+        var ch = _opt.RaceEvents!;
+        var stamp = StampOf(w, source);
+        int sessionNum = frame.ReadInt("SessionNum");
+        long gapFrames = source is TelemetryPlaybackSource pb ? pb.GapFrames : 0;
+        bool recordingGap = gapFrames > w.LastGapFrames;
+        w.LastGapFrames = gapFrames;
+
+        if (!double.IsNaN(w.LastTxTime) && TryGapReason(w, recordingGap, out var reason))
+        {
+            double from = w.LastTxTime;
+            double to = sessionNum == w.LastTxSessionNum && sessionTime >= from ? sessionTime : double.NaN;
+            var gap = CreateGapDraft(reason, from, to, w.LastTxSessionNum, in stamp);
+            ch.TryWrite(in gap);
+        }
+        w.OutageStale = w.OutageLost = w.OutageSeek = w.OutagePaused = false;
+
+        WriteFrameEvents(ch, _builder.Events, in stamp);
+
+        if (double.IsFinite(sessionTime)) w.LastTxTime = sessionTime;
+        w.LastTxSessionNum = sessionNum;
+        w.LastTxPosition = source is TelemetryPlaybackSource p ? p.Position : double.NaN;
+        w.LastTxConnection = _connectionId;
+        UpdateLiveSample(w, in stamp);
+    }
+
+    /// <summary>One gap per interruption, the most severe cause first.</summary>
+    private bool TryGapReason(Worker w, bool recordingGap, out GapReason reason)
+    {
+        if (w.LastTxConnection != _connectionId) reason = GapReason.Reconnect;
+        else if (w.OutageLost) reason = GapReason.SourceLost;
+        else if (w.OutageStale) reason = GapReason.SourceStale;
+        else if (w.OutageSeek) reason = GapReason.SeekForward;
+        else if (w.OutagePaused) reason = GapReason.Unknown;
+        else if (recordingGap) reason = GapReason.RecordingGap;
+        else
+        {
+            reason = default;
+            return false;
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// Copies the drafts of one frame into the channel with the service's stamp (the draft's replay mode is kept), then
+    /// folds the drafts the frame buffer refused into the channel's accumulated gap (05 §7.5). Allocation-free.
+    /// </summary>
+    internal static void WriteFrameEvents(IRaceEventChannel ch, RaceEventBuffer events, in RaceEventSource stamp)
+    {
+        var items = events.Items;
+        for (int i = 0; i < items.Length; i++)
+        {
+            var d = items[i];
+            d.Source = new RaceEventSource(stamp.SourceGeneration, stamp.ConnectionId, stamp.PlaybackEpoch, stamp.Space, d.Source.Replay);
+            ch.TryWrite(in d);
+        }
+        if (events.OverflowCount > 0)
+            ch.AccountDropped(events.OverflowCount, events.OverflowFromSessionTime, events.OverflowToSessionTime);
+    }
+
+    /// <summary>
+    /// A frame whose processing failed after extraction: its drafts never reach the channel, so they are counted as
+    /// lost there (they join the accumulated ChannelOverflow gap, 05 §7.4: every loss is visible).
+    /// </summary>
+    internal static void AccountFailedFrame(IRaceEventChannel ch, RaceEventBuffer events)
+    {
+        int lost = events.Count + events.OverflowCount;
+        if (lost <= 0) return;
+        double from = events.OverflowFromSessionTime, to = events.OverflowToSessionTime;
+        var items = events.Items;
+        for (int i = 0; i < items.Length; i++)
+        {
+            double t = items[i].Header.SessionTime;
+            if (double.IsNaN(from) || t < from) from = t;
+            if (double.IsNaN(to) || t > to) to = t;
+        }
+        ch.AccountDropped(lost, from, to);
+        events.Clear(); // never transferred later
+    }
+
+    /// <summary><c>TelemetryGapDetected</c> of the service: a time gap (no events counted), header time = its start.</summary>
+    internal static RaceEventDraft CreateGapDraft(GapReason reason, double from, double to, int sessionNum, in RaceEventSource stamp)
+    {
+        var payload = new TelemetryGapPayload
+        {
+            Reason = reason,
+            FromSessionTime = from,
+            ToSessionTime = to,
+            SourceGeneration = stamp.SourceGeneration,
+        };
+        return RaceEventDraft.Create(RaceEventKind.TelemetryGapDetected, from, sessionNum, -1, -1,
+            ValueOrigin.Observed, EventQuality.None, in payload, null, stamp);
+    }
+
+    /// <summary>
+    /// Hands the builder's latest sample to the slot when it changed. A sample whose stamp differs from the service's
+    /// (the builder does not know connection and epoch) is re-stamped once per sample — the heavy tick, not every frame.
+    /// </summary>
+    private void UpdateLiveSample(Worker w, in RaceEventSource stamp)
+    {
+        var s = _liveSampleSource(_builder);
+        if (ReferenceEquals(s, w.LastSourceSample)) return;
+        w.LastSourceSample = s;
+        if (s != null && (s.SourceGeneration != stamp.SourceGeneration || s.ConnectionId != stamp.ConnectionId
+            || s.PlaybackEpoch != stamp.PlaybackEpoch || s.Space != stamp.Space))
+        {
+            s = s with
+            {
+                SourceGeneration = stamp.SourceGeneration,
+                ConnectionId = stamp.ConnectionId,
+                PlaybackEpoch = stamp.PlaybackEpoch,
+                Space = stamp.Space,
+            };
+        }
+        Volatile.Write(ref _liveSample, s);
     }
 
     /// <summary>Marks a freshly built snapshot with its source, generation and status.</summary>
@@ -526,6 +822,16 @@ public sealed class TelemetryService : IDisposable
             pb.SetPlayhead(w.SeekTarget);
             w.SeekTarget = double.NaN;
             w.SeekCount++;
+            // The frames of a seek are built but their events are not transferred (05 §5): a new epoch; past the last
+            // transferred position the skipped part is a SeekForward gap, closed by the next transferred frame. Back
+            // (rebuilt from the first frame) leaves no gap: the history already holds that part.
+            Interlocked.Increment(ref _playbackEpoch);
+            if (w.EmitActive)
+            {
+                w.OutageStale = w.OutageLost = w.OutagePaused = false;
+                w.OutageSeek = pb.Position > w.LastTxPosition;
+                w.LastGapFrames = pb.GapFrames;
+            }
         }
         if (last != null)
         {
@@ -573,10 +879,13 @@ public sealed class TelemetryService : IDisposable
 
     private void SwitchSource(Worker w, ConfigState cs)
     {
+        if (w.EmitActive) EndGeneration(w, _opt.RaceEvents!, cs.Generation);
         StopRecording(w, "source switched");
         CloseSource(w);
         _builder.Reset();
         w.Generation = cs.Generation;
+        w.HadConnection = false;
+        ResetTransferState(w);
         w.SourceKey = cs.Config.SourceKey;
         w.HadFrame = false;
         w.IsStale = false;
