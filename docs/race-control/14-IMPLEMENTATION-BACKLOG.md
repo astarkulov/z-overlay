@@ -703,6 +703,7 @@ PitStateTracker пишет переходы визита в буфер кадр�
 - **Входы:** [05 §5](05-SYSTEM-ARCHITECTURE.md), [01 §3.1](01-PHASE2-INTEGRATION.md), [01 §3.2](01-PHASE2-INTEGRATION.md), [07 §2.3](07-STRATEGY-MATHEMATICS.md), [07 §4.3](07-STRATEGY-MATHEMATICS.md)
 - **Создаёт:** `Core/RaceControl/Extraction/RaceEventExtractor.cs`, `Core/RaceControl/Extraction/LiveRaceSampleBuilder.cs`, `tests/ApexHUD.Tests/RaceControl/Extraction/ExtractionTests.cs`, `tests/ApexHUD.Tests/RaceControl/Extraction/LiveRaceSampleTests.cs`
 - **Меняет:** `Core/Telemetry/SnapshotBuilder.cs`
+- **Чужие файлы:** `tests/ApexHUD.Tests/RaceControl/Channel/RaceEventChannelTests.cs` (владелец TEL-01: DL-028, решение пользователя: одно утверждение Events_ClearedAtStartOfEveryBuild_IncludingDuplicateTick («0 событий после первого Build») противоречит цели TEL-03; инвариант «устаревшие черновики удаляются в начале каждого Build» сохраняется)
 - **Выходы:** события 05 §4.2 в SnapshotBuilder.Events, LiveRaceSample на тяжёлом такте
 - **Тесты:** T-EXT-01, T-EXT-05, T-EXT-06, T-EXT-07, T-EXT-08, SC-05, SC-07, SC-09, SC-11 (PipelineHarness)
 - **Критерии приёмки:** AC-M-01, AC-M-14
@@ -717,6 +718,7 @@ PitStateTracker пишет переходы визита в буфер кадр�
 - HeavyIntervalFrames = 4 не меняется
 - переполнение буфера кадра → счётчик и TelemetryGapDetected{ChannelOverflow}
 - при EmitRaceEvents = false — поведение и аллокации как в v1.4.0
+- доработка r2 (DL-028, ветка rc/TEL-03-r2 от d67f6e7, решение пользователя): в Events_ClearedAtStartOfEveryBuild_IncludingDuplicateTick меняется только утверждение после первого Build — подложенный устаревший черновик (WatchlistChanged) отсутствует, а события TEL-03 этого кадра есть (RaceSessionStarted первым); утверждения дубликата тика и выключенного флага (Count == 0, OverflowCount == 0) не меняются; тест по-прежнему падает, если очистку в начале Build убрать (мутация обязательна); RaceSessionStarted несёт SubSessionId, TrackId и тип сессии в полезной нагрузке и SessionNum в заголовке — из журнала онлайн-ключ гонки и признаки достоверного совпадения 06 §14.5 восстанавливаются без RosterHash (тест); SC-11 — по уточнённому тексту 12 §4; полная независимая проверка TEL-03
 
 <a id="hist-02"></a>
 
@@ -1040,6 +1042,7 @@ PitStateTracker пишет переходы визита в буфер кадр�
 - IO только в потоке истории; телеметрия не ждёт
 - возвращение после долгого отсутствия (06 §14.4, DL-022): тот же RaceKey (SubSessionId, SessionNum) в Live → события идут в восстановленную линию, не в новую; первым — ProcessRestart с границами по SessionTime; OwnEntryAssigned{User} и отметки восстановлены; офлайн-сессия после перезапуска — новая линия
 - возврат к сохранённой гонке (DL-027, решение пользователя, 06 §14.5): при достоверном совпадении идентичности (пространство Live, SubSessionId ≠ 0, тот же SessionNum, та же трасса и тип сессии, SessionTime нового кадра не меньше последнего в журнале) события идут в сохранённую линию любого статуса — Active, Recovered, Closed (по другой гонке, по сроку сессии или пользователем), Incomplete; линия снова Active, первым — разрыв с границами по SessionTime (причина из существующих: ProcessRestart после перезапуска, SourceChanged без перезапуска; новая причина — только через CORE-02); совпадение недостоверно → новая линия, сохранённая не меняется и не сливается; тесты: A → B → A без перезапуска и с перезапуском — одна линия A, одна линия B, Seq без дыр и повторов, отметки обеих на месте; та же SubSessionId, но SessionTime назад или другая трасса → новая линия
+- без ошибочного объединения (DL-028): ключ онлайн-гонки при восстановлении собирается из журнала (SubSessionId и TrackId из RaceSessionStarted, SessionNum из заголовка), RosterHash для онлайн-гонки не нужен; тесты на необъединение: разные SubSessionId при одной трассе и одном времени; та же SubSessionId, другой SessionNum (квалификация и гонка); та же SubSessionId, другой тип сессии; рестарт сессии администратором (SessionTime назад); офлайн-сессия с тем же составом и трассой после перезапуска ApexHUD; офлайн внутри одного процесса — по полному ключу экстрактора (TrackId, RosterHash, время первого кадра); в каждом — сохранённая линия не изменена, события не попали в чужую линию
 
 ### Волна M4 — Хост и сквозные сценарии
 
