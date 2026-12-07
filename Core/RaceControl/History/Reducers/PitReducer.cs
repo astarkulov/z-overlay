@@ -18,6 +18,8 @@ namespace ApexHUD.Core.RaceControl.History.Reducers;
 /// stint after it is <see cref="CoverageFlags.PartialStart"/>. Times are the first moments seen after the gap; such a
 /// visit has no Λ. Service in the gap stays unknown; the visit kind is the extractor's (Unknown for these).</item>
 /// <item>Own car service (<c>RefuelObserved</c>, <c>OwnPitServiceObserved</c>) goes to <see cref="EntryHistory.PitServices"/>.</item>
+/// <item>Status InPit / Running / Garage follows the visit, except after the finish: a pit or garage visit of a finished
+/// entry keeps <see cref="EntryStatus.Finished"/> (LT-28, DL-051, <see cref="FlagReducer.Keep"/>).</item>
 /// </list>
 /// </summary>
 internal static class PitReducer
@@ -69,7 +71,7 @@ internal static class PitReducer
             DriverBefore = en.CurrentDriverId,
         };
         en = unseen ? StintReducer.CloseAtUnseenEntry(en, p.VisitNumber, gapEnd) : StintReducer.CloseAtVisit(en, p.VisitNumber, t, p.Lap);
-        en = en with { Visits = Insert(en.Visits, visit), Status = EntryStatus.InPit };
+        en = en with { Visits = Insert(en.Visits, visit), Status = FlagReducer.Keep(en.Status, EntryStatus.InPit) };
         s = ReducerCommon.Put(s, en, t);
         return ReducerCommon.Log(s, in h, en.EntryId, p.VisitNumber);
     }
@@ -146,7 +148,7 @@ internal static class PitReducer
             UnderCaution = v.UnderCaution || FlagReducer.CautionDuring(s, v.EntryTime, t),
             Quality = exitUnseen ? v.Quality | EventQuality.AfterGap | EventQuality.Partial : v.Quality,
         };
-        en = en with { Visits = en.Visits.SetItem(i, v), Status = EntryStatus.Running };
+        en = en with { Visits = en.Visits.SetItem(i, v), Status = FlagReducer.Keep(en.Status, EntryStatus.Running) };
         en = OpenStintAfter(en, v, exitUnseen);
         s = ReducerCommon.Put(s, en, t);
         return ReducerCommon.Log(s, in h, en.EntryId, p.VisitNumber);
@@ -192,7 +194,7 @@ internal static class PitReducer
 
         var status = p.Kind == VisitKind.Garage ? EntryStatus.Garage
             : en.Status == EntryStatus.InPit ? EntryStatus.Running : en.Status;
-        en = en with { Visits = en.Visits.SetItem(i, v), Status = status };
+        en = en with { Visits = en.Visits.SetItem(i, v), Status = FlagReducer.Keep(en.Status, status) };
         // The exit itself may have been lost: the summary still starts the next stint.
         en = OpenStintAfter(en, v, exitUnseen);
         s = ReducerCommon.Put(s, en, h.SessionTime);
@@ -277,7 +279,7 @@ internal static class PitReducer
             DriverBefore = en.CurrentDriverId,
         };
         en = StintReducer.CloseAtVisit(en, visitNumber, double.NaN, -1);
-        en = en with { Visits = Insert(en.Visits, visit), Status = EntryStatus.InPit };
+        en = en with { Visits = Insert(en.Visits, visit), Status = FlagReducer.Keep(en.Status, EntryStatus.InPit) };
         return (en, VisitIndex(en, visitNumber));
     }
 

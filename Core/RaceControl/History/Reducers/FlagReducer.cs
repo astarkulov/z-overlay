@@ -1,4 +1,5 @@
 using ApexHUD.Core.RaceControl.Contracts;
+using ApexHUD.Core.Telemetry;
 
 namespace ApexHUD.Core.RaceControl.History.Reducers;
 
@@ -10,10 +11,35 @@ namespace ApexHUD.Core.RaceControl.History.Reducers;
 /// <item>Race end: open stints end at the end time (checkered) or with "end unknown" (any other reason, or no data
 /// after the last gap — 05 §7.5 "конец гонки после переполнения").</item>
 /// <item>Caution for laps and visits: phases Caution and Red.</item>
+/// <item>Checkered flag of the session (LT-28, DL-051): the first period with the SDK checkered bit or a phase from
+/// Checkered on (CoolDown follows it; the sim may skip straight to it). The timeline is one race session, so its flag
+/// periods are the session's own. Whether a crossing finishes the race is <see cref="LapReducer"/>'s rule.</item>
 /// </list>
 /// </summary>
 internal static class FlagReducer
 {
+    /// <summary>The SDK <c>SessionFlags</c> bit <c>irsdk_checkered</c> (SDK-17).</summary>
+    private const uint CheckeredBit = (uint)SessionFlagMask.Checkered;
+
+    /// <summary>Session time where the checkered flag of this timeline's session began, NaN before it (DL-051).</summary>
+    public static double CheckeredStart(RaceHistoryState s)
+    {
+        var periods = s.FlagPeriods;
+        for (int i = 0; i < periods.Count; i++)
+            if (IsCheckered(periods[i])) return periods[i].Start;
+        return double.NaN;
+    }
+
+    private static bool IsCheckered(in FlagPeriod fp) =>
+        (fp.Flags & CheckeredBit) != 0 || fp.Phase is RacePhase.Checkered or RacePhase.CoolDown;
+
+    /// <summary>
+    /// LT-28 (DL-051): "финишировал" holds to the end of the session — a later pit, box or garage status does not replace
+    /// it. Only the end of the identity in its slot (Left, 05 §3.3) does: that is about the slot, not the race.
+    /// </summary>
+    public static EntryStatus Keep(EntryStatus current, EntryStatus next) =>
+        current == EntryStatus.Finished ? current : next;
+
     public static RaceHistoryState? SessionStarted(RaceHistoryState s, in RaceEvent e)
     {
         var h = e.Header;

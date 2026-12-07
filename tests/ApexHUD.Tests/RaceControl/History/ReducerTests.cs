@@ -5,6 +5,11 @@ using ApexHUD.Core.RaceControl.Contracts;
 using ApexHUD.Core.RaceControl.History;
 using ApexHUD.Core.RaceControl.History.Reducers;
 using Xunit;
+using Xunit.Abstractions;
+using RaceControlRig = ApexHUD.Tests.RaceControl.Scenarios.RaceControlRig;
+using Stopwatch = System.Diagnostics.Stopwatch;
+using TelemetryFrame = ApexHUD.Core.Telemetry.Sdk.TelemetryFrame;
+using TimingColumns = ApexHUD.Windows.RaceControl.Controls.TimingColumns;
 
 namespace ApexHUD.Tests.RaceControl.History;
 
@@ -1079,6 +1084,218 @@ public class ReducerTests
         Assert.False(RaceReducer.IsOpen(en.Stints[0]));
     }
 
+    // ================================================================ HIST-01-f3 (DL-051): status "финишировал" (LT-28)
+
+    // SessionFlags bits (SDK-17): irsdk_checkered 0x0001, irsdk_white 0x0002, irsdk_green 0x0004.
+    private const uint Checkered = 0x0001, White = 0x0002, Green = 0x0004;
+
+    private static readonly EntryIdentity TeamC = Script.Team(1003, 7, "21", Script.Driver(9004, "Driver C1"));
+    private static readonly EntryIdentity TeamD = Script.Team(1004, 9, "33", Script.Driver(9005, "Driver D1"));
+
+    /// <summary>
+    /// Four entries at 100 s a lap. A (slot 3) leads: lap k at 100·k. B (slot 5) 40 s behind: 100·k + 40. C (slot 7)
+    /// lapped: lap k at 100·k + 60, so its lap 9 is at 960 and its lap 10 would be at 1060. D (slot 9) on the lead lap
+    /// but 99.5 s behind: lap k at 100·k + 99.5, so its lap 9 is at 999.5, just before A's lap 10.
+    /// A completes lap 10 at 1000.0 and gives the checkered flag; the flag is seen in the next frame, 1000.0167, and the
+    /// laps still pending at that frame (D's lap 9, A's lap 10) are applied after it. B crosses at 1040; the session
+    /// ends (cool-down) at 1050 before C (1060) or D (1099.5) cross again.
+    /// Finishers by 07 §8.1 ("на первом пересечении ≥ времени клетчатого", the flag being A's crossing at 1000.0):
+    /// A (1000.0) and B (1040.0); C and D have not crossed after 1000.0.
+    /// </summary>
+    private static Script FinishRace(bool end = true)
+    {
+        var s = new Script();
+        s.SessionStart(0);
+        s.Flag(0, RacePhase.Green, Green);
+        s.Register(Script.TeamA, 0);
+        s.Register(Script.TeamB, 0);
+        s.Register(TeamC, 0);
+        s.Register(TeamD, 0);
+        for (int k = 1; k <= 9; k++)
+        {
+            s.Lap(3, k, 100 * k, 100);
+            s.Lap(5, k, 100 * k + 40, 100);
+            s.Lap(7, k, 100 * k + 60, 100);
+            if (k <= 8) s.Lap(9, k, 100 * k + 99.5, 100);
+        }
+        s.Flag(905, RacePhase.White, White | Green);   // white flag: last lap, not the finish
+        s.Flag(1000.0167, RacePhase.Checkered, Checkered);
+        s.Lap(9, 9, 999.5, 100);                       // released after the flag frame, crossed before A's lap 10
+        s.Lap(3, 10, 1000.0, 100);                     // the crossing that gave the flag, timed inside the previous frame
+        s.Lap(5, 10, 1040.0, 100);
+        if (end) s.SessionEnd(1050, SessionEndReason.Checkered);
+        return s;
+    }
+
+    private static EntryStatus StatusOf(RaceHistoryState h, int carIdx) => h.Entries[h.EntryIdByCarIdx[carIdx]].Status;
+
+    [Fact]
+    public void Finished_is_not_set_without_a_checkered_flag()
+    {
+        var s = new Script();
+        s.SessionStart(0);
+        s.Flag(0, RacePhase.Green, Green);
+        s.Register(Script.TeamA, 0);
+        for (int k = 1; k <= 9; k++) s.Lap(3, k, 100 * k, 100);
+        s.Flag(905, RacePhase.White, White | Green);
+        s.Flag(950, RacePhase.Caution, 0x4000);
+        s.Lap(3, 10, 1000, 100);                       // after the white flag and a caution, but no checkered flag
+        s.Results(2, (3, 10));
+        var final = s.Fold();
+        Assert.Equal(EntryStatus.Running, StatusOf(final, 3));
+    }
+
+    [Fact]
+    public void Finished_is_set_for_entries_that_cross_after_the_checkered_and_only_for_them()
+    {
+        var script = FinishRace();
+        var final = script.Fold();
+        Assert.Equal(EntryStatus.Finished, StatusOf(final, 3));   // A: the crossing that gave the flag
+        Assert.Equal(EntryStatus.Finished, StatusOf(final, 5));   // B: 1040 ≥ 1000.0
+        Assert.Equal(EntryStatus.Running, StatusOf(final, 7));    // C: lapped, last crossing 960, before the flag
+        Assert.Equal(EntryStatus.Running, StatusOf(final, 9));    // D: lap 9 at 999.5 applied after the flag, crossed before it
+
+        // Before the flag and right after it (the flag alone finishes no one) nobody is finished: state at k = fold of k events.
+        int flagAt = script.Events.FindIndex(e => e.Kind == RaceEventKind.RaceFlagChanged
+            && (e.PayloadAs<RaceFlagChangedPayload>().NewFlags & Checkered) != 0);
+        for (int k = 0; k <= flagAt + 1; k++)
+        {
+            var prefix = RaceReducer.ApplyAll(Script.Empty, script.Events.Take(k + 1));
+            Assert.DoesNotContain(prefix.Entries, e => e.Status == EntryStatus.Finished);
+        }
+        // The race end keeps the status (06 §5.1: "до конца сессии").
+        var beforeEnd = FinishRace(end: false).Fold();
+        Assert.Equal(new[] { EntryStatus.Finished, EntryStatus.Finished, EntryStatus.Running, EntryStatus.Running },
+            new[] { 3, 5, 7, 9 }.Select(c => StatusOf(beforeEnd, c)));
+    }
+
+    [Fact]
+    public void Finished_survives_pit_lane_box_garage_and_a_gap_after_the_finish()
+    {
+        var s = FinishRace(end: false);
+        s.PitIn(3, 1, 1010, 11);
+        Assert.Equal(EntryStatus.Finished, StatusOf(s.Fold(), 3));
+        s.StallIn(3, 1, 1015, 11);
+        s.StallOut(3, 1, 1020, 11, 5);
+        s.PitOut(3, 1, 1030, 11);
+        Assert.Equal(EntryStatus.Finished, StatusOf(s.Fold(), 3));
+        s.PitDone(5, 1, double.NaN, double.NaN, double.NaN, 1045, 11, 11, VisitKind.Garage);   // B to the garage
+        s.Gap(GapReason.SourceLost, 1046, 1048);
+        s.SessionEnd(1050, SessionEndReason.Checkered);
+        var final = s.Fold();
+        Assert.Equal(EntryStatus.Finished, StatusOf(final, 3));
+        Assert.Equal(EntryStatus.Finished, StatusOf(final, 5));
+        Assert.Equal(VisitKind.Garage, final.Entries[1].Visits.Single().Kind);   // the visit itself is still recorded
+    }
+
+    [Fact]
+    public void Finished_duplicates_and_repeated_results_change_nothing()
+    {
+        var script = FinishRace();
+        var final = script.Fold();
+
+        // Every event again: with its Seq, and re-extracted with a new Seq — duplicates (05 §7.3).
+        foreach (var e in script.Events)
+        {
+            AssertOnlyDuplicateCounted(final, RaceReducer.Apply(final, in e), e.Kind + " seq " + e.Seq);
+            if (e.Kind is RaceEventKind.OwnEntryAssigned or RaceEventKind.WatchlistChanged) continue;
+            var copy = Script.WithSeq(e, final.LastSeq + 1);
+            AssertOnlyDuplicateCounted(final, RaceReducer.Apply(final, in copy), e.Kind + " re-extracted seq " + e.Seq);
+        }
+
+        // C's lap 9 (crossed at 960, before the flag) offered again after the flag: a duplicate, C does not finish.
+        var s = FinishRace(end: false);
+        s.Lap(7, 9, 960, 100);
+        var afterRepeat = s.Fold();
+        Assert.Equal(EntryStatus.Running, StatusOf(afterRepeat, 7));
+        Assert.Equal(1, afterRepeat.Counters.DuplicatesSkipped);
+
+        // Results after the flag, then the same snapshot again: results never create laps, so no one finishes from them.
+        s.Results(5, (3, 10), (5, 10), (7, 10), (9, 10));
+        s.Results(5, (3, 10), (5, 10), (7, 10), (9, 10));
+        var afterResults = s.Fold();
+        Assert.Equal(new[] { EntryStatus.Finished, EntryStatus.Finished, EntryStatus.Running, EntryStatus.Running },
+            new[] { 3, 5, 7, 9 }.Select(c => StatusOf(afterResults, c)));
+        Assert.Equal(9, afterResults.Entries[2].Laps[^1].LapNumber);
+    }
+
+    [Fact]
+    public void Finished_is_not_set_by_a_better_time_source_of_a_lap_completed_before_the_flag()
+    {
+        var s = new Script();
+        s.SessionStart(0);
+        s.Register(Script.TeamA, 0);
+        s.Register(TeamC, 0);
+        for (int k = 1; k <= 9; k++) s.Lap(3, k, 100 * k, 100);
+        for (int k = 1; k <= 8; k++) s.Lap(7, k, 100 * k + 60, 100);
+        s.Lap(7, 9, 960, 100.3, LapTimeSource.CrossingDelta);
+        s.Flag(1000.0167, RacePhase.Checkered, Checkered);
+        s.Lap(7, 9, 960, 100.0, LapTimeSource.SdkLastLap);     // the SDK time of the same lap arrives after the flag
+        s.Lap(3, 10, 1000.0, 100);
+        var final = s.Fold();
+        Assert.Equal(LapTimeSource.SdkLastLap, final.Entries[1].Laps[^1].Source);
+        Assert.Equal(EntryStatus.Running, StatusOf(final, 7));
+        Assert.Equal(EntryStatus.Finished, StatusOf(final, 3));
+    }
+
+    [Fact]
+    public void Finished_for_crossings_in_the_flag_frame_whatever_their_order_and_with_cool_down_at_once()
+    {
+        // SC-23 at reducer level: three entries cross lap 3 together at 180.0 and the sim goes straight to cool-down,
+        // which the extractor reports as phase CoolDown with the checkered bit (RaceEventExtractor.PhaseOf).
+        var s = new Script();
+        s.SessionStart(0);
+        s.Register(Script.TeamA, 0);
+        s.Register(Script.TeamB, 0);
+        s.Register(TeamC, 0);
+        foreach (int car in new[] { 3, 5, 7 })
+            for (int k = 1; k <= 2; k++) s.Lap(car, k, 60 * k, 60);
+        s.Flag(180.0167, RacePhase.CoolDown, Checkered);
+        foreach (int car in new[] { 7, 3, 5 }) s.Lap(car, 3, 180.0, 60);
+        var final = s.Fold();
+        Assert.All(new[] { 3, 5, 7 }, c => Assert.Equal(EntryStatus.Finished, StatusOf(final, c)));
+
+        // A gives the flag at 1000.00, B crosses at 1000.01 in the same frame; B's lap is applied first.
+        var o = new Script();
+        o.SessionStart(0);
+        o.Register(Script.TeamA, 0);
+        o.Register(Script.TeamB, 0);
+        for (int k = 1; k <= 9; k++)
+        {
+            o.Lap(3, k, 100 * k, 100);
+            o.Lap(5, k, 100 * k + 0.01, 100);
+        }
+        o.Flag(1000.0167, RacePhase.Checkered, Checkered);
+        o.Lap(5, 10, 1000.01, 100);
+        o.Lap(3, 10, 1000.00, 100);
+        var order = o.Fold();
+        Assert.Equal(EntryStatus.Finished, StatusOf(order, 3));
+        Assert.Equal(EntryStatus.Finished, StatusOf(order, 5));
+    }
+
+    [Fact]
+    public void Finished_ignores_the_pace_car_and_the_end_of_the_identity_in_the_slot_ends_it()
+    {
+        var pace = Script.Team(1900, 0, "0", paceCar: true);
+        var s = new Script();
+        s.SessionStart(0);
+        s.Register(pace, 0);
+        s.Register(Script.TeamA, 0);
+        for (int k = 1; k <= 11; k++)
+        {
+            s.Lap(0, k, 90 * k, 90);                   // the pace car "has" more laps: 11 at 990
+            if (k <= 9) s.Lap(3, k, 100 * k, 100);
+        }
+        s.Flag(1000.0167, RacePhase.Checkered, Checkered);
+        s.Lap(3, 10, 1000.0, 100);
+        Assert.Equal(EntryStatus.Finished, StatusOf(s.Fold(), 3));
+
+        // 05 §3.3: another identity takes slot 3 — the old entry is Left (a slot fact, not a race result).
+        s.IdentityChanged(3, Script.Team(1005, 3, "44", Script.Driver(9006, "Driver E1")), 1030);
+        var final = s.Fold();
+        Assert.Equal(EntryStatus.Left, final.Entries[1].Status);
+    }
+
     // ================================================================ envelope, event log, unknown versions
 
     [Fact]
@@ -1402,5 +1619,103 @@ internal sealed class Script
         for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir != null; dir = dir.Parent)
             if (File.Exists(Path.Combine(dir.FullName, "ApexHUD.sln"))) return dir.FullName;
         throw new InvalidOperationException("ApexHUD.sln not found above " + AppContext.BaseDirectory);
+    }
+}
+
+/// <summary>
+/// HIST-01-f3 (DL-051): status "финишировал" (LT-28) through the whole pipeline — simulator → <c>TelemetryService</c> →
+/// channel → history → strategy → frame (<see cref="RaceControlRig"/>) — and the LT-28 cell text of the timing grid.
+/// Expected values are worked out by hand from the scenario parameters (EnduranceScenarios, 12 §4) and 07 §8.1
+/// ("остальные финишируют на первом пересечении ≥ времени клетчатого"), never taken from the code under test. The
+/// simulator's cool-down starts when every car has finished or 30 s after the checkered flag (RaceSimulator).
+/// </summary>
+[Trait("Category", "Scenario")]
+public class FinishPipelineTests(ITestOutputHelper output)
+{
+    private static int[] Ints(TelemetryFrame f, string name)
+    {
+        var a = new int[64];
+        f.ReadIntArray(name, a, -1);
+        return a;
+    }
+
+    private static RowModel Row(RaceControlFrame f, int carIdx) => f.Rows.Single(r => r.CarIdx == carIdx);
+
+    private static string StatusText(RowModel row) => TimingColumns.Format("LT-28", row).Display;
+
+    /// <summary>
+    /// Runs to the frame where the simulator shows the checkered flag (the history holds the frames before it), then to
+    /// the race end and one frame more. Returns the frame before the flag, the frame after the end and the laps completed.
+    /// </summary>
+    private (RaceControlFrame Before, RaceControlFrame After, int[] Laps, RaceHistoryState History) RunFinish(RaceControlRig rig)
+    {
+        var sw = Stopwatch.StartNew();
+        rig.RunUntil(t => t.Sim!.SessionState >= 5);                       // irsdk_StateCheckered = 5
+        var before = rig.Compose();
+        rig.RunUntil(t => t.History.Session is { EndedSessionTime: > 0 });
+        long n = rig.Frames;
+        int[] laps = Array.Empty<int>();
+        rig.RunUntil(t =>
+        {
+            laps = Ints(t.Raw, "CarIdxLapCompleted");
+            return t.Frame > n;
+        });
+        var after = rig.Compose();
+        output.WriteLine($"wall {sw.Elapsed.TotalSeconds:0.0} s, {rig.Frames} frames, scenario time {rig.Simulator?.Time:0.0} s");
+        Assert.Empty(rig.Faults);
+        Assert.Equal(0, rig.History.Diagnostics.Faults);
+        return (before, after, laps, rig.History.Current);
+    }
+
+    /// <summary>
+    /// SC-01: 4 cars at 100 s a lap, 100 laps; a pit lane across the line costs 7.2 s plus the stop, the grid is 0.4 s
+    /// apart (A, B, C, D = CarIdx 1, 2, 3, 4). Total loss: A 3·(7.2 + 20) = 81.6 s; B 2·(7.2 + 18.7) + (7.2 + 20) + 0.4 =
+    /// 79.4 s; C 4·(7.2 + 30) + 0.8 = 149.6 s; D (7.2 + 20) + (7.2 + 81.6) + (7.2 + 20) + 1.2 = 144.4 s.
+    /// B completes lap 100 first and gets the checkered flag at T. A crosses 2.2 s later (finishes). D is 65.0 s behind
+    /// B: lap 99 at T − 35.0, lap 100 would be at T + 65.0; C is 70.2 s behind: lap 99 at T − 29.8, lap 100 at T + 70.2.
+    /// Both are after the cool-down at T + 30, so C and D never cross the line after the flag: 100, 100, 99, 99 laps;
+    /// A and B are "ФИНИШ", C and D are not.
+    /// </summary>
+    [Fact]
+    [Trait("Test", "SC-01")]
+    public void SC01_rows_of_the_cars_that_crossed_after_the_checkered_show_FINISH_and_only_those()
+    {
+        using var rig = RaceControlRig.For("SC-01");
+        var (before, after, laps, h) = RunFinish(rig);
+
+        Assert.DoesNotContain(before.Rows, r => r.Status == RowStatus.Finished);
+        Assert.Equal(new[] { 100, 100, 99, 99 }, laps[1..5]);
+        foreach (int car in new[] { 1, 2 })
+        {
+            Assert.Equal(RowStatus.Finished, Row(after, car).Status);
+            Assert.Equal("ФИНИШ", StatusText(Row(after, car)));
+            Assert.Equal(EntryStatus.Finished, h.Entries[h.EntryIdByCarIdx[car]].Status);
+        }
+        foreach (int car in new[] { 3, 4 })
+        {
+            Assert.NotEqual(RowStatus.Finished, Row(after, car).Status);
+            Assert.NotEqual("ФИНИШ", StatusText(Row(after, car)));
+            Assert.NotEqual(EntryStatus.Finished, h.Entries[h.EntryIdByCarIdx[car]].Status);
+        }
+    }
+
+    /// <summary>
+    /// SC-23: 40 cars (CarIdx 1…40) on one line at an equal 60 s pace, the same 5 s stop on lap 2, a 3-lap race. The first
+    /// car to complete lap 3 gets the checkered flag, and every other car crosses in the same tick, so no one crosses
+    /// before it: all 40 complete 3 laps and all 40 rows are "ФИНИШ" (the flag is seen in the frame after the
+    /// crossings, the sim goes straight to the cool-down).
+    /// </summary>
+    [Fact]
+    [Trait("Test", "SC-23")]
+    public void SC23_all_cars_crossing_with_the_leader_in_the_flag_frame_show_FINISH()
+    {
+        using var rig = RaceControlRig.For("SC-23");
+        var (before, after, laps, h) = RunFinish(rig);
+
+        Assert.DoesNotContain(before.Rows, r => r.Status == RowStatus.Finished);
+        var cars = Enumerable.Range(1, 40).ToArray();
+        Assert.All(cars, c => Assert.Equal(3, laps[c]));
+        Assert.All(cars, c => Assert.Equal("ФИНИШ", StatusText(Row(after, c))));
+        Assert.All(cars, c => Assert.Equal(EntryStatus.Finished, h.Entries[h.EntryIdByCarIdx[c]].Status));
     }
 }

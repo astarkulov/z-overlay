@@ -17,6 +17,9 @@ namespace ApexHUD.Core.RaceControl.History.Reducers;
 /// so a snapshot that changes nothing is treated as the duplicate it is in effect. The count is monotone per entry:
 /// a stale or repeated row never lowers it (the SessionInfo version is not compared — it restarts with iRacing,
 /// 06 §14.4); a lost lap seen later lowers it by one.</item>
+/// <item>Status "финишировал" (LT-28, DL-051): a new lap that finishes the race (<see cref="Finishes"/>) sets
+/// <see cref="EntryStatus.Finished"/>, kept to the end of the session; a repeat of the lap, results and laps before the
+/// checkered flag never set it.</item>
 /// </list>
 /// </summary>
 internal static class LapReducer
@@ -89,10 +92,12 @@ internal static class LapReducer
             FuelUsedLiters = p.FuelUsedLiters,
             Seq = h.Seq,
         };
+        var status = en.Status == EntryStatus.Unknown ? EntryStatus.Running : en.Status;
+        if (status != EntryStatus.Left && Finishes(s, en.EntryId, k, hi)) status = EntryStatus.Finished;
         en = en with
         {
             Laps = en.Laps.Insert(at, record),
-            Status = en.Status == EntryStatus.Unknown ? EntryStatus.Running : en.Status,
+            Status = status,
             Coverage = backfilled == cov.BackfilledLaps ? cov : cov with { BackfilledLaps = backfilled },
         };
         en = StintReducer.SetUnseenStartLap(en, stint, k - 1);
@@ -118,6 +123,34 @@ internal static class LapReducer
             changed = true;
         }
         return changed ? s with { Entries = entries } : null;
+    }
+
+    /// <summary>
+    /// LT-28 (04 §5, 07 §8.1, DL-051): lap <paramref name="lap"/> of entry <paramref name="entryId"/>, crossing at
+    /// <paramref name="crossing"/> and applied to <paramref name="s"/>, finishes the race. Only after the checkered flag
+    /// of the session has begun (<see cref="FlagReducer.CheckeredStart"/>): a crossing at or after the flag time finishes.
+    /// A crossing timed before it finishes only as the crossing that gave the flag — the flag is seen at the frame after
+    /// the leader's interpolated crossing, and that lap is applied after the flag: it is a lap of the lead lap (no other
+    /// entry has more laps) and no entry that has not finished completed it earlier. A lead-lap car whose previous lap
+    /// is applied late is thus not finished early, and cars that cross after a finisher in the same frame are.
+    /// Pace car and spectators are not in the race. Before the flag nothing finishes.
+    /// </summary>
+    private static bool Finishes(RaceHistoryState s, int entryId, int lap, double crossing)
+    {
+        double flag = FlagReducer.CheckeredStart(s);
+        if (double.IsNaN(flag)) return false;
+        if (!(crossing < flag)) return true;
+        var entries = s.Entries;
+        for (int i = 0; i < entries.Length; i++)
+        {
+            var o = entries[i];
+            if (o.EntryId == entryId || o.Identity.IsPaceCar || o.Identity.IsSpectator) continue;
+            if (ReducerCommon.LastLapNumber(o) > lap) return false;
+            if (o.Status == EntryStatus.Finished) continue;
+            int j = FindLap(o.Laps, lap);
+            if (j >= 0 && o.Laps[j].CrossingTime < crossing) return false;
+        }
+        return true;
     }
 
     public static bool IsClean(LapTimeSource source, double lapTime, LapFlags flags) =>
