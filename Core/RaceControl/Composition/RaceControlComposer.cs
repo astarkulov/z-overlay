@@ -1,6 +1,7 @@
 using System.Collections.Immutable;
 using ApexHUD.Core.RaceControl.Contracts;
 using ApexHUD.Core.RaceControl.History.Reducers;
+using ApexHUD.Core.RaceControl.Strategy;
 
 namespace ApexHUD.Core.RaceControl.Composition;
 
@@ -9,7 +10,9 @@ namespace ApexHUD.Core.RaceControl.Composition;
 /// <see cref="RaceHistoryState"/> and <see cref="StrategySnapshot"/> — the three published snapshots only.
 /// <list type="bullet">
 /// <item>Never calls telemetry engines or strategy models (05 §2: "долгие расчёты" are forbidden here; INT-07 "компоновщик
-/// не считает стратегию сам"). Strategy columns come from the snapshot; without one they are Unknown.</item>
+/// не считает стратегию сам"). Strategy columns come from the snapshot; without one they are Unknown. The one call into
+/// the strategy namespace is the pure lap conversion <see cref="StrategyCalculator.VisitProgress"/> (06 §5.1), so the lap
+/// convention has one formula.</item>
 /// <item>One <see cref="RowModel"/> per history entry, in EntryId order: EntryId is the stable diff key of the UI (10 §4.5).</item>
 /// <item>Every value carries origin and freshness (03 §2, 04 §3); unknown is <see cref="ValueCell.Unknown"/> /
 /// <see cref="RangeCell.Unknown"/>, never 0 (AC-M-05). A lower bound of 0 ("≥ 0") carries no information and is Unknown.</item>
@@ -296,12 +299,25 @@ public sealed class RaceControlComposer
         }
 
         bool partial = (st.Coverage & CoverageFlags.PartialStart) != 0;
-        double laps = st.StartLap >= 0 && double.IsFinite(lapsNow) ? lapsNow - st.StartLap : partial ? st.Laps : double.NaN;
+        double startLaps = StintStartLaps(st);
+        double laps = double.IsFinite(startLaps) && double.IsFinite(lapsNow) ? lapsNow - startLaps : partial ? st.Laps : double.NaN;
         double seconds = ctx.Now - st.StartTime;
         if (partial) return (AtLeast(laps, ValueOrigin.Computed, f), AtLeast(seconds, ValueOrigin.Computed, f));
         return (laps >= 0 ? OriginMapping.Cell(laps, ValueOrigin.Computed, f) : ValueCell.Unknown,
                 seconds >= 0 ? OriginMapping.Cell(seconds, ValueOrigin.Computed, f) : ValueCell.Unknown);
     }
+
+    /// <summary>
+    /// Laps completed when the stint began, by the lap convention of 06 §5.1 (DL-048, DL-051): the <see cref="StintRecord.StartLap"/>
+    /// of a stint that began at a visit is the CarIdxLap of the exit and goes through the one conversion of the strategy,
+    /// <see cref="StrategyCalculator.VisitProgress"/>, with fraction 0 — the start of the exit lap, so laps now minus it is the
+    /// number of line crossings after the exit (LT-19 counts whole laps); a stint without a start visit (race start, late
+    /// join, PartialStart after a gap) already holds completed laps. NaN when the start lap is unknown (−1).
+    /// </summary>
+    private static double StintStartLaps(StintRecord st) =>
+        st.StartLap < 0 ? double.NaN
+        : st.StartVisit > 0 ? StrategyCalculator.VisitProgress(st.StartLap, 0)
+        : st.StartLap;
 
     /// <summary>"≥ n" (04 §3 p.2). "≥ 0" says nothing and is Unknown, so a lower bound never shows as 0.</summary>
     private static ValueCell AtLeast(double value, ValueOrigin origin, Freshness f) =>

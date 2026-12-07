@@ -5,6 +5,7 @@ using ApexHUD.Core.RaceControl.Contracts;
 using ApexHUD.Core.RaceControl.History.Reducers;
 using ApexHUD.Tests.Compliance;
 using ApexHUD.Tests.RaceControl.History;
+using ApexHUD.Tests.RaceControl.Scenarios;
 
 namespace ApexHUD.Tests.RaceControl.Composition;
 
@@ -429,8 +430,14 @@ public class ComposerTests
         var uses = IlScanner.Uses(types.SelectMany(IlScanner.WithNested).Distinct(), problems);
         Assert.Empty(problems);
         Assert.NotEmpty(uses);
+        // The one allowed callee of the strategy namespace: the pure lap conversion of 06 §5.1 (DL-051, INT-02-f2), so the
+        // lap convention has one formula. It must be used (LT-19), and nothing else of the strategy may be.
+        static bool IsVisitProgress(MethodBase m) =>
+            m.DeclaringType == typeof(ApexHUD.Core.RaceControl.Strategy.StrategyCalculator) && m.Name == "VisitProgress";
+        Assert.Contains(uses, u => IsVisitProgress(u.Callee));
         var forbidden = uses.Where(u =>
         {
+            if (IsVisitProgress(u.Callee)) return false;
             string ns = u.Callee.DeclaringType?.Namespace ?? "";
             return ns.StartsWith("ApexHUD.Core.Telemetry", StringComparison.Ordinal)
                 || ns.StartsWith("ApexHUD.Core.RaceControl.Strategy", StringComparison.Ordinal)
@@ -533,11 +540,93 @@ public class ComposerTests
         var h = history with { Entries = ImmutableArray.Create(en), Gaps = ImmutableList<GapPeriod>.Empty };
         var row = Compose(live, h).Rows[0];
         Assert.Equal(ValueCell.Known(3, ValueOrigin.Observed, Freshness.Fresh), row.PitCount);
-        Assert.Equal(ValueCell.Known(281, ValueOrigin.Computed, Freshness.Fresh), row.StintLaps);      // 401 − 120
+        // 06 §5.1 (DL-051): the stint began at the exit of visit 3 on CarIdxLap 120, i.e. after 119 completed laps;
+        // the line was crossed for laps 120 … 401 since then: 401 − 119 = 282 (not 401 − 120).
+        Assert.Equal(ValueCell.Known(282, ValueOrigin.Computed, Freshness.Fresh), row.StintLaps);
         Assert.Equal(ValueCell.Known(26850, ValueOrigin.Computed, Freshness.Fresh), row.StintSeconds); // 39 850 − 13 000
         Assert.Equal(ValueCell.Known(70, ValueOrigin.Observed, Freshness.Fresh), row.PitLaneSeconds);
         Assert.Equal(ValueCell.Known(119, ValueOrigin.Observed, Freshness.Fresh), row.LastVisitLap);
         Assert.Equal(RowWarnings.None, row.Quality.Warnings);
+    }
+
+    // ================================================================ LT-19 stint laps by the lap convention (06 §5.1, DL-051)
+
+    /// <summary>
+    /// INT-02-f2 at model level. Entry 0 stops on lap 30 (EntryLap 30) and leaves on CarIdxLap 31 at t = 4070, after 30
+    /// completed laps; it then crosses the line for laps 31 … 36 (six crossings, one every 100 s), and the SDK says
+    /// LapCompleted = 36. Entry 1 never stopped: its stint began at the race start with 0 completed laps and it crossed the
+    /// line 36 times. Entry 2 is entry 0 with the exit not seen (PartialStart): the same count, but only a lower bound.
+    /// </summary>
+    [Fact]
+    public void Stint_laps_equal_the_line_crossings_after_the_exit_and_from_the_start()
+    {
+        var crossings = ImmutableList.CreateRange(Enumerable.Range(31, 6).Select(k => Fx.Lap(k, 4070 + 100 * (k - 30))));
+        var afterVisit = new StintRecord { StintNumber = 2, StartVisit = 1, StartTime = 4070, StartLap = 31, Laps = 6 };
+        var en0 = Fx.Entry(0) with
+        {
+            Visits = ImmutableList.Create(Fx.DoneVisit(1, 4000, 4070, 30)),
+            Stints = ImmutableList.Create(afterVisit),
+            Laps = crossings,
+        };
+        var en1 = Fx.Entry(1) with
+        {
+            Stints = ImmutableList.Create(new StintRecord { StintNumber = 1, StartVisit = 0, StartTime = 0, StartLap = 0, Laps = 36 }),
+        };
+        var en2 = en0 with
+        {
+            EntryId = 2,
+            Identity = Fx.Entry(2).Identity,
+            Stints = ImmutableList.Create(afterVisit with { Coverage = CoverageFlags.PartialStart }),
+        };
+        var live = Fx.Live(4700,
+            (Fx.SlotOf(0), Fx.Car() with { LapCompleted = 36 }),
+            (Fx.SlotOf(1), Fx.Car() with { LapCompleted = 36 }),
+            (Fx.SlotOf(2), Fx.Car() with { LapCompleted = 36 }));
+        var rows = Compose(live, Fx.History(4700, en0, en1, en2)).Rows;
+
+        Assert.Equal(31, en0.Visits[0].ExitLap);                                                          // the exit CarIdxLap of the fixture
+        Assert.Equal(6, en0.Laps.Count(l => l.CrossingTime > en0.Visits[0].ExitTime));                     // invariant: six crossings
+        Assert.Equal(ValueCell.Known(6, ValueOrigin.Computed, Freshness.Fresh), rows[0].StintLaps);        // 36 − 30, not 36 − 31
+        Assert.Equal(ValueCell.Known(630, ValueOrigin.Computed, Freshness.Fresh), rows[0].StintSeconds);   // 4700 − 4070
+        Assert.Equal(ValueCell.Known(36, ValueOrigin.Computed, Freshness.Fresh), rows[1].StintLaps);       // 36 − 0
+        Assert.Equal(ValueCell.Known(6, ValueOrigin.Computed, Freshness.Fresh, ValueFlags.AtLeast), rows[2].StintLaps); // "≥ 6"
+        AssertNoUnknownAsZero(Compose(live, Fx.History(4700, en0, en1, en2)));
+    }
+
+    /// <summary>
+    /// INT-02-f2 through the pipeline (simulator → service → history → frame, <see cref="RaceControlRig"/>), oracle (д)
+    /// and (б) of 12 §3 from the SC-03 parameters (EnduranceScenarios.Sc03): 100 s laps, car 1 on the grid at 0.995 crosses
+    /// the line at 100·k + 0.5, car 2 (twin without stops) at 100·k + 0.9; car 1 stops 25 s on lap 5 and loses
+    /// LL = 32.2 s (QA-03 analytics, SC03 test of MvpScenarioTests), so after the stop it crosses at 100·k + 32.7.
+    /// At t = 950 both have completed lap 9. SC-03a (pit lane across the line, exit at 0.06 of lap 6): the stint began
+    /// after 5 completed laps and the line was crossed for laps 6 … 9 — 4 laps. SC-03b (pit lane before the line, exit at
+    /// 0.96 of lap 5): it began after 4 completed laps, crossings for laps 5 … 9 — 5 laps. Car 2: from the start, 9 laps.
+    /// </summary>
+    [Theory]
+    [Trait("Category", "Scenario")]
+    [InlineData("SC-03a", 4)]
+    [InlineData("SC-03b", 5)]
+    public void Stint_laps_through_the_pipeline_count_line_crossings_after_the_exit(string scenario, int crossingsAfterExit)
+    {
+        using var rig = RaceControlRig.For(scenario);
+        rig.RunUntilScenarioTime(950);
+        Assert.Empty(rig.Faults);
+        var frame = rig.Compose();
+        var h = rig.History.Current;
+
+        int e1 = h.EntryIdByCarIdx[1], e2 = h.EntryIdByCarIdx[2];
+        Assert.True(e1 >= 0 && e2 >= 0);
+        var visit = Assert.Single(h.Entries[e1].Visits);
+        Assert.Equal(5, visit.EntryLap);                                                      // (д) the stop of lap 5
+        Assert.Empty(h.Entries[e2].Visits);                                                   // (д) the twin never stops
+        var row1 = frame.Rows.Single(r => r.EntryId == e1);
+        var row2 = frame.Rows.Single(r => r.EntryId == e2);
+        Assert.Equal(ValueCell.Known(9, ValueOrigin.Measured, Freshness.Fresh), row1.Laps);  // (б) lap 9 done at 932.7
+        Assert.Equal(ValueCell.Known(9, ValueOrigin.Measured, Freshness.Fresh), row2.Laps);  // (б) lap 9 done at 900.9
+
+        Assert.Equal(crossingsAfterExit, h.Entries[e1].Laps.Count(l => l.CrossingTime > visit.ExitTime)); // invariant
+        Assert.Equal(ValueCell.Known(crossingsAfterExit, ValueOrigin.Computed, Freshness.Fresh), row1.StintLaps);
+        Assert.Equal(ValueCell.Known(9, ValueOrigin.Computed, Freshness.Fresh), row2.StintLaps);
     }
 
     [Fact]
