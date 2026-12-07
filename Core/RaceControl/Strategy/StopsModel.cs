@@ -40,7 +40,7 @@ public readonly record struct CompletedStint(double Laps, StintEndKind End, bool
     public int CautionLaps { get; init; }
     /// <summary>
     /// Longest observation gap that touches the stint, s (06 §14.4, П11 з). 0 — none; NaN — a gap of unknown length
-    /// (counted as longer than Λ_min).
+    /// (counted as not shorter than Λ_min).
     /// </summary>
     public double GapSeconds { get; init; }
     /// <summary>
@@ -48,6 +48,16 @@ public readonly record struct CompletedStint(double Laps, StintEndKind End, bool
     /// For the first stint <see cref="RivalStopsInput.FirstStintStartKnown"/> says the same.
     /// </summary>
     public bool PartialStart { get; init; }
+    /// <summary>
+    /// П11 (з1), DL-027: the visit that ended this stint crossed an observation gap — the car was on pit road or in the
+    /// box at a gap boundary. Length of that gap, s: 0 — the visit was seen whole; NaN — crossed a gap of unknown length.
+    /// Any length counts (the Λ_min threshold does not apply). Such a visit is a stop of unknown purpose (П7) unless
+    /// reliable data confirmed what it was; the stints on both sides of it are not representative.
+    /// </summary>
+    public double EndVisitGapSeconds { get; init; }
+
+    /// <summary>П11 (з1): the end visit crossed an observation gap (<see cref="EndVisitGapSeconds"/> is not 0).</summary>
+    public bool EndsAtPitLaneGap => EndVisitGapSeconds != 0;
 }
 
 /// <summary>Where the stint capacity of an estimate came from (07 §5.1, §5.2, 07 §13 П5).</summary>
@@ -74,7 +84,10 @@ public enum StintExclusion : byte
     UnobservedStart = 2,
     /// <summary>Started after a stop of unknown purpose or a garage exit: the fuel at its start is unknown (П11 е).</summary>
     AfterUnknownStop = 3,
-    /// <summary>An observation gap longer than Λ_min touches it (П11 а, з; 06 §14.4).</summary>
+    /// <summary>
+    /// An observation gap not shorter than Λ_min touches it (П11 а, з2; 06 §14.4), or the car was on pit road or in the
+    /// box at a boundary of a gap of any length at its start or end (П11 з1, DL-027).
+    /// </summary>
     ObservationGap = 4,
     /// <summary>Laps under caution (П11 а, г).</summary>
     CautionLaps = 5,
@@ -108,7 +121,10 @@ public enum StopsRuleNotes : ushort
     IncompleteStintBound = 128,
     /// <summary>П11 (в): the current stint is longer than the median, Ŝ_hi widened (heuristic, not a bound).</summary>
     AgeOverMedian = 256,
-    /// <summary>П11 (з): an observation gap longer than Λ_min in the current stint, treated as a stop of unknown purpose.</summary>
+    /// <summary>
+    /// П11 (з1, з2): an observation gap in the current stint not shorter than Λ_min, or of any length with the car on pit
+    /// road or in the box at a boundary — treated as a stop of unknown purpose (П7), a_lo from the gap end.
+    /// </summary>
     GapInCurrentStint = 512,
     /// <summary>П10: the window starts now because the age without a confirmed refuel reached Ŝ_lo' (a data condition).</summary>
     WindowStartsNow = 1024,
@@ -116,6 +132,14 @@ public enum StopsRuleNotes : ushort
     ShortFinalStint = 2048,
     /// <summary>П11 (и): the first planned stop is at the next crossing — the formula would put it earlier, in the past.</summary>
     StopAtNextCrossing = 4096,
+    /// <summary>
+    /// П11 (з3), DL-027, DL-032: a gap shorter than Λ_min with the car on the track at both boundaries after the last
+    /// reference mark. Centre — without service in the gap (an assumption); the range is the union with the П7 scenario
+    /// with a_lo from the gap end (<see cref="StopsEstimate.IfServiced"/>). Not a guaranteed physical bound.
+    /// </summary>
+    ShortGapInCurrentStint = 8192,
+    /// <summary>П11 (з1), DL-027: the car was on pit road or in the box at a boundary of the gap a_lo counts from (any length).</summary>
+    PitLaneGap = 16384,
 }
 
 /// <summary>Rules of 07 §13 an estimate cites in its explanation lines.</summary>
@@ -170,8 +194,17 @@ public sealed record StopsRules
     public bool ExcludeCautionLaps { get; init; } = true;
     /// <summary>П11 (е): a stint that started after a stop of unknown purpose or a garage exit is not representative.</summary>
     public bool ExcludeAfterUnknownStop { get; init; } = true;
-    /// <summary>П11 (а), (з): a stint touched by an observation gap longer than Λ_min is not representative.</summary>
+    /// <summary>
+    /// П11 (а), (з): a stint touched by an observation gap not shorter than Λ_min, or by a gap of any length with the car
+    /// on pit road or in the box at a boundary (з1), is not representative.
+    /// </summary>
     public bool ExcludeObservationGaps { get; init; } = true;
+    /// <summary>
+    /// П11 (з3), DL-027, DL-032: a gap shorter than Λ_min on the track widens the range to the union with the П7 scenario
+    /// (a_lo from the gap end); the centre stays "without service". Off — the documented error "короткий разрыв
+    /// остановку скрыть не может" (07 §13 E24 b).
+    /// </summary>
+    public bool ShortGapWidensRange { get; init; } = true;
     /// <summary>П5: no own representative stints → representative stints of class cars of the same model.</summary>
     public bool SameModelFallback { get; init; } = true;
     /// <summary>П5: no same-model data → strategy "unknown": n_lo/n_mid from all representative class stints, n_hi unbounded.</summary>
@@ -201,15 +234,22 @@ public sealed record RivalStopsInput
     /// </summary>
     public double CurrentStintLaps { get; init; } = double.NaN;
     /// <summary>
-    /// Longest observation gap in the open stint, s (П11 з, 06 §14.4): 0 none, NaN unknown length. Longer than
-    /// <see cref="MinLaneSeconds"/> — treated as a stop of unknown purpose (П7) with a_lo from its end.
+    /// Longest observation gap in the open stint, s (П11 з, 06 §14.4): 0 none, NaN unknown length. Not shorter than
+    /// <see cref="MinLaneSeconds"/> (з2) or with <see cref="CurrentGapAtPitLane"/> (з1) — a stop of unknown purpose (П7)
+    /// with a_lo from its end; shorter, on the track (з3) — centre without service, range widened to the П7 scenario.
     /// </summary>
     public double CurrentGapSeconds { get; init; }
     /// <summary>Laps from the end of that gap to now (a_lo of П11 з). NaN unknown → 0, the widest range.</summary>
     public double LapsSinceCurrentGap { get; init; } = double.NaN;
     /// <summary>
-    /// Λ_min: the shortest pit-lane time of the class stops, s (07 §4.2, П11 а). A shorter gap cannot hide a stop.
-    /// NaN unknown — every gap counts as one that could.
+    /// П11 (з1), DL-027: the car was on pit road or in the box at a boundary of <see cref="CurrentGapSeconds"/> — any
+    /// length is a stop of unknown purpose (П7), the Λ_min threshold does not apply.
+    /// </summary>
+    public bool CurrentGapAtPitLane { get; init; }
+    /// <summary>
+    /// Λ_min: the shortest pit-lane time of the class stops, s (07 §4.2, П11 а; 60 s without observations, DL-025). The
+    /// threshold is a heuristic for dividing stints, not a proof that there was no service (DL-027): a shorter gap on the
+    /// track keeps the stint but widens the range (П11 з3). NaN unknown — every gap counts as not shorter.
     /// </summary>
     public double MinLaneSeconds { get; init; } = double.NaN;
     /// <summary>P now, laps (П1: the expected p_out while stopped in the box). The window is in whole laps of this scale.</summary>
@@ -238,8 +278,17 @@ public sealed record StintAnalysis
     public double AgeLo { get; init; } = double.NaN;
     /// <summary>a_hi: laps since the last ordinary refuel (П7); NaN unknown.</summary>
     public double AgeHi { get; init; } = double.NaN;
-    /// <summary>A long observation gap in the open stint (П11 з).</summary>
+    /// <summary>A gap in the open stint that is a stop of unknown purpose (П11 з1, з2).</summary>
     public bool GapInCurrentStint { get; init; }
+    /// <summary>П11 (з1): a_lo counts from a gap with the car on pit road or in the box at a boundary.</summary>
+    public bool PitLaneGap { get; init; }
+    /// <summary>
+    /// П11 (з3): a_lo of the "service in the gap" scenario — from the end of a gap shorter than Λ_min on the track after
+    /// the last reference mark; NaN when there is no such gap (or it does not lower a_lo).
+    /// </summary>
+    public double ShortGapAgeLo { get; init; } = double.NaN;
+    /// <summary>Length of the gap the explanation names (П11 з), s; NaN unknown or none.</summary>
+    public double GapSeconds { get; init; } = double.NaN;
 }
 
 /// <summary>Remaining stops, next pit window and stint capacity of one entry (07 §5). Maps onto <see cref="EntryStrategy"/>.</summary>
@@ -270,6 +319,13 @@ public sealed record StopsEstimate
     /// <summary>Number of stints Ŝ was taken from and number of completed stints of the entry (П11 а: "по 3 стинтам из 8").</summary>
     public int StintsUsed { get; init; }
     public int StintsCompleted { get; init; }
+    /// <summary>Length of the observation gap the П11 (з) explanation names, s; NaN unknown or none.</summary>
+    public double GapSeconds { get; init; } = double.NaN;
+    /// <summary>
+    /// П11 (з3), DL-032: the scenario "service in the short gap" — П7 with a_lo from the gap end. The ranges of this
+    /// estimate are the union of the centre (no service) and this one; null without such a gap.
+    /// </summary>
+    public StopsEstimate? IfServiced { get; init; }
 
     public static StopsEstimate Unknown { get; } = new();
 }
@@ -334,9 +390,15 @@ public static class StopsModel
     /// purpose. Caution laps are the stint's laps with <see cref="LapFlags.Caution"/>; a stint with
     /// <see cref="CoverageFlags.Gap"/> gets the longest touching gap of <paramref name="gaps"/>, or NaN (unknown length)
     /// when none is given (П11 з, 06 §14.4).
+    /// <para>П11 (з1), DL-027: an end visit marked <see cref="EventQuality.AfterGap"/> crossed an observation gap (HIST-01-f2:
+    /// the car was on pit road or in the box at a gap boundary, entry or exit unseen) — a visit with an unknown start or
+    /// end whose service is unknown: <see cref="StintEndKind.Unknown"/> (П7) at any gap length, with
+    /// <see cref="CompletedStint.EndVisitGapSeconds"/>. <paramref name="confirmedEnd"/> is new reliable data about such a
+    /// visit (a manual mark, a later observation): the kind it returns replaces Unknown; the stints next to the visit stay
+    /// not representative.</para>
     /// </summary>
     public static IReadOnlyList<CompletedStint> CompletedStintsFrom(EntryHistory entry, Func<PitVisit, bool> isAnomalous,
-        out bool firstStintStartKnown, IReadOnlyList<GapPeriod>? gaps = null)
+        out bool firstStintStartKnown, IReadOnlyList<GapPeriod>? gaps = null, Func<PitVisit, StintEndKind?>? confirmedEnd = null)
     {
         firstStintStartKnown = entry.Stints.Count == 0
             ? (entry.Coverage.Flags & CoverageFlags.PartialStart) == 0
@@ -351,9 +413,12 @@ public static class StopsModel
             if (stint.EndVisit > 0)
                 foreach (var v in entry.Visits)
                     if (v.VisitNumber == stint.EndVisit) { visit = v; break; }
-            var kind = visit is null || (stint.Coverage & CoverageFlags.PartialEnd) != 0
-                ? StintEndKind.Unknown
-                : EndKindOf(visit.Kind, visit.End, visit.Kind == VisitKind.Stop && isAnomalous(visit));
+            // П11 (з1): the car was on pit road or in the box at a gap boundary — service unknown whatever the gap length.
+            bool acrossGap = visit is not null && (visit.Quality & EventQuality.AfterGap) != 0;
+            StintEndKind kind;
+            if (acrossGap) kind = confirmedEnd?.Invoke(visit!) ?? StintEndKind.Unknown;
+            else if (visit is null || (stint.Coverage & CoverageFlags.PartialEnd) != 0) kind = StintEndKind.Unknown;
+            else kind = EndKindOf(visit.Kind, visit.End, visit.Kind == VisitKind.Stop && isAnomalous(visit));
 
             int caution = 0;
             foreach (var lap in entry.Laps)
@@ -362,19 +427,29 @@ public static class StopsModel
             result.Add(new CompletedStint(stint.Laps, kind, visit?.UnderCaution ?? false)
             {
                 CautionLaps = caution,
-                GapSeconds = (stint.Coverage & CoverageFlags.Gap) != 0 ? LongestGap(stint, gaps) : 0,
+                GapSeconds = (stint.Coverage & CoverageFlags.Gap) != 0 ? LongestGap(stint.StartTime, stint.EndTime, gaps) : 0,
                 PartialStart = s > 0 && (stint.Coverage & CoverageFlags.PartialStart) != 0,
+                EndVisitGapSeconds = acrossGap ? VisitGap(visit!, gaps) : 0,
             });
         }
         return result;
     }
 
-    /// <summary>Longest gap touching [StartTime, EndTime] of the stint; NaN when none is known (unknown length).</summary>
-    private static double LongestGap(StintRecord stint, IReadOnlyList<GapPeriod>? gaps)
+    /// <summary>Length of the gap a visit crossed (П11 з1): the longest gap touching the visit; NaN when not known.</summary>
+    private static double VisitGap(PitVisit visit, IReadOnlyList<GapPeriod>? gaps)
+    {
+        double from = double.IsFinite(visit.EntryTime) ? visit.EntryTime : visit.StallStart;
+        double to = double.IsFinite(visit.ExitTime) ? visit.ExitTime : visit.StallEnd;
+        double length = LongestGap(from, to, gaps);
+        return length > 0 ? length : double.NaN;
+    }
+
+    /// <summary>Longest gap touching [from, to] (NaN ends are open); NaN when none is known (unknown length).</summary>
+    private static double LongestGap(double fromTime, double toTime, IReadOnlyList<GapPeriod>? gaps)
     {
         if (gaps is null) return double.NaN;
-        double from = double.IsFinite(stint.StartTime) ? stint.StartTime : double.NegativeInfinity;
-        double to = double.IsFinite(stint.EndTime) ? stint.EndTime : double.PositiveInfinity;
+        double from = double.IsFinite(fromTime) ? fromTime : double.NegativeInfinity;
+        double to = double.IsFinite(toTime) ? toTime : double.PositiveInfinity;
         double longest = double.NaN;
         foreach (var g in gaps)
         {
@@ -387,12 +462,15 @@ public static class StopsModel
         return longest;
     }
 
-    /// <summary>A gap that could hide a stop (П11 а, з): longer than Λ_min; unknown length or unknown Λ_min count as such.</summary>
+    /// <summary>
+    /// A gap that divides the stint (П11 а, з2): not shorter than Λ_min; unknown length or unknown Λ_min count as such.
+    /// The threshold is a heuristic (DL-025, DL-027), not a proof that a shorter gap hid no service — that is П11 (з3).
+    /// </summary>
     public static bool IsLongGap(double gapSeconds, double minLaneSeconds)
     {
         if (double.IsNaN(gapSeconds)) return true;
         if (!(gapSeconds > 0)) return false;
-        return !(minLaneSeconds > 0) || gapSeconds > minLaneSeconds;
+        return !(minLaneSeconds > 0) || gapSeconds >= minLaneSeconds;
     }
 
     /// <summary>07 §5.2 with П6, П7, П10, П11 for a stint list without gap data (see the input overload).</summary>
@@ -403,11 +481,15 @@ public static class StopsModel
     /// 07 §5.2 with П6, П7, П10, П11. A fuel stint runs from a possible refuel (or the start) to the next one;
     /// drive-throughs inside it add laps (no fuel, П6). It is <b>representative</b> (П11 а) when it ended with a green
     /// normal Stop, started at a normal Stop or at an observed race start, its start was observed, no lap ran under a
-    /// caution, and no observation gap longer than Λ_min touches it. Representative stints shorter than
-    /// <see cref="StopsRules.ShortStintFraction"/> of their median are short (one pass, П6, П10); the rest are full.
-    /// Incomplete stints (start not observed) without a long gap are lower bounds (П11 б).
-    /// Ages (П7, П11 з): a_lo since the last stop of any kind or the end of a long gap in the open stint, a_hi since the
-    /// last ordinary refuel or garage; through the first stint only when its start is known, otherwise NaN.
+    /// caution, no observation gap not shorter than Λ_min touches it (з2) and it neither starts nor ends at a visit across
+    /// a gap of any length (з1, DL-027). A shorter gap on the track keeps a completed stint representative (з3: the same
+    /// division heuristic). Representative stints shorter than <see cref="StopsRules.ShortStintFraction"/> of their
+    /// median are short (one pass, П6, П10); the rest are full. Incomplete stints (start not observed) without such a gap
+    /// are lower bounds (П11 б).
+    /// Ages (П7, П11 з, 07 §13 time line): a_lo since the last stop of any kind (p_U: a visit across a gap, the end of a
+    /// gap in the open stint that is з1 or з2), a_hi since the last ordinary refuel or garage (p_N); through the first
+    /// stint only when its start is known, otherwise NaN. A shorter gap on the track after p_U (з3) gives only
+    /// <see cref="StintAnalysis.ShortGapAgeLo"/>, the a_lo of the "service in the gap" bound.
     /// </summary>
     public static StintAnalysis Analyze(RivalStopsInput input, StopsRules? rules = null)
     {
@@ -421,17 +503,22 @@ public static class StopsModel
         double run = 0;
         bool startObserved = input.FirstStintStartKnown;
         bool afterUnknown = false, caution = false, gap = false, lapsKnown = true;
+        // П11 (з1): the run began at a visit that crossed a gap (car on pit road or in the box at a boundary).
+        bool startAtPitGap = false;
         foreach (var s in stints)
         {
             if (s.PartialStart)
             {
                 // A new observation begins (late join, return after a gap): the laps before are not this run.
-                run = 0; startObserved = false; afterUnknown = false; caution = false; gap = false; lapsKnown = true;
+                run = 0; startObserved = false; afterUnknown = false; caution = false; gap = startAtPitGap; lapsKnown = true;
             }
             if (!double.IsFinite(s.Laps) || s.Laps < 0) lapsKnown = false;
             else run += s.Laps;
             if (s.CautionLaps > 0) caution = true;
             if (IsLongGap(s.GapSeconds, lane)) gap = true;
+            // П11 (з1): ends at a visit across a gap of any length — the stint touches the gap, not representative.
+            if (s.EndsAtPitLaneGap) gap = true;
+            startAtPitGap = s.EndsAtPitLaneGap;
 
             var effect = rules.EffectOf(s.End);
             if (effect == StopEffect.NoFuel) continue;
@@ -452,7 +539,8 @@ public static class StopsModel
                 if (!startObserved && !gap && rules.IncompleteStintsBoundCapacity) bounds.Add(run);
             }
 
-            run = 0; caution = false; gap = false; lapsKnown = true; startObserved = true;
+            // The next run starts at this visit: across a gap (з1) it touches that gap too.
+            run = 0; caution = false; gap = s.EndsAtPitLaneGap; lapsKnown = true; startObserved = true;
             afterUnknown = effect is StopEffect.MaybeFuel or StopEffect.Reset;
         }
 
@@ -470,14 +558,46 @@ public static class StopsModel
             else full.Add(c);
         }
 
-        double ageLo = AgeBack(stints, input.FirstStintStartKnown, input.CurrentStintLaps, rules, lane, throughUncertain: false);
-        double ageHi = AgeBack(stints, input.FirstStintStartKnown, input.CurrentStintLaps, rules, lane, throughUncertain: true);
-        bool gapNow = IsLongGap(input.CurrentGapSeconds, lane);
+        double current = input.CurrentStintLaps;
+        double ageLo = AgeBack(stints, input.FirstStintStartKnown, current, rules, lane, AgeWalk.ToAnyStop, out int boundary);
+        double ageHi = AgeBack(stints, input.FirstStintStartKnown, current, rules, lane, AgeWalk.ToRefuel, out _);
+        // a_lo counts from a visit across a gap whose service is still unknown (з1); confirmed afterwards — an ordinary end.
+        bool pitLaneGap = boundary >= 0 && stints[boundary].EndsAtPitLaneGap
+            && rules.EffectOf(stints[boundary].End) == StopEffect.MaybeFuel;
+        double gapSeconds = pitLaneGap ? stints[boundary].EndVisitGapSeconds : double.NaN;
+
+        // The gap in the open stint (П11 з, DL-027): the car state at its boundaries picks the case. The gap of the з1
+        // visit the open stint starts at (HIST-01-f2: exit unseen) also touches the open stint; it is that visit already.
+        double gapNowSeconds = input.CurrentGapSeconds;
+        if (pitLaneGap && !input.CurrentGapAtPitLane && SameGap(gapNowSeconds, stints[boundary].EndVisitGapSeconds)) gapNowSeconds = 0;
+        bool anyGapNow = double.IsNaN(gapNowSeconds) || gapNowSeconds > 0;
+        bool pitGapNow = anyGapNow && input.CurrentGapAtPitLane;            // з1: any length
+        bool gapNow = pitGapNow || IsLongGap(gapNowSeconds, lane);          // з1, з2: a stop of unknown purpose (П7)
+        double since = double.IsFinite(input.LapsSinceCurrentGap) && input.LapsSinceCurrentGap >= 0 ? input.LapsSinceCurrentGap : 0;
         if (gapNow && double.IsFinite(ageHi))
         {
-            // П11 (з): a long gap in the open stint is a stop of unknown purpose; a_lo from its end (unknown → 0, widest).
-            double since = double.IsFinite(input.LapsSinceCurrentGap) && input.LapsSinceCurrentGap >= 0 ? input.LapsSinceCurrentGap : 0;
+            // a_lo from the gap end (unknown → 0, widest). The gap is the reference mark when it is later than p_U.
+            if (!double.IsFinite(ageLo) || since < ageLo - Eps)
+            {
+                pitLaneGap = pitGapNow;
+                gapSeconds = gapNowSeconds;
+            }
             ageLo = double.IsFinite(ageLo) ? Math.Min(ageLo, since) : since;
+        }
+
+        // з3: a gap shorter than Λ_min with the car on the track — not a reference mark of the centre; its end bounds the
+        // "service in the gap" scenario (DL-032). Also a short gap inside an earlier no-fuel stint of the current fuel stint.
+        double shortGapAgeLo = double.NaN;
+        if (rules.ShortGapWidensRange && rules.UncertainStopWidensAge && double.IsFinite(ageLo) && double.IsFinite(ageHi))
+        {
+            double bound = AgeBack(stints, input.FirstStintStartKnown, current, rules, lane, AgeWalk.ToAnyGap, out _);
+            bool shortNow = anyGapNow && !gapNow;
+            if (shortNow) bound = double.IsFinite(bound) ? Math.Min(bound, since) : since;
+            if (double.IsFinite(bound) && bound < ageLo - Eps)
+            {
+                shortGapAgeLo = bound;
+                if (shortNow && since <= bound + Eps) gapSeconds = gapNowSeconds;
+            }
         }
         if (!rules.UncertainStopWidensAge) ageLo = ageHi;
         return new StintAnalysis
@@ -489,27 +609,57 @@ public static class StopsModel
             AgeLo = ageLo,
             AgeHi = ageHi,
             GapInCurrentStint = gapNow,
+            PitLaneGap = pitLaneGap,
+            ShortGapAgeLo = shortGapAgeLo,
+            GapSeconds = gapSeconds,
         };
     }
 
-    /// <summary>Laps back from now to the last stint end that resets the age (П7, П11 з).</summary>
-    private static double AgeBack(IReadOnlyList<CompletedStint> stints, bool firstStintStartKnown, double current, StopsRules rules,
-        double lane, bool throughUncertain)
+    /// <summary>Two gap lengths of the same gap period: equal, or both of unknown length.</summary>
+    private static bool SameGap(double a, double b) =>
+        (double.IsNaN(a) && double.IsNaN(b)) || (double.IsFinite(a) && double.IsFinite(b) && a > 0 && Math.Abs(a - b) < 1e-6);
+
+    /// <summary>Which stint ends stop the walk back from now (П7, П11 з).</summary>
+    private enum AgeWalk : byte
     {
+        /// <summary>a_hi: only an ordinary refuel or a garage visit (through stops of unknown purpose).</summary>
+        ToRefuel,
+        /// <summary>a_lo: any possible refuel, a visit across a gap (з1), a gap not shorter than Λ_min in a no-fuel stint (з2).</summary>
+        ToAnyStop,
+        /// <summary>a_lo of the з3 bound: also a shorter gap with the car on the track in a no-fuel stint.</summary>
+        ToAnyGap,
+    }
+
+    /// <summary>
+    /// Laps back from now to the last stint end that resets the age (П7, П11 з). <paramref name="boundary"/> — index of
+    /// the stint whose end stopped the walk; −1 when the walk reached the first stint or the age is unknown.
+    /// </summary>
+    private static double AgeBack(IReadOnlyList<CompletedStint> stints, bool firstStintStartKnown, double current, StopsRules rules,
+        double lane, AgeWalk walk, out int boundary)
+    {
+        boundary = -1;
         if (!double.IsFinite(current) || current < -Eps) return double.NaN;
         double age = Math.Max(0, current);
+        bool throughUncertain = walk == AgeWalk.ToRefuel;
         for (int i = stints.Count - 1; i >= 0; i--)
         {
             // The end of stints[i] is the boundary just behind the stretch counted so far.
-            var effect = rules.EffectOf(stints[i].End);
+            var s = stints[i];
+            var effect = rules.EffectOf(s.End);
             bool continues = effect == StopEffect.NoFuel || (throughUncertain && effect == StopEffect.MaybeFuel);
-            // П11 (з): a long gap inside a no-fuel stint may hide a stop: a_lo ends there (at its end — the widest).
-            if (continues && !throughUncertain && IsLongGap(stints[i].GapSeconds, lane)) continues = false;
-            if (!continues) return age;
-            if (!double.IsFinite(stints[i].Laps) || stints[i].Laps < 0) return double.NaN;
+            if (continues && !throughUncertain)
+            {
+                // П11 (з2): a gap not shorter than Λ_min inside a no-fuel stint may hide a stop: a_lo ends there (at its
+                // end — the widest). З3: for the bound a shorter gap ends it as well. A visit across a gap (з1) is
+                // Unknown (MaybeFuel) unless reliable data confirmed it, so it already ends a_lo.
+                if (IsLongGap(s.GapSeconds, lane)) continues = false;
+                else if (walk == AgeWalk.ToAnyGap && s.GapSeconds > 0) continues = false;
+            }
+            if (!continues) { boundary = i; return age; }
+            if (!double.IsFinite(s.Laps) || s.Laps < 0) return double.NaN;
             // A stint whose start was not observed: the laps before it are not known.
-            if (stints[i].PartialStart) return double.NaN;
-            age += stints[i].Laps;
+            if (s.PartialStart) return double.NaN;
+            age += s.Laps;
         }
         // Reached the first stint: its start is the race start only when it was seen.
         return firstStintStartKnown ? age : double.NaN;
@@ -523,15 +673,65 @@ public static class StopsModel
     /// Ŝ' = max(Ŝ, a_lo) (П8 only by a_lo) — the fuel left is never negative. П10: n_hi + 1 once when a short stint was
     /// seen. П11 (в): Ŝ_hi widened by the age over the median. Window [P + max(0, Ŝ_lo' − a_hi), P + max(0, Ŝ_hi' − a_lo)]
     /// — never before the current lap. П5: unknown strategy → n_hi unbounded ("?").
+    /// <para>П11 (з), DL-027, DL-032: a gap with the car on pit road or in the box at a boundary (any length, з1) or a gap
+    /// on the track not shorter than Λ_min (з2) is a stop of unknown purpose — a_lo from its end. A shorter gap on the
+    /// track (з3): the centre is computed as without the gap (assumption "без обслуживания в разрыве"), the range is the
+    /// union with the П7 scenario with a_lo from the gap end (<see cref="StopsEstimate.IfServiced"/>): n_lo — the
+    /// smaller, n_hi — the larger, window from the earlier start to the later end. Not a guaranteed physical bound.
+    /// Inputs that carry new reliable data (an observed visit, a confirmed mark, a closed gap) are simply recomputed.</para>
     /// </summary>
     public static StopsEstimate ForRival(RivalStopsInput input, StopsRules? rules = null)
     {
         rules ??= StopsRules.Default;
         var a = Analyze(input, rules);
+        var centre = Estimate(input, rules, a);
+        if (!double.IsFinite(a.ShortGapAgeLo)) return centre;
+
+        // П11 (з3): the "service in the gap" scenario — П7 with a_lo from the gap end.
+        var serviced = Estimate(input, rules, a with { AgeLo = a.ShortGapAgeLo, ShortGapAgeLo = double.NaN });
+        return Union(centre, serviced, a.GapSeconds);
+    }
+
+    /// <summary>
+    /// П11 (з3), DL-032: the range of the centre (no service in the short gap) and of the serviced scenario together; the
+    /// centre values, ages and planned stops stay those of the centre.
+    /// </summary>
+    private static StopsEstimate Union(StopsEstimate centre, StopsEstimate serviced, double gapSeconds)
+    {
+        if (!centre.StopsRemaining.IsKnown || !serviced.StopsRemaining.IsKnown) return centre;
+        var notes = centre.Notes | StopsRuleNotes.ShortGapInCurrentStint | (serviced.Notes & StopsRuleNotes.WindowStartsNow);
+        RangeCell window = centre.PitWindowLaps.IsKnown && serviced.PitWindowLaps.IsKnown
+            ? Widen(centre.PitWindowLaps, serviced.PitWindowLaps)
+            : centre.PitWindowLaps.IsKnown ? centre.PitWindowLaps : serviced.PitWindowLaps;
+        return centre with
+        {
+            StopsRemaining = Widen(centre.StopsRemaining, serviced.StopsRemaining),
+            PitWindowLaps = window,
+            StintCapacity = centre.StintCapacity.IsKnown && serviced.StintCapacity.IsKnown
+                ? Widen(centre.StintCapacity, serviced.StintCapacity)
+                : centre.StintCapacity,
+            Notes = notes,
+            GapSeconds = gapSeconds,
+            IfServiced = serviced,
+        };
+    }
+
+    /// <summary>Lo — the smaller, Hi — the larger of two ranges; the centre and quality of the first.</summary>
+    private static RangeCell Widen(RangeCell centre, RangeCell other) => centre with
+    {
+        Lo = Math.Min(centre.Lo, other.Lo),
+        Hi = Math.Max(centre.Hi, other.Hi),
+        Flags = centre.Flags | (other.Flags & ValueFlags.AtLeast),
+    };
+
+    /// <summary>One scenario of <see cref="ForRival"/> for the ages of <paramref name="a"/>.</summary>
+    private static StopsEstimate Estimate(RivalStopsInput input, StopsRules rules, StintAnalysis a)
+    {
         bool shortSeen = a.ShortStints.Count > 0 && rules.ShortStintWidensRange;
         var notes = StopsRuleNotes.None;
         if (a.Excluded.Count > 0) notes |= StopsRuleNotes.StintsExcluded;
         if (a.GapInCurrentStint) notes |= StopsRuleNotes.GapInCurrentStint;
+        if (a.PitLaneGap) notes |= StopsRuleNotes.PitLaneGap;
 
         IReadOnlyList<double> caps = Array.Empty<double>();
         var basis = StopsBasis.None;
@@ -543,6 +743,7 @@ public static class StopsModel
         {
             AgeLo = a.AgeLo, AgeHi = a.AgeHi, ShortStintSeen = shortSeen, ShortStints = a.ShortStints,
             ExcludedStints = a.Excluded, StintsUsed = a.FullStints.Count, StintsCompleted = input.Stints.Count,
+            GapSeconds = a.GapInCurrentStint || a.PitLaneGap ? a.GapSeconds : double.NaN,
         };
         if (basis == StopsBasis.None) return known with { Notes = notes };
         notes |= basis switch
@@ -715,16 +916,37 @@ public static class StopsModel
         else if ((notes & StopsRuleNotes.SameModelCapacity) != 0)
             lines.Add(new(StopsRule.P5, $"{car}: своих стинтов нет — длина стинта по машинам той же модели (оценка слабая)"));
 
+        bool pitGap = (notes & StopsRuleNotes.PitLaneGap) != 0;
+        bool shortGap = (notes & StopsRuleNotes.ShortGapInCurrentStint) != 0;
+        string gapLength = double.IsFinite(e.GapSeconds) && e.GapSeconds > 0 ? $"{F(e.GapSeconds)} с" : "длина неизвестна";
+
         if ((notes & (StopsRuleNotes.UnknownStop | StopsRuleNotes.GapInCurrentStint)) != 0 && n.IsKnown)
             lines.Add(new(StopsRule.P7,
-                $"{car}: после последней обычной остановки было {((notes & StopsRuleNotes.GapInCurrentStint) != 0 ? "время без данных" : "стоянка неизвестного назначения")}. " +
+                $"{car}: после последней обычной остановки {(pitGap ? "въезд или выезд из боксов пришёлся на разрыв данных" : (notes & StopsRuleNotes.GapInCurrentStint) != 0 ? "было время без данных" : "была стоянка неизвестного назначения")}. " +
                 $"Центр — без подтверждённой заправки (допущение): {F(n.Mid)}; если заправили полностью — {F(n.Lo)}"));
 
-        if ((notes & StopsRuleNotes.GapInCurrentStint) != 0)
-            lines.Add(new(StopsRule.P11z, $"{car}: разрыв данных в текущем стинте мог скрыть остановку — возраст стинта {F(e.AgeLo)}–{F(e.AgeHi)} кругов"));
+        // П11 (з): one line, the case by the car state at the gap boundaries (DL-027); з3 — the assumption and the union (DL-032).
+        var gapParts = new List<string>();
+        if (pitGap)
+            gapParts.Add($"{car}: стоял в боксе или на пит-лейне, когда пропали данные ({gapLength}), — въезд или выезд не наблюдался, сервис неизвестен");
+        else if ((notes & StopsRuleNotes.GapInCurrentStint) != 0)
+            gapParts.Add($"{car}: разрыв данных в текущем стинте ({gapLength}) мог скрыть остановку — возраст стинта {F(e.AgeLo)}–{F(e.AgeHi)} кругов");
+        if (shortGap && e.IfServiced is { } sv && n.IsKnown)
+        {
+            string window = sv.PitWindowLaps.IsKnown ? $", окно до круга {F(sv.PitWindowLaps.Hi)}" : "";
+            string upTo = double.IsPositiveInfinity(sv.StopsRemaining.Hi) ? "?" : F(sv.StopsRemaining.Hi);
+            string who = gapParts.Count == 0 ? car + ": " : "";
+            string seconds = double.IsFinite(e.GapSeconds) && e.GapSeconds > 0 ? F(e.GapSeconds) + " с " : "";
+            gapParts.Add($"{who}разрыв данных {seconds}на трассе — обслуживание в нём не наблюдалось. " +
+                $"Центр — без обслуживания (допущение): {F(n.Mid)}; если в разрыве был сервис — до {upTo}{window}. " +
+                "Диапазон — оценка, не гарантированная граница");
+        }
+        if (gapParts.Count > 0) lines.Add(new(StopsRule.P11z, string.Join("; ", gapParts)));
 
         if ((notes & StopsRuleNotes.CapacityGrewWithAge) != 0 && e.StintCapacity.IsKnown)
-            lines.Add(new(StopsRule.P8, $"{car}: уже {F(e.AgeLo)} кругов без остановки — вместимость не меньше {F(e.StintCapacity.Lo)}"));
+            lines.Add(new(StopsRule.P8, shortGap
+                ? $"{car}: уже {F(e.AgeLo)} кругов без остановки, если в разрыве не было обслуживания (допущение), — вместимость не меньше {F(e.AgeLo)}"
+                : $"{car}: уже {F(e.AgeLo)} кругов без остановки — вместимость не меньше {F(e.StintCapacity.Lo)}"));
 
         if ((notes & StopsRuleNotes.ShortStintUpperBound) != 0 && e.ShortStints.Count > 0)
             lines.Add(new(StopsRule.P10, $"{car}: был стинт {F(e.ShortStints[0])} кругов, причина неизвестна. Верхняя граница остановок +1 (с запасом), окно не сдвинуто"));
