@@ -31,6 +31,22 @@ public sealed class RecordingLimits
     public Func<string, long>? FreeSpaceProbe { get; init; }
     /// <summary>Called by the recorder thread before each queued item is written (tests simulate a slow disk).</summary>
     internal Action? OnWriterItem { get; init; }
+    /// <summary>Called by the recorder thread at each <see cref="RecorderStep"/> (tests inject faults): an exception
+    /// thrown here is handled exactly like the same exception thrown by the file at that point.</summary>
+    internal Action<RecorderStep>? OnWriterStep { get; init; }
+}
+
+/// <summary>Points of the recorder thread where tests inject a write failure (<see cref="RecordingLimits.OnWriterStep"/>).</summary>
+internal enum RecorderStep
+{
+    /// <summary>Before a queued item (layout, SessionInfo, frame) is written.</summary>
+    Item,
+    /// <summary>Before the gap record of the frames dropped after the last written frame (the last file only).</summary>
+    FinalGap,
+    /// <summary>Before the end marker is written and the file is closed and renamed.</summary>
+    EndMarker,
+    /// <summary>Before the metadata file is written.</summary>
+    Metadata
 }
 
 public enum RecorderState
@@ -63,6 +79,12 @@ public sealed record RecordingStatus(
 /// <item>when the disk cannot keep up and the queue is full, frames are dropped, counted
 /// (<see cref="DroppedFrames"/>) and marked in the file with a gap record — the overlay always wins over the
 /// recording;</item>
+/// <item>every accepted frame is accounted for: <see cref="FramesReceived"/> = <see cref="FramesWritten"/> +
+/// <see cref="DroppedFrames"/> once the recorder thread has ended. Frames still queued when the writer stops (a limit,
+/// a write error) count as dropped. A finished file describes all its losses itself: frames dropped after its last
+/// written frame get a gap record right before the end marker (docs/race-control/results/recorder-integrity.md);</item>
+/// <item>a file is complete (end marker, <see cref="RecordingMeta.Complete"/>) only when it was finished normally and
+/// its final gap record was written; after a write error it is kept without the end marker and marked incomplete;</item>
 /// <item>a file is written as ".part" and renamed when finished; a ".part" left behind by a crash is recovered at
 /// the next start (<see cref="RecordingCatalog.RecoverIncomplete"/>);</item>
 /// <item>long sessions continue in further files (<see cref="RecordingLimits.MaxSegmentBytes"/>,
@@ -86,6 +108,8 @@ public sealed class TelemetryRecorder : IDisposable
         public int Length;
         public int DroppedBefore;
         public long Bytes;
+        /// <summary>The frame reached the file writer (writer thread only).</summary>
+        public bool Written;
     }
 
     private static readonly Regex TrackRegex = new(@"^\s*TrackDisplayName:\s*(.+?)\s*$", RegexOptions.Multiline | RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(200));
@@ -109,8 +133,10 @@ public sealed class TelemetryRecorder : IDisposable
     // Producer side (telemetry thread only)
     private VarLayout? _sentLayout;
     private int _sentYamlVersion = int.MinValue;
-    private int _pendingDrops;
     private double _lastWarnDrop = double.NegativeInfinity;
+    // Drops not yet attached to a queued frame. Guarded by _lock (like the drop counter): once the writer has set
+    // _writerDone no frame can be dropped any more, so the final gap record sees every drop.
+    private int _pendingDrops;
 
     // Status (written by the writer thread, read by anyone)
     private volatile RecorderState _state = RecorderState.Starting;
@@ -118,7 +144,7 @@ public sealed class TelemetryRecorder : IDisposable
     private volatile string _currentPath;
     private volatile bool _lowDisk;
     private volatile int _segment = 1;
-    private long _bytesFinished, _bytesCurrent, _frames, _dropped;
+    private long _bytesFinished, _bytesCurrent, _frames, _dropped, _received;
     private long _durationTicks; // seconds × 1e6, for atomic reads
     private readonly List<string> _finishedFiles = new();
     private string _track = "";
@@ -156,7 +182,14 @@ public sealed class TelemetryRecorder : IDisposable
     public RecorderState State => _state;
     /// <summary>Final path of the file being written (or the last one written).</summary>
     public string Path => _currentPath;
+    /// <summary>Frames <see cref="Write"/> accepted: queued or dropped. A frame offered after <see cref="Stop"/> (or after
+    /// the recorder stopped itself) is refused and not counted. Once the recorder thread has ended,
+    /// <c>FramesReceived == FramesWritten + DroppedFrames</c>.</summary>
+    public long FramesReceived => Interlocked.Read(ref _received);
+    /// <summary>Frames handed to the file (in the file once it is finished normally).</summary>
     public long FramesWritten => Interlocked.Read(ref _frames);
+    /// <summary>Accepted frames that are not in the recording: dropped because the queue was full, still queued when the
+    /// writer stopped, or lost to a write error.</summary>
     public long DroppedFrames => Interlocked.Read(ref _dropped);
     public long BytesWritten => Interlocked.Read(ref _bytesFinished) + Interlocked.Read(ref _bytesCurrent);
     public double DurationSeconds => Interlocked.Read(ref _durationTicks) / 1e6;
@@ -193,7 +226,7 @@ public sealed class TelemetryRecorder : IDisposable
             int r = Enqueue(new Item { Kind = RecordingFormat.KindLayout, Layout = frame.Layout, Bytes = 64L * frame.Layout.Vars.Count }, isFrame: false);
             if (r <= 0)
             {
-                if (r == 0) Drop();
+                if (r == 0) WarnDropped();
                 return;
             }
             _sentLayout = frame.Layout;
@@ -206,7 +239,7 @@ public sealed class TelemetryRecorder : IDisposable
                 int r = Enqueue(new Item { Kind = RecordingFormat.KindYaml, YamlVersion = sessionInfoVersion, Yaml = yaml, Bytes = 2L * yaml.Length }, isFrame: false);
                 if (r <= 0)
                 {
-                    if (r == 0) Drop();
+                    if (r == 0) WarnDropped();
                     return;
                 }
                 _sentYamlVersion = sessionInfoVersion;
@@ -218,20 +251,23 @@ public sealed class TelemetryRecorder : IDisposable
         System.Buffer.BlockCopy(frame.Buffer, 0, data, 0, len);
         var item = new Item
         {
-            Kind = RecordingFormat.KindFrame, Tick = frame.Tick, Seconds = secs, Data = data, Length = len,
-            DroppedBefore = _pendingDrops, Bytes = len
+            Kind = RecordingFormat.KindFrame, Tick = frame.Tick, Seconds = secs, Data = data, Length = len, Bytes = len
         };
         int added = Enqueue(item, isFrame: true);
         if (added <= 0)
         {
             ArrayPool<byte>.Shared.Return(data);
-            if (added == 0) Drop();
-            return;
+            if (added == 0) WarnDropped();
         }
-        _pendingDrops = 0;
     }
 
-    /// <returns>1 queued, 0 queue full (the caller drops the frame), -1 the recorder is closing.</returns>
+    /// <summary>
+    /// Queues one item of the frame being written. When the item does not fit (and <see cref="RecordingLimits.BlockWhenFull"/>
+    /// is off) the frame is dropped and counted here, under the lock: the writer sets <c>_writerDone</c> under the same
+    /// lock before it writes the final gap record, so no drop can happen after that record.
+    /// </summary>
+    /// <returns>1 queued, 0 queue full (the frame was dropped and counted), -1 the recorder is closing (the frame is
+    /// refused: neither received nor dropped).</returns>
     private int Enqueue(Item item, bool isFrame)
     {
         lock (_lock)
@@ -242,21 +278,32 @@ public sealed class TelemetryRecorder : IDisposable
                 bool fits = (!isFrame || _queuedFrames < _limits.QueueFrames)
                             && (_queuedBytes + item.Bytes <= _limits.QueueBytes || _queue.Count == 0);
                 if (fits) break;
-                if (!_limits.BlockWhenFull) return 0;
+                if (!_limits.BlockWhenFull)
+                {
+                    _pendingDrops++;
+                    Interlocked.Increment(ref _received);
+                    Interlocked.Increment(ref _dropped);
+                    return 0;
+                }
                 Monitor.Wait(_lock, 100);
             }
+            if (isFrame)
+            {
+                item.DroppedBefore = _pendingDrops; // written as a gap record right before this frame
+                _pendingDrops = 0;
+                _queuedFrames++;
+                Interlocked.Increment(ref _received);
+            }
             _queue.Enqueue(item);
-            if (isFrame) _queuedFrames++;
             _queuedBytes += item.Bytes;
             Monitor.PulseAll(_lock);
             return 1;
         }
     }
 
-    private void Drop()
+    /// <summary>Rate-limited warning after a drop (telemetry thread; the drop itself was counted in <see cref="Enqueue"/>).</summary>
+    private void WarnDropped()
     {
-        _pendingDrops++;
-        Interlocked.Increment(ref _dropped);
         double now = _clock.Elapsed.TotalSeconds;
         if (now - _lastWarnDrop > 30)
         {
@@ -280,6 +327,25 @@ public sealed class TelemetryRecorder : IDisposable
 
     /// <summary>Waits for the recorder thread to finish the file. True when it finished in time.</summary>
     public bool WaitForExit(TimeSpan timeout) => _done.Wait(timeout);
+
+    /// <summary>
+    /// Waits until the recorder thread has taken every queued item (or has ended). Tests pace their writes with it
+    /// instead of sleeping; the app never calls it. False when <paramref name="timeout"/> passed first.
+    /// </summary>
+    internal bool WaitForQueueDrained(TimeSpan timeout)
+    {
+        var sw = Stopwatch.StartNew();
+        lock (_lock)
+        {
+            while (_queue.Count > 0)
+            {
+                var left = timeout - sw.Elapsed;
+                if (left <= TimeSpan.Zero) return false;
+                Monitor.Wait(_lock, left); // Take and the writer's exit pulse
+            }
+            return true;
+        }
+    }
 
     /// <summary>Stops and waits (bounded) until the file is finished.</summary>
     public void Dispose()
@@ -344,13 +410,18 @@ public sealed class TelemetryRecorder : IDisposable
                 var item = Take();
                 if (item != null)
                 {
+                    bool done = false;
                     try
                     {
                         _limits.OnWriterItem?.Invoke();
+                        _limits.OnWriterStep?.Invoke(RecorderStep.Item);
                         file = WriteItem(file, item);
+                        done = true;
                     }
                     finally
                     {
+                        // A frame taken from the queue but not written (write error) is lost: it counts as dropped
+                        if (!done && item.Kind == RecordingFormat.KindFrame && !item.Written) Interlocked.Increment(ref _dropped);
                         if (item.Data != null) ArrayPool<byte>.Shared.Return(item.Data);
                     }
                 }
@@ -389,15 +460,25 @@ public sealed class TelemetryRecorder : IDisposable
             List<Item> leftover;
             lock (_lock)
             {
-                _writerDone = true;
+                _writerDone = true; // from here on Write neither queues nor drops: the drop counter is final
                 leftover = new List<Item>(_queue);
                 _queue.Clear();
                 _queuedFrames = 0;
                 _queuedBytes = 0;
                 Monitor.PulseAll(_lock);
             }
+            int lost = 0;
             foreach (var it in leftover)
+            {
+                if (it.Kind == RecordingFormat.KindFrame) lost++;
                 if (it.Data != null) ArrayPool<byte>.Shared.Return(it.Data);
+            }
+            if (lost > 0)
+            {
+                // Still queued when the writer stopped (a limit, a write error): not recorded, so dropped
+                Interlocked.Add(ref _dropped, lost);
+                Log.Warn("Recorder", $"{lost} queued frames were not recorded ({endReason}); counted as dropped");
+            }
 
             if (file != null) FinishSegment(file, endReason, failed);
             if (_state is RecorderState.Starting or RecorderState.Recording or RecorderState.Stopping)
@@ -432,6 +513,7 @@ public sealed class TelemetryRecorder : IDisposable
                     _gapsWritten += item.DroppedBefore;
                 }
                 file.WriteFrame(item.Tick, item.Seconds, item.Data.AsSpan(0, item.Length));
+                item.Written = true;
                 if (double.IsNaN(_firstSeconds)) _firstSeconds = item.Seconds;
                 Interlocked.Increment(ref _frames);
                 Interlocked.Exchange(ref _bytesCurrent, file.CompressedBytes);
@@ -461,6 +543,14 @@ public sealed class TelemetryRecorder : IDisposable
         return next;
     }
 
+    /// <summary>
+    /// Finishes one file. The last file of a recording first gets a gap record for the frames dropped after its last
+    /// written frame (<see cref="DroppedFrames"/> − gaps already written), so the file itself accounts for every loss;
+    /// only then the end marker. After a write error (<paramref name="failed"/>) nothing more is written into the file —
+    /// the compressed stream may be broken at an unknown point — and it is kept without the end marker. If the final
+    /// gap record or the end marker cannot be written, the file is kept incomplete too: it is never marked complete
+    /// while its own accounting is short.
+    /// </summary>
     private void FinishSegment(RecordingFileWriter file, string reason, bool failed)
     {
         try
@@ -470,16 +560,66 @@ public sealed class TelemetryRecorder : IDisposable
                 file.Abort(); // header only: nothing worth keeping
                 return;
             }
-            string path = failed ? file.FinishIncomplete() : file.Finish();
+            bool last = failed || !reason.StartsWith("file size", StringComparison.Ordinal);
+            bool complete = !failed;
+            if (last && complete)
+            {
+                long trailing = DroppedFrames - _gapsWritten;
+                if (trailing > 0)
+                {
+                    try
+                    {
+                        _limits.OnWriterStep?.Invoke(RecorderStep.FinalGap);
+                        while (trailing > 0)
+                        {
+                            int n = (int)Math.Min(trailing, int.MaxValue);
+                            file.WriteGap(n);
+                            _gapsWritten += n;
+                            trailing -= n;
+                        }
+                    }
+                    catch (Exception ex) when (IsWriteFailure(ex))
+                    {
+                        complete = false;
+                        reason = "write error: the final gap record could not be written: " + ex.Message;
+                        MarkFailed(reason, ex);
+                    }
+                }
+            }
+
+            string path;
+            if (complete)
+            {
+                bool finishStarted = false;
+                try
+                {
+                    _limits.OnWriterStep?.Invoke(RecorderStep.EndMarker);
+                    finishStarted = true;
+                    path = file.Finish();
+                }
+                catch (Exception ex) when (IsWriteFailure(ex) && !finishStarted)
+                {
+                    // Nothing of the end marker reached the file: keep what is there, without the marker. (A failure
+                    // inside Finish goes to the outer handler: the ".part" stays and is recovered as incomplete.)
+                    complete = false;
+                    reason = "write error: the recording could not be finished: " + ex.Message;
+                    MarkFailed(reason, ex);
+                    path = file.FinishIncomplete();
+                }
+            }
+            else
+            {
+                path = file.FinishIncomplete();
+            }
             Interlocked.Add(ref _bytesFinished, file.CompressedBytes);
             Interlocked.Exchange(ref _bytesCurrent, 0);
             _currentPath = path;
             lock (_finishedFiles) _finishedFiles.Add(path);
-            bool last = failed || !reason.StartsWith("file size", StringComparison.Ordinal);
             long dropped = file.GapFrames;
-            if (last) dropped += Math.Max(0, DroppedFrames - _gapsWritten); // dropped after the last written frame
+            if (last) dropped += Math.Max(0, DroppedFrames - _gapsWritten); // not in the file: only when it is incomplete
             try
             {
+                _limits.OnWriterStep?.Invoke(RecorderStep.Metadata);
                 new RecordingMeta
                 {
                     FormatVersion = RecordingFormat.Version,
@@ -489,14 +629,16 @@ public sealed class TelemetryRecorder : IDisposable
                     Frames = file.Frames,
                     DroppedFrames = dropped,
                     Segment = _segment,
-                    Complete = !failed,
+                    Complete = complete,
                     EndReason = reason,
                     Track = _track
                 }.Write(path);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
-                Log.Warn("Recorder", "Recording metadata not written (the recording itself is fine): " + ex.Message);
+                // Without metadata the catalog shows the file as "no description", never as complete; a complete file
+                // still holds its whole accounting (frames + gap records + end marker), which a scan reads back
+                Log.Warn("Recorder", $"Recording metadata not written (the recording itself is {(complete ? "complete" : "incomplete")}): " + ex.Message);
             }
             Log.Info("Recorder", $"Recording finished ({reason}): {path}, {file.Frames} frames");
         }
@@ -507,6 +649,16 @@ public sealed class TelemetryRecorder : IDisposable
             _reason = "the file could not be finished: " + ex.Message;
             _state = RecorderState.Failed;
         }
+    }
+
+    private static bool IsWriteFailure(Exception ex) =>
+        ex is IOException or UnauthorizedAccessException or ObjectDisposedException or InvalidDataException or NotSupportedException;
+
+    private void MarkFailed(string reason, Exception ex)
+    {
+        Log.Error("Recorder", "Recording failed: " + reason, ex);
+        _reason = reason;
+        _state = RecorderState.Failed;
     }
 
     private bool CheckFreeSpace()

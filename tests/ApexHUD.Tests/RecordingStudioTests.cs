@@ -97,12 +97,24 @@ public class RecorderTests
     [Fact]
     public void A_slow_disk_costs_recorded_frames_never_overlay_time_and_the_gaps_are_marked()
     {
+        // RPL-05 (DL-029): synchronized by events instead of sleeping — the writer stands on an item it took
+        // ("writerStalled") while the disk is stalled, and each write after recovery waits until the queue is drained.
+        // Why each change, and what PERF-06 found: docs/race-control/results/recorder-integrity.md §4.
         using var tmp = new TempDir();
         string path = tmp.File("slow.ahtel");
         using var gate = new ManualResetEventSlim(false);
+        using var writerStalled = new ManualResetEventSlim(false);
         var layout = RecUtil.SmallLayout();
         var frame = new TelemetryFrame(layout);
-        var rec = TelemetryRecorder.CreateAt(path, new RecordingLimits { QueueFrames = 4, OnWriterItem = () => gate.Wait(TimeSpan.FromSeconds(10)) });
+        var rec = TelemetryRecorder.CreateAt(path, new RecordingLimits
+        {
+            QueueFrames = 4,
+            OnWriterItem = () =>
+            {
+                writerStalled.Set();
+                gate.Wait(TimeSpan.FromSeconds(10));
+            }
+        });
 
         // Disk stalled: Write must return at once every time; frames beyond the queue are dropped and counted
         var sw = Stopwatch.StartNew();
@@ -113,20 +125,29 @@ public class RecorderTests
             var t0 = sw.Elapsed.TotalMilliseconds;
             rec.Write(frame, 1, () => "WeekendInfo:\n TrackDisplayName: Test Track\n", i / 60.0);
             worst = Math.Max(worst, sw.Elapsed.TotalMilliseconds - t0);
+            // Liveness limit, not part of any assertion: the writer has taken the first item and stands on the stalled disk
+            if (i == 0) Assert.True(writerStalled.Wait(TimeSpan.FromSeconds(10)), "the recorder thread did not take the first item within 10 s");
         }
         Assert.True(worst < 50, $"Write blocked for {worst:0.0} ms while the disk was stalled");
         long dropped = rec.DroppedFrames;
         Assert.InRange(dropped, 50 - 6, 50 - 3); // 4 queued (+1 already taken by the stalled writer, + layout/yaml items)
+        Assert.Equal(46, dropped); // the writer stands on the layout item, the queue holds 4 frames: 50 − 4
 
         gate.Set(); // disk recovers
         for (int i = 50; i < 100; i++)
         {
+            // At most 4 frames (the queue size) between two waits for an empty queue (liveness limit 10 s), so no frame
+            // is dropped here
+            if ((i - 50) % 4 == 0)
+                Assert.True(rec.WaitForQueueDrained(TimeSpan.FromSeconds(10)), "the recorder thread did not drain the queue within 10 s");
             frame.Write("SessionTime", i / 60.0);
             rec.Write(frame, 1, () => "", i / 60.0);
-            Thread.Sleep(1);
         }
         rec.Dispose();
         Assert.Equal(RecorderState.Stopped, rec.State);
+        Assert.Equal(100, rec.FramesReceived); // received = written + dropped
+        Assert.Equal(100, rec.FramesWritten + rec.DroppedFrames);
+        Assert.Equal(46, rec.DroppedFrames);
 
         var meta = RecordingCatalog.Scan(path);
         Assert.NotNull(meta);
