@@ -498,7 +498,8 @@ public class ExtractionTests
     [Fact]
     public void FrameBufferOverflow_IsCounted_AndBecomesAChannelOverflowGap()
     {
-        // A buffer of 4 drafts: the first frame of SC-11 has RaceSessionStarted + 10 EntryRegistered + flags
+        // A buffer of 4 drafts: the first frame of SC-11 has RaceSessionStarted + 10 EntryRegistered + OwnEntryAssigned{Auto}
+        // of the player's car 1 (DL-040) + flags
         var sim = EnduranceScenarios.Get("SC-11").Create();
         var builder = new SnapshotBuilder(eventBufferCapacity: 4);
         var opt = new BuildOptions { HeavyIntervalFrames = 4, EmitRaceEvents = true };
@@ -509,7 +510,7 @@ public class ExtractionTests
 
         var buf = builder.Events;
         Assert.Equal(4, buf.Count);
-        Assert.Equal(1 + 10 + 1 - 4, buf.OverflowCount); // 12 drafts by hand, 4 kept
+        Assert.Equal(1 + 10 + 1 + 1 - 4, buf.OverflowCount); // 13 drafts by hand, 4 kept
         Assert.Equal(buf.OverflowCount, builder.RaceEventOverflowTotal);
         double t = sim.Time;
         Assert.Equal(t, buf.OverflowFromSessionTime, 1e-6);
@@ -525,14 +526,38 @@ public class ExtractionTests
         Assert.Equal(RaceEventKind.TelemetryGapDetected, marker.Kind);
         var gp = marker.PayloadAs<TelemetryGapPayload>();
         Assert.Equal(GapReason.ChannelOverflow, gp.Reason);
-        Assert.Equal((ulong)(1 + 10 + 1 - 4), gp.Dropped);
+        Assert.Equal((ulong)(1 + 10 + 1 + 1 - 4), gp.Dropped);
 
         // Next frame: the counter keeps the total, the buffer starts empty
         sim.Step();
         builder.UpdateSessionInfo(sim.SessionInfoVersion, () => sim.Yaml);
         builder.Build(sim.Frame, opt);
         Assert.Equal(0, builder.Events.OverflowCount);
-        Assert.Equal(8, builder.RaceEventOverflowTotal);
+        Assert.Equal(9, builder.RaceEventOverflowTotal);
+    }
+
+    [Fact]
+    public void OwnEntryAuto_DroppedByAFullFrameBuffer_IsWrittenOnTheNextFrame_AndStillOnlyOnce()
+    {
+        // SC-11, player car 1, a buffer of 4 drafts: the first frame keeps its first 4 drafts, so OwnEntryAssigned{Auto}
+        // (written after RaceSessionStarted and the 10 registrations, see above) is dropped and counted. It must not be lost
+        // for the timeline: the extractor writes it on the next frame, and never a second time.
+        var sim = EnduranceScenarios.Get("SC-11").Create();
+        var builder = new SnapshotBuilder(eventBufferCapacity: 4);
+        var opt = new BuildOptions { HeavyIntervalFrames = 4, EmitRaceEvents = true };
+        var perFrame = new List<List<RaceEventDraft>>();
+        for (int k = 0; k < 600; k++)
+        {
+            sim.Step();
+            builder.UpdateSessionInfo(sim.SessionInfoVersion, () => sim.Yaml);
+            builder.Build(sim.Frame, opt);
+            perFrame.Add(builder.Events.Items.ToArray().ToList());
+            if (k == 0) Assert.Equal(1 + 10 + 1 + 1 - 4, builder.Events.OverflowCount); // the Auto was among the dropped
+        }
+        Assert.DoesNotContain(perFrame[0], e => e.Kind == RaceEventKind.OwnEntryAssigned);
+        var auto = Assert.Single(perFrame[1], e => e.Kind == RaceEventKind.OwnEntryAssigned);
+        AssertAuto(in auto, 1);
+        Assert.Single(perFrame.SelectMany(f => f), e => e.Kind == RaceEventKind.OwnEntryAssigned);
     }
 
     // ------------------------------------------------------------------ T-EXT-08: switched off = v1.4.0; switched on = 0 B without events
@@ -636,5 +661,233 @@ public class ExtractionTests
         Assert.True(quiet > 2000, $"{quiet} quiet frames");
         Assert.True(heavy > 700, $"{heavy} heavy ticks");
         Assert.True(maxHeavyExtra <= 8192, $"LiveRaceSample tick: {maxHeavyExtra} B (B-02: ≤ 8 KB)");
+    }
+
+    // ------------------------------------------------------------------ our team (05 §3.2, DL-040, DL-041)
+    // OwnTeam = OwnEntryId, PlayerCar = PlayerCarIdx (DriverInfo.DriverCarIdx), CameraCar = CameraCarIdx (read only),
+    // SelectedTeam = SelectedEntryId (UI). Only OwnEntryId ← PlayerCarIdx (once per timeline, real participant) is derived here.
+
+    private static void AssertAuto(in RaceEventDraft d, int carIdx)
+    {
+        Assert.Equal(RaceEventKind.OwnEntryAssigned, d.Kind);
+        Assert.Equal(carIdx, d.Header.CarIdx);
+        Assert.Equal(-1, d.Header.EntryId); // the slot is resolved by the history thread (05 §3.1)
+        var p = d.PayloadAs<OwnEntryAssignedPayload>();
+        Assert.Equal(OwnEntrySource.Auto, p.Source);
+        Assert.Equal(-1, p.PreviousEntryId);
+        Assert.Equal(ValueOrigin.Computed, d.Header.Origin);
+        Assert.Equal(EventQuality.Inferred, d.Header.Quality);
+        Assert.Null(d.Attachment);
+    }
+
+    /// <summary>
+    /// Hand-built frames (<see cref="ApexHUD.Tests.Support.ManualRace"/>): every car in the world on lap 1 (no crossings);
+    /// <paramref name="camera"/> gives CamCarIdx of frame k; optionally every frame is built twice (duplicate tick).
+    /// </summary>
+    private static List<RaceEventDraft> RunManual(ApexHUD.Tests.Support.ManualRace m, int frames, Func<int, int> camera,
+        bool duplicateTicks = false, Func<int, bool>? inWorld = null, Action<int>? before = null)
+    {
+        m.Options.EmitRaceEvents = true;
+        var events = new List<RaceEventDraft>();
+        for (int k = 0; k < frames; k++)
+        {
+            before?.Invoke(k);
+            int cam = camera(k);
+            int frame = k;
+            m.Step(10 + k / 60.0, i => inWorld is null || inWorld(i) ? 1.05 + 0.05 * i + frame / 6000.0 : (double?)null,
+                extra: f => f.Write("CamCarIdx", cam));
+            foreach (var d in m.Builder.Events.Items) events.Add(d);
+            if (!duplicateTicks) continue;
+            m.Builder.Build(m.Frame, m.Options); // the same tick again
+            foreach (var d in m.Builder.Events.Items) events.Add(d);
+        }
+        return events;
+    }
+
+    [Fact]
+    public void OwnEntryAuto_IsWrittenForPlayerCarIdx_NotForTheCamera_EvenWhenTheCameraIsOnAnotherCarFromTheFirstFrame()
+    {
+        // Player in car 1 (DriverCarIdx 1, PlayerCarIdx 1); the camera shows car 2 from the very first frame
+        var m = new ApexHUD.Tests.Support.ManualRace(new(1), new(2), new(3)) { PlayerIdx = 1 };
+        m.Rebuild();
+        var events = RunManual(m, 120, _ => 2);
+
+        var own = events.Where(e => e.Kind == RaceEventKind.OwnEntryAssigned).ToList();
+        var d = Assert.Single(own);
+        AssertAuto(in d, 1);
+        // Written in the first frame, after the registration of its slot and of the whole roster
+        int at = events.IndexOf(d);
+        Assert.Equal(RaceEventKind.RaceSessionStarted, events[0].Kind);
+        Assert.Equal(events[0].Header.SessionTime, d.Header.SessionTime);
+        Assert.Equal(new[] { 1, 2, 3 }, events.Take(at).Where(e => e.Kind == RaceEventKind.EntryRegistered).Select(e => e.Header.CarIdx).ToArray());
+        Assert.Equal(2, m.Builder.LiveSample!.CameraCarIdx); // the camera really was elsewhere
+        Assert.Equal(1, m.Builder.LiveSample.PlayerCarIdx);
+    }
+
+    [Fact]
+    public void OwnEntryAuto_CameraChangesAndRepeatedFrames_DoNotWriteASecondOne()
+    {
+        var m = new ApexHUD.Tests.Support.ManualRace(new(1), new(2), new(3), new(4)) { PlayerIdx = 3 };
+        m.Rebuild();
+        // The camera moves every 10 frames over all four cars (also onto the player's car and away again); every
+        // frame is built twice (duplicate tick)
+        var events = RunManual(m, 600, k => 1 + (k / 10) % 4, duplicateTicks: true);
+        var d = Assert.Single(events, e => e.Kind == RaceEventKind.OwnEntryAssigned);
+        AssertAuto(in d, 3);
+    }
+
+    [Fact]
+    public void OwnEntryAuto_WaitsUntilThePlayersSlotIsRegistered()
+    {
+        // DriverCarIdx 3 is not in the roster at first (the row comes with a later SessionInfo version)
+        var m = new ApexHUD.Tests.Support.ManualRace(new(1), new(2)) { PlayerIdx = 3 };
+        m.Rebuild();
+        var events = RunManual(m, 240, _ => 1, before: k =>
+        {
+            if (k != 120) return;
+            m.Drivers.Add(new(3));
+            m.Rebuild();
+        });
+        var d = Assert.Single(events, e => e.Kind == RaceEventKind.OwnEntryAssigned);
+        AssertAuto(in d, 3);
+        var reg3 = Assert.Single(events, e => e.Kind == RaceEventKind.EntryRegistered && e.Header.CarIdx == 3);
+        Assert.True(events.IndexOf(reg3) < events.IndexOf(d), "the slot is registered before our team is assigned");
+        Assert.True(d.Header.SessionTime >= 10 + 120 / 60.0 - 1e-9, $"at {d.Header.SessionTime}");
+    }
+
+    [Fact]
+    public void OwnEntryAuto_IsNotWritten_WhenThePlayerIsThePaceCar()
+    {
+        var m = new ApexHUD.Tests.Support.ManualRace(new(0, IsPaceCar: true), new(1), new(2)) { PlayerIdx = 0 };
+        m.Rebuild();
+        var events = RunManual(m, 300, k => 1 + (k / 30) % 2, inWorld: i => i != 0);
+        Assert.DoesNotContain(events, e => e.Kind == RaceEventKind.OwnEntryAssigned);
+        // The pace car is registered (as such), so the absence is a decision, not a missing roster
+        var reg = Assert.Single(events, e => e.Kind == RaceEventKind.EntryRegistered && e.Header.CarIdx == 0);
+        Assert.True(reg.PayloadAs<EntryRegisteredPayload>().IsPaceCar);
+    }
+
+    [Fact]
+    public void OwnEntryAuto_IsNotWritten_ForASpectator_WhileTheCameraCyclesTheField()
+    {
+        var r = new Recorder("SC-20"); // phase 2 'spectator': the player is spectator slot 40; the camera cycles cars every 10 s
+        r.Run(120);
+        Assert.DoesNotContain(r.Events, e => e.Kind == RaceEventKind.OwnEntryAssigned);
+        var reg = Assert.Single(r.Of(RaceEventKind.EntryRegistered, 40));
+        Assert.True(reg.PayloadAs<EntryRegisteredPayload>().IsSpectator);
+        Assert.Equal(40, r.B.LiveSample!.PlayerCarIdx);
+    }
+
+    [Fact]
+    public void OwnEntryAuto_OncePerTimeline_ANewTimelineGetsItsOwn()
+    {
+        var r = new Recorder(PracticeThenRace()); // player car 1; practice (session 0), then the race (session 1)
+        r.Run(60 + 120);
+        var own = r.Of(RaceEventKind.OwnEntryAssigned).ToList();
+        Assert.Equal(2, own.Count);
+        foreach (var d in own) AssertAuto(in d, 1);
+        Assert.Equal(new[] { 0, 1 }, own.Select(d => d.Header.SessionNum).ToArray());
+        // Each one inside its own timeline: after that timeline's RaceSessionStarted, and the second after the first ended
+        var started = r.Of(RaceEventKind.RaceSessionStarted).ToList();
+        var ended = r.Of(RaceEventKind.RaceSessionEnded).First();
+        Assert.True(r.Events.IndexOf(started[0]) < r.Events.IndexOf(own[0]));
+        Assert.True(r.Events.IndexOf(own[0]) < r.Events.IndexOf(ended));
+        Assert.True(r.Events.IndexOf(started[1]) < r.Events.IndexOf(own[1]));
+    }
+
+    [Fact]
+    public void ExtractionFrame_CarriesNoCamera_SoTheCameraCannotDecideOurTeam()
+    {
+        // Structural separation (DL-041): the extractor's view of a frame has PlayerCarIdx and no camera field
+        var names = typeof(ExtractionFrame).GetProperties().Select(p => p.Name).ToList();
+        Assert.Contains(nameof(ExtractionFrame.PlayerCarIdx), names);
+        Assert.DoesNotContain(names, n => n.Contains("Cam", StringComparison.OrdinalIgnoreCase));
+    }
+
+    /// <summary>
+    /// Folds the recorded drafts through the HIST-01 reducer (public API). <paramref name="userSlot"/>: the user's
+    /// choice (<c>OwnEntryAssigned{User}</c>, as <c>TimelineRouter</c> writes it for <c>SetOwnEntry</c>) placed just before
+    /// the extractor's Auto: the entry of that slot, or −1 for an explicit clear (DL-021); null = no choice.
+    /// <paramref name="resolveAuto"/>: the Auto draft gets the entry of its <c>CarIdx</c> slot at that moment
+    /// (<see cref="RaceReducer.ResolveEntryId"/>), the resolution 05 §3.1 gives every extractor event.
+    /// </summary>
+    private static RaceHistoryState FoldOwn(Recorder r, int? userSlot, bool resolveAuto)
+    {
+        var state = RaceHistoryState.Empty(new TimelineInfo { TimelineId = Guid.NewGuid(), RaceKey = r.B.Extractor!.LiveRaceKey });
+        long seq = 0;
+        foreach (var draft in r.Events)
+        {
+            var d = draft;
+            if (d.Kind == RaceEventKind.OwnEntryAssigned)
+            {
+                if (userSlot is int slot)
+                {
+                    int entry = slot >= 0 ? state.EntryIdByCarIdx[slot] : -1;
+                    var user = RaceEventDraft.Create(RaceEventKind.OwnEntryAssigned, d.Header.SessionTime, d.Header.SessionNum, entry, -1,
+                        ValueOrigin.Manual, EventQuality.None, new OwnEntryAssignedPayload { PreviousEntryId = -1, Source = OwnEntrySource.User },
+                        null, d.Source);
+                    state = RaceReducer.Apply(state, RaceEvent.FromDraft(user, ++seq));
+                }
+                if (resolveAuto) d.Header = d.Header with { EntryId = RaceReducer.ResolveEntryId(state, -1, d.Header.CarIdx) };
+            }
+            state = RaceReducer.Apply(state, RaceEvent.FromDraft(d, ++seq));
+        }
+        return state;
+    }
+
+    /// <summary>
+    /// SC-21 (team race, the player drives car 3, the camera goes to another car every 5 s) with one more camera switch,
+    /// to car <paramref name="camera"/>, in the very first frame: SC-21 alone starts with the camera on the player's car,
+    /// so a test on it cannot tell "Auto from PlayerCarIdx" from "Auto from the camera" when Auto comes in the first frame.
+    /// </summary>
+    internal static RaceSimulator Sc21CameraAwayFromTheStart(int camera = 5)
+    {
+        var sim = EnduranceScenarios.Get("SC-21").Create();
+        sim.Events.Add(new SimEvent { Kind = SimEventKind.Camera, At = 0.5 / RaceSimulator.Hz, CarIdx = camera });
+        return sim;
+    }
+
+    [Fact]
+    public void OwnEntryAuto_InTheHistoryReducer_IsTheEntryOfPlayerCarIdx_AndNeverOverridesTheUsersChoice()
+    {
+        var r = new Recorder(Sc21CameraAwayFromTheStart(5)); // player in car 3; the camera on car 5 from the first frame
+        r.Run(1.0 / RaceSimulator.Hz);
+        Assert.Equal(5, r.B.LiveSample!.CameraCarIdx); // the camera really is elsewhere when the Auto is written
+        Assert.Equal(3, r.B.LiveSample.PlayerCarIdx);
+        AssertAuto(Assert.Single(r.Of(RaceEventKind.OwnEntryAssigned)), 3);
+        r.Run(60);
+        AssertAuto(Assert.Single(r.Of(RaceEventKind.OwnEntryAssigned)), 3);
+
+        // Auto alone: our team = the entry in slot 3 — not the entry of car 5 or of any other car the camera showed
+        var auto = FoldOwn(r, userSlot: null, resolveAuto: true);
+        Assert.Equal(auto.EntryIdByCarIdx[3], auto.OwnEntryId);
+        Assert.NotEqual(auto.EntryIdByCarIdx[5], auto.OwnEntryId);
+        Assert.Equal(OwnEntrySource.Auto, auto.OwnEntrySource);
+        Assert.Equal(EntryKey.Team(EnduranceScenarios.TeamId(3)), auto.Entries[auto.OwnEntryId!.Value].Identity.Key);
+
+        // The user chose car 5 before the Auto arrived: the choice stands (HIST-01 rule), resolved Auto or not
+        foreach (bool resolve in new[] { true, false })
+        {
+            var user = FoldOwn(r, userSlot: 5, resolveAuto: resolve);
+            Assert.Equal(user.EntryIdByCarIdx[5], user.OwnEntryId);
+            Assert.Equal(OwnEntrySource.User, user.OwnEntrySource);
+        }
+
+        // An explicit clear by the user (EntryId −1, DL-021) is a decision too: Auto does not fill it
+        var cleared = FoldOwn(r, userSlot: -1, resolveAuto: true);
+        Assert.Null(cleared.OwnEntryId);
+        Assert.Equal(OwnEntrySource.User, cleared.OwnEntrySource);
+    }
+
+    [Fact(Skip = "BLOCKED (TEL-03-f1, outside the task's files): IdentityReducer.OwnEntryAssigned (HIST-01) takes the Auto entry from "
+        + "Header.EntryId only and does not resolve the CarIdx slot through RaceReducer.ResolveEntryId as the other extractor events "
+        + "are resolved (05 §3.1); the extractor cannot know EntryId. Remove Skip when HIST-01 resolves it.")]
+    public void OwnEntryAuto_FromTheExtractor_SetsOwnEntryId_InTheFoldAsWritten()
+    {
+        var r = new Recorder(Sc21CameraAwayFromTheStart(5));
+        r.Run(60);
+        var s = r.Fold(); // the drafts exactly as the extractor wrote them
+        Assert.Equal(s.EntryIdByCarIdx[3], s.OwnEntryId);
+        Assert.Equal(OwnEntrySource.Auto, s.OwnEntrySource);
     }
 }
