@@ -64,7 +64,10 @@ public sealed class RaceControlWindowSettings
 /// 04 §10, so a file without the section (schemas 1–3) gets exactly these values: the migration only adds defaults and
 /// never rewrites a value of the user. <see cref="Sanitize"/> clamps the ranges. Enumerations are stored by name.
 /// <list type="bullet">
-/// <item><see cref="HistoryRecording"/> = Off: writing the history to disk needs the user's consent (journal: INT-04/INT-08).</item>
+/// <item><see cref="HistoryRecording"/> = Off: writing the history to disk needs the user's consent. Only the user switches it
+/// to LiveRaces (UI-09); the App hands it to <c>RaceControlHost.HistoryRecording</c>, which turns the journal of the live
+/// history on (INT-08, 06 §14). A missing, unknown or damaged value is Off (<see cref="Sanitize"/>,
+/// <see cref="HistoryRecordingMode"/>): nothing ever switches recording on by itself.</item>
 /// <item><see cref="Window"/> is never reset by <see cref="ResetToDefault"/> or <see cref="AppSettings.ResetToDefault"/> (05 §10, 10 §7.4).</item>
 /// </list>
 /// </summary>
@@ -73,7 +76,10 @@ public sealed class RaceControlSettings
     public const int RetentionMaxRacesMin = 1, RetentionMaxRacesMax = 200, RetentionMaxRacesDefault = 20;
     public const double RetentionMaxGbMin = 0.5, RetentionMaxGbMax = 50, RetentionMaxGbDefault = 2;
 
-    /// <summary><c>Off</c> or <c>LiveRaces</c> (<see cref="HistoryRecordingMode"/>); default Off (04 §10).</summary>
+    /// <summary>
+    /// <c>Off</c> or <c>LiveRaces</c> (<see cref="HistoryRecordingMode"/>); default Off (04 §10). LiveRaces writes the history
+    /// the window leads to <c>%AppData%\ApexHUD\racecontrol\live</c> and restores it after a restart (06 §14, INT-08).
+    /// </summary>
     public string HistoryRecording { get; set; } = nameof(HistoryRecordingMode.Off);
 
     /// <summary>Archived races kept, 1…200 (older ones go to the Recycle Bin, 06 §11).</summary>
