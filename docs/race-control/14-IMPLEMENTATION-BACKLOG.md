@@ -1316,7 +1316,7 @@ Race Control работает внутри ApexHUD: хост потоков, н�
 
 - **Входы:** [04 §10](04-PRODUCT-REQUIREMENTS.md), [05 §10](05-SYSTEM-ARCHITECTURE.md), [06 §14](06-DATA-MODEL-AND-STORAGE.md)
 - **Создаёт:** `tests/ApexHUD.Tests/RaceControl/Integration/HostRecordingMvpTests.cs`
-- **Меняет:** `Core/RaceControl/RaceControlHost.cs`, `Core/Settings/RaceControlSettings.cs`
+- **Меняет:** `Core/RaceControl/RaceControlHost.cs`, `Core/Settings/RaceControlSettings.cs`, `App.xaml.cs`
 - **Выходы:** —
 - **Тесты:** HostRecordingMvpTests
 - **Критерии приёмки:** AC-M-20, AC-M-13, AC-M-23
@@ -1331,6 +1331,7 @@ Race Control работает внутри ApexHUD: хост потоков, н�
 - возвращение после долгого отсутствия (06 §14.4, DL-022): при включённой записи и восстановленной Active-линии сбор и запись продолжаются при появлении той же гонки, даже если окно не открывали или закрыли (подмножество INT-04 перенесено в MVP); другая гонка → новая линия, восстановленная закрыта без изменений
 - переключение между гонками (DL-027, 06 §14.5): закрытие по другой гонке не удаляет историю; при возврате к сохранённой гонке с достоверным совпадением идентичности (HIST-06) сбор и запись продолжают её линию, а не создают новую; окно и оверлеи переходят на текущую линию без перезапуска ApexHUD
 - расход памяти буфера незаписанных событий при выключенной записи (до MaxUnwrittenEvents на линию, 06 §8.2, DL-043) измерен против B-12 с классом замера; закрытые линии не держат буфер дольше нужного или это обосновано замером
+- доработка (DL-053, ветка rc/INT-08-f1): после слияния rc/INT-08 и rc/UI-09 в ветку — RaceControlWindowFactory ставит RecordingStatusView.Install(window, host.Commands, settings) в окно (вывод UI-09 «RecordingStatusView в строке состояния окна» в реальном приложении); переключатель записи в окне одним путём доходит до RaceControlHost.HistoryRecording и сохраняется существующим путём сохранения настроек App; из UI файлы не пишутся; повторный SetHistoryRecording не меняет состояние; по умолчанию Off
 
 <a id="ui-09"></a>
 
