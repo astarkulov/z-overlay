@@ -1,0 +1,125 @@
+<UserControl x:Class="ApexHUD.Windows.RaceControl.Views.Recording.RecordingStatusView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:theme="clr-namespace:ApexHUD.Core.Theme"
+             Foreground="{x:Static theme:LabTheme.Text}"
+             FontFamily="Bahnschrift, Segoe UI, Segoe UI Symbol"
+             UseLayoutRounding="True"
+             SnapsToDevicePixels="True"
+             VerticalAlignment="Center"
+             AutomationProperties.AutomationId="rc-recording"
+             AutomationProperties.Name="Запись истории">
+    <!--
+        UI-09 (04 §10, 06 §14, AC-M-20): recording status of the window's status line and the recording switch.
+        Signs are text (● ○) or geometry (⚠ ✕, 09 §8); every state also has a caption — never colour alone (AC-UX-06).
+        Colours are LabTheme / LabWorkspace tokens only (09 §2); sizes are the density tokens of the window (10 §12).
+    -->
+    <UserControl.Resources>
+        <Style x:Key="Sign" TargetType="Path">
+            <Setter Property="Width" Value="12"/>
+            <Setter Property="Height" Value="12"/>
+            <Setter Property="StrokeThickness" Value="1.5"/>
+            <Setter Property="StrokeStartLineCap" Value="Round"/>
+            <Setter Property="StrokeEndLineCap" Value="Round"/>
+            <Setter Property="StrokeLineJoin" Value="Round"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+            <Setter Property="Margin" Value="0,0,5,0"/>
+        </Style>
+        <Style x:Key="ChipText" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="{DynamicResource rc.LabelFontSize}"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+            <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+        </Style>
+        <!-- A chip of the header strip (09 §6.3): radius 3, 1 px LineStrong -->
+        <Style x:Key="Chip" TargetType="Border">
+            <Setter Property="Padding" Value="8,1,8,1"/>
+            <Setter Property="CornerRadius" Value="3"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="BorderBrush" Value="{x:Static theme:LabWorkspace.LineStrong}"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+        </Style>
+        <Style x:Key="PopupText" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="{DynamicResource rc.TextFontSize}"/>
+            <Setter Property="TextWrapping" Value="Wrap"/>
+            <Setter Property="Margin" Value="0,6,0,0"/>
+        </Style>
+    </UserControl.Resources>
+
+    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+        <!-- The status chip is a button: a click or Enter opens the switch and the details -->
+        <Button x:Name="StatusButton" Padding="0" Margin="0,0,8,0" VerticalAlignment="Center"
+                Click="StatusButton_Click"
+                AutomationProperties.AutomationId="rc-recording-status">
+            <Border x:Name="Chip" Style="{StaticResource Chip}">
+                <StackPanel Orientation="Horizontal">
+                    <TextBlock x:Name="SignText" Style="{StaticResource ChipText}" Margin="0,0,5,0"
+                               FontFamily="Bahnschrift, Segoe UI"/>
+                    <Path x:Name="SignWarning" Style="{StaticResource Sign}"
+                          Data="{Binding Source={x:Static theme:LabWorkspaceIcons.Warning}, Path=Geometry}"
+                          Stroke="{x:Static theme:LabWorkspace.Warning}"/>
+                    <TextBlock x:Name="StatusTextBlock" Style="{StaticResource ChipText}"
+                               AutomationProperties.AutomationId="rc-recording-state"/>
+                    <TextBlock x:Name="ContinuityTextBlock" Style="{StaticResource ChipText}" Margin="0"
+                               AutomationProperties.AutomationId="rc-recording-continuity"/>
+                </StackPanel>
+            </Border>
+        </Button>
+
+        <!-- Marks not on disk (06 §14.2): ⚠ waiting for the journal, ✕ the write failed -->
+        <Border x:Name="PendingBadge" Style="{StaticResource Chip}" Margin="0,0,8,0"
+                BorderBrush="{x:Static theme:LabWorkspace.Warning}"
+                AutomationProperties.AutomationId="rc-recording-pending">
+            <StackPanel Orientation="Horizontal">
+                <Path x:Name="PendingSign" Style="{StaticResource Sign}"
+                      Data="{Binding Source={x:Static theme:LabWorkspaceIcons.Warning}, Path=Geometry}"
+                      Stroke="{x:Static theme:LabWorkspace.Warning}"/>
+                <TextBlock x:Name="PendingTextBlock" Style="{StaticResource ChipText}"
+                           Foreground="{x:Static theme:LabWorkspace.Warning}"/>
+            </StackPanel>
+        </Border>
+        <Border x:Name="FailedBadge" Style="{StaticResource Chip}" Margin="0,0,8,0"
+                BorderBrush="{x:Static theme:LabTheme.Red}"
+                AutomationProperties.AutomationId="rc-recording-failed">
+            <StackPanel Orientation="Horizontal">
+                <Path x:Name="FailedSign" Style="{StaticResource Sign}"
+                      Data="{Binding Source={x:Static theme:LabWorkspaceIcons.Cross}, Path=Geometry}"
+                      Stroke="{x:Static theme:LabTheme.Red}"/>
+                <TextBlock x:Name="FailedTextBlock" Style="{StaticResource ChipText}"
+                           Foreground="{x:Static theme:LabWorkspace.RedOnHighlight}"/>
+            </StackPanel>
+        </Border>
+
+        <!-- The switch with what is written and where (04 §10); off by default; no first-open dialog (UI-08 is H) -->
+        <Popup x:Name="DetailsPopup" Placement="Bottom"
+               StaysOpen="False">
+            <Border MaxWidth="520" Padding="12,8,12,10" BorderThickness="1"
+                    Background="{x:Static theme:LabWorkspace.Tooltip}"
+                    BorderBrush="{x:Static theme:LabWorkspace.TooltipBorder}"
+                    TextElement.Foreground="{x:Static theme:LabTheme.Text}"
+                    TextElement.FontFamily="Bahnschrift, Segoe UI, Segoe UI Symbol">
+                <StackPanel>
+                    <TextBlock Text="ЗАПИСЬ ИСТОРИИ" FontWeight="Bold"
+                               FontSize="{DynamicResource rc.LabelFontSize}"
+                               Foreground="{x:Static theme:LabWorkspace.TextSecondary}"/>
+                    <CheckBox x:Name="RecordSwitch" Margin="0,8,0,0" VerticalContentAlignment="Center"
+                              Click="RecordSwitch_Click"
+                              AutomationProperties.AutomationId="rc-recording-switch">
+                        <TextBlock x:Name="SwitchTitleText" FontWeight="SemiBold"
+                                   FontSize="{DynamicResource rc.TextFontSize}"
+                                   Foreground="{x:Static theme:LabTheme.Text}"/>
+                    </CheckBox>
+                    <TextBlock x:Name="DescriptionText" Style="{StaticResource PopupText}"
+                               Foreground="{x:Static theme:LabWorkspace.TextSecondary}"/>
+                    <TextBlock x:Name="ErrorText" Style="{StaticResource PopupText}"
+                               Foreground="{x:Static theme:LabWorkspace.RedOnHighlight}"
+                               AutomationProperties.AutomationId="rc-recording-error"/>
+                    <TextBlock x:Name="DetailsText" Style="{StaticResource PopupText}" Margin="0,10,0,0"/>
+                    <TextBlock x:Name="MarksText" Style="{StaticResource PopupText}"
+                               Foreground="{x:Static theme:LabWorkspace.Warning}"/>
+                    <TextBlock x:Name="KeepText" Style="{StaticResource PopupText}"
+                               Foreground="{x:Static theme:LabWorkspace.TextSecondary}"/>
+                </StackPanel>
+            </Border>
+        </Popup>
+    </StackPanel>
+</UserControl>
