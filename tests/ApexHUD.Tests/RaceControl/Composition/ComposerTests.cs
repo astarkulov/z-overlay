@@ -2,7 +2,9 @@ using System.Collections.Immutable;
 using System.Reflection;
 using ApexHUD.Core.RaceControl.Composition;
 using ApexHUD.Core.RaceControl.Contracts;
+using ApexHUD.Core.RaceControl.History.Reducers;
 using ApexHUD.Tests.Compliance;
+using ApexHUD.Tests.RaceControl.History;
 
 namespace ApexHUD.Tests.RaceControl.Composition;
 
@@ -729,6 +731,120 @@ public class ComposerTests
             Observations = ImmutableDictionary<Guid, ManualObservation>.Empty.Add(m, Fx.Mark(m, 0, 1, ObservationKindSet.TyresNotChanged)),
         };
         Assert.Equal(ValueFlags.None, Compose(Fx.Live(200, (Fx.SlotOf(0), Fx.Car())), h).Rows[0].TireAgeLaps.Flags);
+    }
+
+    // ================================================================ INT-02-f1: tyre age from HIST-02 (DL-025)
+
+    [Fact]
+    public void Tyre_age_lower_bound_of_zero_is_unknown_not_zero()
+    {
+        // 07 §5.4 "нет v_known" with the history starting at the current lap: "≥ 0" says nothing → "?" (AC-M-05).
+        var atNow = new WheelAgeBasis(-1, -1, 141);
+        var zero = RaceControlComposer.TireAge(new TireHistory { FrontLeft = atNow, FrontRight = atNow, RearLeft = atNow, RearRight = atNow }, 141, Freshness.Fresh);
+        Assert.Equal(RangeCell.Unknown, zero);
+        // One lap later: "≥ 1".
+        var one = RaceControlComposer.TireAge(new TireHistory { FrontLeft = atNow, FrontRight = atNow, RearLeft = atNow, RearRight = atNow }, 142, Freshness.Fresh);
+        Assert.Equal(RangeCell.Known(1, 1, double.PositiveInfinity, ValueOrigin.Computed, Freshness.Fresh, Strength.Weak, ValueFlags.AtLeast), one);
+        // Exact 0 (tyres changed on this very lap) is a real value, not a lower bound.
+        var now = new WheelAgeBasis(141, -1, 0);
+        Assert.Equal(RangeCell.Known(0, 0, 0, ValueOrigin.Computed, Freshness.Fresh, Strength.Strong),
+            RaceControlComposer.TireAge(new TireHistory { FrontLeft = now, FrontRight = now, RearLeft = now, RearRight = now }, 141, Freshness.Fresh));
+    }
+
+    [Fact]
+    public void Tyre_age_formula_is_not_duplicated_in_the_composer()
+    {
+        // DL-025: 07 §5.4 has one implementation, HIST-02's TireReducer. The composer calls it and holds no copy: no
+        // method of the Composition namespace takes a WheelAgeBasis or is named like the formula.
+        var types = typeof(RaceControlComposer).Assembly.GetTypes()
+            .Where(t => t.Namespace == "ApexHUD.Core.RaceControl.Composition").SelectMany(IlScanner.WithNested).Distinct().ToList();
+        var methods = types.SelectMany(t => t.GetMethods(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static
+            | BindingFlags.Instance | BindingFlags.DeclaredOnly)).ToList();
+        Assert.DoesNotContain(methods, m => m.GetParameters().Any(p => p.ParameterType == typeof(WheelAgeBasis)
+            || p.ParameterType == typeof(WheelAgeBasis).MakeByRefType()));
+        Assert.DoesNotContain(methods, m => m.Name.Contains("WheelAge", StringComparison.Ordinal));
+
+        var problems = new List<string>();
+        var uses = IlScanner.Uses(types, problems);
+        Assert.Empty(problems);
+        Assert.Contains(uses, u => u.Callee.DeclaringType == typeof(TireReducer) && u.Callee.Name == nameof(TireReducer.Age));
+    }
+
+    /// <summary>The tyre cell of entry 0 (team A, slot 3) of a folded HIST-02 history, live: <paramref name="lapsDone"/> laps at <paramref name="now"/>.</summary>
+    private static (RangeCell Tyres, RowModel Row) FoldedTyres(Script s, double now, int lapsDone)
+    {
+        var h = s.Fold();
+        var live = Fx.Live(now, (3, Fx.Car() with { LapCompleted = lapsDone })) with { Space = h.Timeline.Space };
+        var row = Compose(live, h).Rows[0];
+        Assert.Equal(Freshness.Fresh, row.Quality.Freshness);   // the live source is current: only the tyre basis is old
+        return (row.TireAgeLaps, row);
+    }
+
+    [Fact]
+    [Trait("Test", "SC-25")]
+    public void Tyre_basis_from_before_a_restart_gap_is_unknown_until_the_return_lap_then_a_stale_range()
+    {
+        // HIST-02 race (lap k at 100·k s): 4 tyres seen at the stop after lap 100; ApexHUD off 10 550 → 30 550.
+        var s = TyreRace.Build(105, 100);
+        PitWall.Add(s, ObservationTests.M1, 0, 1, PitWall.Four, 10080);
+        s.Gap(GapReason.ProcessRestart, 10550, 30550);
+
+        // Back, no lap seen yet: the lap of the return is unknown → "?" (never 0, never the old exact age).
+        var (before, _) = FoldedTyres(s, 30560, 305);
+        Assert.Equal(RangeCell.Unknown, before);
+        Assert.Equal(ValueFlags.None, before.Flags);   // the last stop is marked: nothing awaited
+
+        // Lap 306 seen (305 done at the return), now 310 done: [310 − 305, 310 − 100] = 5–210, Stale (basis before the gap).
+        s.Lap(3, 306, 30600, 100);
+        var (range, _) = FoldedTyres(s, 31010, 310);
+        Assert.Equal(RangeCell.Known(5, 5, 210, ValueOrigin.Computed, Freshness.Stale, Strength.Medium), range);
+    }
+
+    [Fact]
+    [Trait("Test", "SC-25")]
+    public void New_four_tyre_mark_after_the_gap_makes_the_tyre_age_exact_and_fresh_again()
+    {
+        var s = TyreRace.Build(105, 100);
+        PitWall.Add(s, ObservationTests.M1, 0, 1, PitWall.Four, 10080);
+        s.Gap(GapReason.ProcessRestart, 10550, 30550);
+        s.Lap(3, 306, 30600, 100);
+        TyreRace.Continue(s, 307, 315, (sc, visit, lap) => PitWall.Add(sc, ObservationTests.M2, 0, visit, PitWall.Four, 100 * lap + 75), 1, 310);
+
+        // Visit 2 after lap 310 (31 020 … 31 070), after the gap: 315 − 310 = 5, exact, Fresh.
+        var (tyres, _) = FoldedTyres(s, 31510, 315);
+        Assert.Equal(RangeCell.Known(5, 5, 5, ValueOrigin.Computed, Freshness.Fresh, Strength.Strong), tyres);
+    }
+
+    [Fact]
+    public void Short_gap_after_the_tyre_basis_makes_the_age_stale_without_inventing_a_change()
+    {
+        // 07 §13 П11 (з3): a 40 s reconnect on track neither creates a visit nor proves that tyres were kept. HIST-02 keeps
+        // the age (105 − 100 = 5); the basis is older than the gap, so the cell is Stale, not current.
+        var s = TyreRace.Build(105, 100);
+        PitWall.Add(s, ObservationTests.M1, 0, 1, PitWall.Four, 10080);
+        s.Gap(GapReason.Reconnect, 10320, 10360);
+        var (gap, _) = FoldedTyres(s, 10510, 105);
+        Assert.Equal(RangeCell.Known(5, 5, 5, ValueOrigin.Computed, Freshness.Stale, Strength.Strong), gap);
+
+        // Control: the same race without the gap is exact and Fresh.
+        var c = TyreRace.Build(105, 100);
+        PitWall.Add(c, ObservationTests.M1, 0, 1, PitWall.Four, 10080);
+        var (clean, _) = FoldedTyres(c, 10510, 105);
+        Assert.Equal(RangeCell.Known(5, 5, 5, ValueOrigin.Computed, Freshness.Fresh, Strength.Strong), clean);
+    }
+
+    [Fact]
+    public void Late_join_is_not_a_gap_for_the_tyre_basis()
+    {
+        // No visit, history from a late join with 50 laps done (LateJoin gap 0 → 5 000): "≥ 105 − 50 = 55" at lap 105,
+        // Fresh — partial coverage is not a break of observation (06 §14.4).
+        var s = new Script();
+        s.Register(Script.TeamA, 5000);
+        s.Gap(GapReason.LateJoin, 0, 5000);
+        s.Results(1, (3, 50));
+        TyreRace.Continue(s, 51, 105, null, 0);
+        var (tyres, _) = FoldedTyres(s, 10510, 105);
+        Assert.Equal(RangeCell.Known(55, 55, double.PositiveInfinity, ValueOrigin.Computed, Freshness.Fresh, Strength.Weak, ValueFlags.AtLeast), tyres);
     }
 
     [Fact]
