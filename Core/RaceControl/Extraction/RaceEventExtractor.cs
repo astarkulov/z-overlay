@@ -447,7 +447,9 @@ public sealed class RaceEventExtractor
     /// <summary>
     /// <c>OwnEntryAssigned{Auto}</c> for the slot <c>DriverInfo.DriverCarIdx</c> (PlayerCarIdx), once per timeline. Not
     /// written while the slot is unknown or not yet registered in this timeline (tried again on later frames), nor for a
-    /// spectator or the pace car (05 §3.2, SC-20: the window asks the user instead). No allocation.
+    /// spectator or the pace car (05 §3.2, SC-20: the window asks the user instead). A draft the full frame buffer drops
+    /// (counted in its overflow, 05 §7.5) does not count as written: it is tried again on the next frame, so at most one
+    /// Auto per timeline leaves the extractor and an overflow does not lose it. No allocation.
     /// </summary>
     private void WriteOwnEntryAuto(YamlSessionMeta meta, double t, int sessionNum, RaceEventBuffer events, in RaceEventSource source)
     {
@@ -455,9 +457,8 @@ public sealed class RaceEventExtractor
         if ((uint)i >= MaxCars || _regIdentity[i] == 0) return;
         if (!meta.DriversByIdx.TryGetValue(i, out var d) || d.CarIdx != i) return;
         if (d.IsSpectator == 1 || d.CarIsPaceCar == 1) return;
-        Write(events, in source, RaceEventKind.OwnEntryAssigned, t, sessionNum, i, ValueOrigin.Computed, EventQuality.Inferred,
-            new OwnEntryAssignedPayload { Source = OwnEntrySource.Auto });
-        _ownAutoWritten = true;
+        _ownAutoWritten = Write(events, in source, RaceEventKind.OwnEntryAssigned, t, sessionNum, i, ValueOrigin.Computed,
+            EventQuality.Inferred, new OwnEntryAssignedPayload { Source = OwnEntrySource.Auto });
     }
 
     // ------------------------------------------------------------------ flags
@@ -816,11 +817,12 @@ public sealed class RaceEventExtractor
 
     // ------------------------------------------------------------------ helpers
 
-    private static void Write<T>(RaceEventBuffer events, in RaceEventSource source, RaceEventKind kind, double t, int sessionNum,
+    /// <summary>Adds a draft to the frame buffer; false when the full buffer dropped it (counted in its overflow).</summary>
+    private static bool Write<T>(RaceEventBuffer events, in RaceEventSource source, RaceEventKind kind, double t, int sessionNum,
         int carIdx, ValueOrigin origin, EventQuality quality, in T payload, object? attachment = null) where T : unmanaged
     {
         var d = RaceEventDraft.Create(kind, t, sessionNum, -1, carIdx, origin, quality, in payload, attachment, source);
-        events.TryAdd(in d);
+        return events.TryAdd(in d);
     }
 
     private static List<YamlDriverMeta> SortedRows(YamlSessionMeta meta)

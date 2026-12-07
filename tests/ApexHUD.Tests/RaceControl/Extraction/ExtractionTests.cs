@@ -536,6 +536,30 @@ public class ExtractionTests
         Assert.Equal(9, builder.RaceEventOverflowTotal);
     }
 
+    [Fact]
+    public void OwnEntryAuto_DroppedByAFullFrameBuffer_IsWrittenOnTheNextFrame_AndStillOnlyOnce()
+    {
+        // SC-11, player car 1, a buffer of 4 drafts: the first frame keeps its first 4 drafts, so OwnEntryAssigned{Auto}
+        // (written after RaceSessionStarted and the 10 registrations, see above) is dropped and counted. It must not be lost
+        // for the timeline: the extractor writes it on the next frame, and never a second time.
+        var sim = EnduranceScenarios.Get("SC-11").Create();
+        var builder = new SnapshotBuilder(eventBufferCapacity: 4);
+        var opt = new BuildOptions { HeavyIntervalFrames = 4, EmitRaceEvents = true };
+        var perFrame = new List<List<RaceEventDraft>>();
+        for (int k = 0; k < 600; k++)
+        {
+            sim.Step();
+            builder.UpdateSessionInfo(sim.SessionInfoVersion, () => sim.Yaml);
+            builder.Build(sim.Frame, opt);
+            perFrame.Add(builder.Events.Items.ToArray().ToList());
+            if (k == 0) Assert.Equal(1 + 10 + 1 + 1 - 4, builder.Events.OverflowCount); // the Auto was among the dropped
+        }
+        Assert.DoesNotContain(perFrame[0], e => e.Kind == RaceEventKind.OwnEntryAssigned);
+        var auto = Assert.Single(perFrame[1], e => e.Kind == RaceEventKind.OwnEntryAssigned);
+        AssertAuto(in auto, 1);
+        Assert.Single(perFrame.SelectMany(f => f), e => e.Kind == RaceEventKind.OwnEntryAssigned);
+    }
+
     // ------------------------------------------------------------------ T-EXT-08: switched off = v1.4.0; switched on = 0 B without events
 
     /// <summary>Phase 2 output of a snapshot that must not depend on Race Control (everything but time stamps).</summary>
@@ -811,16 +835,33 @@ public class ExtractionTests
         return state;
     }
 
+    /// <summary>
+    /// SC-21 (team race, the player drives car 3, the camera goes to another car every 5 s) with one more camera switch,
+    /// to car <paramref name="camera"/>, in the very first frame: SC-21 alone starts with the camera on the player's car,
+    /// so a test on it cannot tell "Auto from PlayerCarIdx" from "Auto from the camera" when Auto comes in the first frame.
+    /// </summary>
+    internal static RaceSimulator Sc21CameraAwayFromTheStart(int camera = 5)
+    {
+        var sim = EnduranceScenarios.Get("SC-21").Create();
+        sim.Events.Add(new SimEvent { Kind = SimEventKind.Camera, At = 0.5 / RaceSimulator.Hz, CarIdx = camera });
+        return sim;
+    }
+
     [Fact]
     public void OwnEntryAuto_InTheHistoryReducer_IsTheEntryOfPlayerCarIdx_AndNeverOverridesTheUsersChoice()
     {
-        var r = new Recorder("SC-21"); // team race, player in car 3; the camera goes to another car every 5 s
+        var r = new Recorder(Sc21CameraAwayFromTheStart(5)); // player in car 3; the camera on car 5 from the first frame
+        r.Run(1.0 / RaceSimulator.Hz);
+        Assert.Equal(5, r.B.LiveSample!.CameraCarIdx); // the camera really is elsewhere when the Auto is written
+        Assert.Equal(3, r.B.LiveSample.PlayerCarIdx);
+        AssertAuto(Assert.Single(r.Of(RaceEventKind.OwnEntryAssigned)), 3);
         r.Run(60);
         AssertAuto(Assert.Single(r.Of(RaceEventKind.OwnEntryAssigned)), 3);
 
-        // Auto alone: our team = the entry in slot 3 — not the entry of any car the camera showed
+        // Auto alone: our team = the entry in slot 3 — not the entry of car 5 or of any other car the camera showed
         var auto = FoldOwn(r, userSlot: null, resolveAuto: true);
         Assert.Equal(auto.EntryIdByCarIdx[3], auto.OwnEntryId);
+        Assert.NotEqual(auto.EntryIdByCarIdx[5], auto.OwnEntryId);
         Assert.Equal(OwnEntrySource.Auto, auto.OwnEntrySource);
         Assert.Equal(EntryKey.Team(EnduranceScenarios.TeamId(3)), auto.Entries[auto.OwnEntryId!.Value].Identity.Key);
 
@@ -843,7 +884,7 @@ public class ExtractionTests
         + "are resolved (05 §3.1); the extractor cannot know EntryId. Remove Skip when HIST-01 resolves it.")]
     public void OwnEntryAuto_FromTheExtractor_SetsOwnEntryId_InTheFoldAsWritten()
     {
-        var r = new Recorder("SC-21");
+        var r = new Recorder(Sc21CameraAwayFromTheStart(5));
         r.Run(60);
         var s = r.Fold(); // the drafts exactly as the extractor wrote them
         Assert.Equal(s.EntryIdByCarIdx[3], s.OwnEntryId);
