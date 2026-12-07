@@ -447,7 +447,9 @@ public class HistoryEngineTests
         ch.BeginGeneration(2);
         engine.ProcessAvailable();                                        // reads the 16, ring empty
         var g2 = Drafts.Src(2);
-        Assert.True(ch.TryWrite(Drafts.Session(g2, 500, 5001)));          // marker of gen 1 first, then 19
+        // DL-031 (а), DL-042: the second generation carries another race (5002); the same race
+        // after a generation change continues its line, which HIST-06 checks separately.
+        Assert.True(ch.TryWrite(Drafts.Session(g2, 500, 5002)));          // marker of gen 1 first, then 19
         ch.TryWrite(Drafts.Flag(g2, 510, 100));                           // 20
         engine.ProcessAvailable();
 
