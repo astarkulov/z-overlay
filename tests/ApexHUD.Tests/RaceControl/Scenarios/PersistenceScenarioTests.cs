@@ -372,6 +372,9 @@ public sealed class PersistenceScenarioTests(ITestOutputHelper output) : IDispos
         }
         output.WriteLine($"rivals with known remaining stops: {rivalsKnown} of {sim.Cars.Count - 1}; live sample {(rig2.Service.LiveSample is { } ls ? ls.Session + " at " + ls.SessionTime.ToString("0.0", CultureInfo.InvariantCulture) : "null")}; " +
             $"entries with a strategy: {comp.Entries.Count(e => e is not null)}; " + string.Join(", ", comp.Entries.Where(e => e is not null).Select(e => $"{e!.EntryId}: stops {e.StopsRemaining.Origin}, capacity {e.StintCapacity.Origin}")));
+        // DL-059: the checks above are not vacuous. With live results the strategy knows the remaining stops of every
+        // rival (5 of 5); without F2 (HIST-01-f4) the LateJoin of the continuation reset the base and none were known.
+        Assert.Equal(sim.Cars.Count - 1, rivalsKnown);
 
         rig2.RunUntil(f => f.SessionTime >= lastBefore + Absence + 3600);
         rig2.Close();
@@ -387,6 +390,7 @@ public sealed class PersistenceScenarioTests(ITestOutputHelper output) : IDispos
         Assert.Equal(new[] { markId }, JournalScenario.MarksOf(events));
         Assert.Contains(events, e => e.Kind == RaceEventKind.OwnEntryAssigned && e.PayloadAs<OwnEntryAssignedPayload>().Source == OwnEntrySource.User);
         var st = rig2.History.Current;
+        AssertSeenFromStartKeepNoPartialStart(events, seqBefore, h0, st, sim.Cars.Select(c => c.Idx), "SC-25");
         foreach (var c in sim.Cars)
         {
             var en = st.EntryAt(st.EntryIdByCarIdx[c.Idx])!;
@@ -450,7 +454,8 @@ public sealed class PersistenceScenarioTests(ITestOutputHelper output) : IDispos
         int ownA = rig.History.Current.EntryIdByCarIdx[simA.PlayerIdx];
         rig.Enqueue(Mark(markA, ownA, 1));
         rig.RunUntil(f => f.SessionTime >= TimeA);
-        var a = rig.History.Current.Timeline.TimelineId;
+        var hA0 = rig.History.Current;
+        var a = hA0.Timeline.TimelineId;
         string aDir = JournalScenario.LineOf(root, a);
 
         feed.SwitchTo(simB, SubB, versionOffset: 10_000);
@@ -517,6 +522,32 @@ public sealed class PersistenceScenarioTests(ITestOutputHelper output) : IDispos
             var en = st.EntryAt(st.EntryIdByCarIdx[c.Idx])!;
             Assert.DoesNotContain(en.Laps, l => l.CrossingTime > gap.FromSessionTime && l.CrossingTime < gap.ToSessionTime);
             if (backfill) Assert.Equal(c.LapCompleted, en.Laps.Count + en.Coverage.BackfilledLaps);
+        }
+        AssertSeenFromStartKeepNoPartialStart(aEvents, aCountBefore, hA0, st, simA.Cars.Select(c => c.Idx),
+            $"SC-26 ({(restart ? "restart" : "no restart")})");
+    }
+
+    /// <summary>
+    /// DL-059 (05 §7.3, the HIST-01-f4 exception): the source generation that continues the line reports
+    /// <see cref="GapReason.LateJoin"/> after the continuation gap (precondition, else nothing is checked), yet the
+    /// entries the line saw from the start keep their coverage: no <see cref="CoverageFlags.PartialStart"/> on the entry.
+    /// </summary>
+    private void AssertSeenFromStartKeepNoPartialStart(IReadOnlyList<RaceEvent> events, long seqBefore, RaceHistoryState before,
+        RaceHistoryState after, IEnumerable<int> carIdxs, string label)
+    {
+        var lateJoins = events.Where(e => e.Seq > seqBefore && e.Kind == RaceEventKind.TelemetryGapDetected
+            && e.PayloadAs<TelemetryGapPayload>().Reason == GapReason.LateJoin).ToList();
+        output.WriteLine($"{label}: LateJoin of the continuation at Seq {string.Join(", ", lateJoins.Select(e => e.Seq))}");
+        Assert.NotEmpty(lateJoins);
+        foreach (int idx in carIdxs)
+        {
+            var b = before.EntryAt(before.EntryIdByCarIdx[idx])!;
+            Assert.False(b.Coverage.Flags.HasFlag(CoverageFlags.PartialStart),
+                $"{label}, car {idx}: PartialStart before the gap ({b.Coverage.Flags}); not seen from the start (precondition)");
+            var en = after.EntryAt(after.EntryIdByCarIdx[idx])!;
+            Assert.Equal(b.EntryId, en.EntryId);
+            Assert.False(en.Coverage.Flags.HasFlag(CoverageFlags.PartialStart),
+                $"{label}, car {idx}: entry coverage {en.Coverage.Flags} after the LateJoin of the continuation");
         }
     }
 
