@@ -1,0 +1,843 @@
+<UserControl x:Class="ApexHUD.Windows.RaceControl.Views.PitWall.PitWallView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:theme="clr-namespace:ApexHUD.Core.Theme"
+             xmlns:local="clr-namespace:ApexHUD.Windows.RaceControl.Views.PitWall"
+             Background="{x:Static theme:LabWorkspace.Panel}"
+             Foreground="{x:Static theme:LabTheme.Text}"
+             FontFamily="Bahnschrift, Segoe UI, Segoe UI Symbol"
+             UseLayoutRounding="True"
+             SnapsToDevicePixels="True"
+             PreviewKeyDown="View_PreviewKeyDown"
+             AutomationProperties.AutomationId="rc-pitwall">
+    <!-- Pit Wall S-04 (04 §6, 10 §5, 09 §6.7, §6.10). Marks are user data: Manual colour and ✎, never colour alone -->
+    <UserControl.Resources>
+        <BooleanToVisibilityConverter x:Key="Visible"/>
+
+        <!-- Signs are geometry (09 §8): ✎ ✓ ⚠ ✕ -->
+        <Style x:Key="Sign" TargetType="Path">
+            <Setter Property="Width" Value="12"/>
+            <Setter Property="Height" Value="12"/>
+            <Setter Property="StrokeThickness" Value="1.5"/>
+            <Setter Property="StrokeStartLineCap" Value="Round"/>
+            <Setter Property="StrokeEndLineCap" Value="Round"/>
+            <Setter Property="StrokeLineJoin" Value="Round"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+        </Style>
+        <Style x:Key="PencilSign" TargetType="Path" BasedOn="{StaticResource Sign}">
+            <Setter Property="Data" Value="{Binding Source={x:Static theme:LabWorkspaceIcons.Pencil}, Path=Geometry}"/>
+            <Setter Property="Stroke" Value="{x:Static theme:LabWorkspace.Manual}"/>
+        </Style>
+
+        <!-- Durability of a mark (06 §14.2, AC-M-20): ✓ saved; ⚠ not saved yet; ✕ write failed; ⚠ muted memory only -->
+        <Style x:Key="SaveSign" TargetType="Path" BasedOn="{StaticResource Sign}">
+            <Setter Property="Visibility" Value="Visible"/>
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding Save}" Value="None">
+                    <Setter Property="Visibility" Value="Collapsed"/>
+                </DataTrigger>
+                <DataTrigger Binding="{Binding Save}" Value="Saved">
+                    <Setter Property="Data" Value="{Binding Source={x:Static theme:LabWorkspaceIcons.Check}, Path=Geometry}"/>
+                    <Setter Property="Stroke" Value="{x:Static theme:LabTheme.Green}"/>
+                </DataTrigger>
+                <DataTrigger Binding="{Binding Save}" Value="Pending">
+                    <Setter Property="Data" Value="{Binding Source={x:Static theme:LabWorkspaceIcons.Warning}, Path=Geometry}"/>
+                    <Setter Property="Stroke" Value="{x:Static theme:LabWorkspace.Warning}"/>
+                </DataTrigger>
+                <DataTrigger Binding="{Binding Save}" Value="Failed">
+                    <Setter Property="Data" Value="{Binding Source={x:Static theme:LabWorkspaceIcons.Cross}, Path=Geometry}"/>
+                    <Setter Property="Stroke" Value="{x:Static theme:LabTheme.Red}"/>
+                </DataTrigger>
+                <DataTrigger Binding="{Binding Save}" Value="MemoryOnly">
+                    <Setter Property="Data" Value="{Binding Source={x:Static theme:LabWorkspaceIcons.Warning}, Path=Geometry}"/>
+                    <Setter Property="Stroke" Value="{x:Static theme:LabTheme.Muted}"/>
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+        <!-- Caption next to the sign: always for unsaved marks; for a saved one only in the tooltip -->
+        <Style x:Key="SaveCaption" TargetType="TextBlock">
+            <Setter Property="Text" Value="{Binding SaveText}"/>
+            <Setter Property="Margin" Value="4,0,0,0"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+            <Setter Property="FontSize" Value="{DynamicResource rc.SecondaryFontSize}"/>
+            <Setter Property="Foreground" Value="{x:Static theme:LabWorkspace.Warning}"/>
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding Save}" Value="None">
+                    <Setter Property="Visibility" Value="Collapsed"/>
+                </DataTrigger>
+                <DataTrigger Binding="{Binding Save}" Value="Saved">
+                    <Setter Property="Visibility" Value="Collapsed"/>
+                </DataTrigger>
+                <DataTrigger Binding="{Binding Save}" Value="Failed">
+                    <Setter Property="Foreground" Value="{x:Static theme:LabTheme.Red}"/>
+                </DataTrigger>
+                <DataTrigger Binding="{Binding Save}" Value="MemoryOnly">
+                    <Setter Property="Foreground" Value="{x:Static theme:LabWorkspace.TextSecondary}"/>
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+
+        <Style x:Key="SectionTitle" TargetType="TextBlock">
+            <Setter Property="FontWeight" Value="Bold"/>
+            <Setter Property="FontSize" Value="{DynamicResource rc.LabelFontSize}"/>
+            <Setter Property="Foreground" Value="{x:Static theme:LabWorkspace.TextSecondary}"/>
+            <Setter Property="Margin" Value="0,10,0,4"/>
+        </Style>
+        <Style x:Key="Secondary" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="{DynamicResource rc.SecondaryFontSize}"/>
+            <Setter Property="Foreground" Value="{x:Static theme:LabWorkspace.TextSecondary}"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+        </Style>
+        <Style x:Key="Caption" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="{DynamicResource rc.CaptionFontSize}"/>
+            <Setter Property="Foreground" Value="{x:Static theme:LabWorkspace.TextSecondary}"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+        </Style>
+        <Style x:Key="Cell" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="{DynamicResource rc.DataFontSize}"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+            <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+            <Setter Property="Margin" Value="0,0,8,0"/>
+            <Setter Property="Typography.NumeralAlignment" Value="Tabular"/>
+        </Style>
+        <Style x:Key="HeaderCell" TargetType="TextBlock" BasedOn="{StaticResource Caption}">
+            <Setter Property="FontWeight" Value="Bold"/>
+            <Setter Property="Margin" Value="0,0,8,0"/>
+            <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+        </Style>
+
+        <!-- Keyboard hint (09 §6.13) -->
+        <Style x:Key="KeyHint" TargetType="Border">
+            <Setter Property="BorderBrush" Value="{x:Static theme:LabWorkspace.LineStrong}"/>
+            <Setter Property="BorderThickness" Value="1,1,1,2"/>
+            <Setter Property="CornerRadius" Value="2"/>
+            <Setter Property="Padding" Value="4,0"/>
+            <Setter Property="MinHeight" Value="17"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+        </Style>
+
+        <!-- Mark button (09 §6.7): 26 px, Manual colours; pressed = Manual fill with ✓; never takes the keyboard focus -->
+        <Style TargetType="local:MarkButton">
+            <Setter Property="Focusable" Value="False"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="MinHeight" Value="26"/>
+            <Setter Property="Margin" Value="0,0,6,6"/>
+            <Setter Property="Padding" Value="8,0"/>
+            <Setter Property="Background" Value="{x:Static theme:LabWorkspace.ManualBg}"/>
+            <Setter Property="BorderBrush" Value="{x:Static theme:LabWorkspace.ManualLine}"/>
+            <Setter Property="Foreground" Value="{x:Static theme:LabWorkspace.ManualText}"/>
+            <Setter Property="FontSize" Value="{DynamicResource rc.TextFontSize}"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="local:MarkButton">
+                        <Border x:Name="Frame" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="1" CornerRadius="3" Padding="{TemplateBinding Padding}">
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <Path x:Name="Tick" Style="{StaticResource Sign}" Margin="0,0,5,0" Visibility="Collapsed"
+                                      Data="{Binding Source={x:Static theme:LabWorkspaceIcons.Check}, Path=Geometry}"
+                                      Stroke="{x:Static theme:LabWorkspace.Canvas}"/>
+                                <ContentPresenter VerticalAlignment="Center"/>
+                                <Border x:Name="Hint" Style="{StaticResource KeyHint}" Margin="7,0,0,0">
+                                    <TextBlock x:Name="HintText" Text="{TemplateBinding KeyHint}" FontWeight="Normal"
+                                               FontSize="{DynamicResource rc.CaptionFontSize}"
+                                               Foreground="{x:Static theme:LabWorkspace.TextSecondary}"/>
+                                </Border>
+                            </StackPanel>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="KeyHint" Value="">
+                                <Setter TargetName="Hint" Property="Visibility" Value="Collapsed"/>
+                            </Trigger>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Frame" Property="BorderBrush" Value="{x:Static theme:LabWorkspace.Manual}"/>
+                            </Trigger>
+                            <Trigger Property="IsOn" Value="True">
+                                <Setter TargetName="Frame" Property="Background" Value="{x:Static theme:LabWorkspace.Manual}"/>
+                                <Setter TargetName="Frame" Property="BorderBrush" Value="{x:Static theme:LabWorkspace.Manual}"/>
+                                <Setter Property="Foreground" Value="{x:Static theme:LabWorkspace.Canvas}"/>
+                                <Setter TargetName="Tick" Property="Visibility" Value="Visible"/>
+                                <Setter TargetName="Hint" Property="BorderBrush" Value="{x:Static theme:LabWorkspace.ManualLine}"/>
+                                <Setter TargetName="HintText" Property="Foreground" Value="{x:Static theme:LabWorkspace.Canvas}"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Opacity" Value="0.55"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Link-like action («Изменить», «Дополнить», «Отметить», «Отменить») -->
+        <Style x:Key="Link" TargetType="Button">
+            <Setter Property="Focusable" Value="False"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Foreground" Value="{x:Static theme:LabTheme.BlueText}"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="FontSize" Value="{DynamicResource rc.SecondaryFontSize}"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Frame" Background="Transparent" Padding="6,2" CornerRadius="3">
+                            <ContentPresenter VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Frame" Property="Background" Value="{x:Static theme:LabWorkspace.Hover}"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Opacity" Value="0.45"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Filter chip (09 §6.3): 24 px; active = LineStrong fill -->
+        <Style x:Key="FilterChip" TargetType="local:MarkButton">
+            <Setter Property="Focusable" Value="False"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Height" Value="24"/>
+            <Setter Property="Margin" Value="0,0,4,0"/>
+            <Setter Property="Foreground" Value="{x:Static theme:LabWorkspace.TextSecondary}"/>
+            <Setter Property="FontSize" Value="{DynamicResource rc.SecondaryFontSize}"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="local:MarkButton">
+                        <Border x:Name="Frame" Background="Transparent" BorderBrush="{x:Static theme:LabWorkspace.LineStrong}"
+                                BorderThickness="1" CornerRadius="3" Padding="8,0">
+                            <ContentPresenter VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Frame" Property="Background" Value="{x:Static theme:LabWorkspace.Hover}"/>
+                            </Trigger>
+                            <Trigger Property="IsOn" Value="True">
+                                <Setter TargetName="Frame" Property="Background" Value="{x:Static theme:LabWorkspace.LineStrong}"/>
+                                <Setter Property="Foreground" Value="{x:Static theme:LabTheme.Text}"/>
+                                <Setter Property="FontWeight" Value="SemiBold"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="ReasonChip" TargetType="Border">
+            <Setter Property="BorderBrush" Value="{x:Static theme:LabWorkspace.LineStrong}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="CornerRadius" Value="3"/>
+            <Setter Property="Padding" Value="5,1"/>
+            <Setter Property="Margin" Value="0,0,4,0"/>
+        </Style>
+
+        <!-- ИЗМ. badge (09 §6.3) -->
+        <Style x:Key="EditedBadge" TargetType="Border">
+            <Setter Property="BorderBrush" Value="{x:Static theme:LabWorkspace.ManualLine}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="CornerRadius" Value="2"/>
+            <Setter Property="Padding" Value="3,0"/>
+            <Setter Property="Margin" Value="5,0,0,0"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+        </Style>
+
+        <!-- Mark chip (09 §6.3): ManualBg, ManualLine, ✎ Manual, ManualText -->
+        <DataTemplate x:Key="MarksChip">
+            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                <Border Background="{x:Static theme:LabWorkspace.ManualBg}" BorderBrush="{x:Static theme:LabWorkspace.ManualLine}"
+                        BorderThickness="1" CornerRadius="3" Padding="5,1"
+                        Visibility="{Binding IsObserved, Converter={StaticResource Visible}}">
+                    <StackPanel Orientation="Horizontal">
+                        <Path Style="{StaticResource PencilSign}" Margin="0,0,4,0"/>
+                        <TextBlock Text="{Binding MarksText}" Foreground="{x:Static theme:LabWorkspace.ManualText}"
+                                   FontSize="{DynamicResource rc.SecondaryFontSize}" TextTrimming="CharacterEllipsis"/>
+                    </StackPanel>
+                </Border>
+                <TextBlock Text="{Binding MarksText}" Foreground="{x:Static theme:LabTheme.Muted}"
+                           FontSize="{DynamicResource rc.SecondaryFontSize}" VerticalAlignment="Center"
+                           Visibility="{Binding IsObserved, Converter={x:Static local:PitWallConverters.CollapsedWhenTrue}}"/>
+                <Border Style="{StaticResource EditedBadge}" Visibility="{Binding IsEdited, Converter={StaticResource Visible}}">
+                    <TextBlock Text="ИЗМ." FontSize="10" Foreground="{x:Static theme:LabWorkspace.Manual}"/>
+                </Border>
+                <Path Style="{StaticResource SaveSign}" Margin="6,0,0,0" ToolTip="{Binding SaveText}"/>
+                <TextBlock Style="{StaticResource SaveCaption}"/>
+            </StackPanel>
+        </DataTemplate>
+
+        <!-- The mark panel of one visit (10 §5.3): the focused card and a past visit (10 §5.4) -->
+        <DataTemplate x:Key="MarkPanel" DataType="{x:Type local:VisitEditorViewModel}">
+            <StackPanel>
+                <StackPanel Orientation="Horizontal" Margin="0,2,0,4">
+                    <TextBlock Text="ШИНЫ" Style="{StaticResource Caption}" FontWeight="Bold"/>
+                    <TextBlock Style="{StaticResource Caption}" Margin="8,0,0,0"
+                               Text="{x:Static local:VisitEditorViewModel.JackedUpHint}"/>
+                </StackPanel>
+                <WrapPanel>
+                    <local:MarkButton Content="Поднимали" KeyHint="1" IsOn="{Binding JackedUpOn, Mode=OneWay}"
+                                      Command="{Binding PressCommand}" CommandParameter="JackedUp"
+                                      ToolTip="PW-01: видели домкраты. Это не «4 шины»: возраст шин станет диапазоном"/>
+                    <local:MarkButton Content="4 шины" KeyHint="2" IsOn="{Binding FourTyresOn, Mode=OneWay}"
+                                      Command="{Binding PressCommand}" CommandParameter="FourTyres" ToolTip="PW-02"/>
+                    <local:MarkButton Content="2 шины ▾" KeyHint="3" IsOn="{Binding TwoTyresOn, Mode=OneWay}"
+                                      Command="{Binding PressCommand}" CommandParameter="TwoTyres" ToolTip="PW-03: затем 1 левые · 2 правые · 3 перед · 4 зад"/>
+                    <local:MarkButton Content="Колёса ▾" KeyHint="4" IsOn="{Binding WheelsOn, Mode=OneWay}"
+                                      Command="{Binding PressCommand}" CommandParameter="Wheels" ToolTip="PW-04: затем 1 FL · 2 FR · 3 RL · 4 RR, Enter"/>
+                    <local:MarkButton Content="Не меняли" KeyHint="5" IsOn="{Binding NotChangedOn, Mode=OneWay}"
+                                      Command="{Binding PressCommand}" CommandParameter="TyresNotChanged"
+                                      ToolTip="PW-05: единственный способ записать «шины не меняли»"/>
+                </WrapPanel>
+                <WrapPanel>
+                    <TextBlock Text="2 шины:" Style="{StaticResource Caption}" Margin="0,0,6,6"/>
+                    <local:MarkButton Content="Левые" IsOn="{Binding LeftOn, Mode=OneWay}" Command="{Binding TwoTyresCommand}" CommandParameter="Left" MinHeight="22"/>
+                    <local:MarkButton Content="Правые" IsOn="{Binding RightOn, Mode=OneWay}" Command="{Binding TwoTyresCommand}" CommandParameter="Right" MinHeight="22"/>
+                    <local:MarkButton Content="Перед" IsOn="{Binding FrontOn, Mode=OneWay}" Command="{Binding TwoTyresCommand}" CommandParameter="Front" MinHeight="22"/>
+                    <local:MarkButton Content="Зад" IsOn="{Binding RearOn, Mode=OneWay}" Command="{Binding TwoTyresCommand}" CommandParameter="Rear" MinHeight="22"/>
+                    <TextBlock Text="колёса:" Style="{StaticResource Caption}" Margin="8,0,6,6"/>
+                    <local:MarkButton Content="FL" IsOn="{Binding FrontLeftOn, Mode=OneWay}" Command="{Binding WheelCommand}" CommandParameter="FrontLeft" MinHeight="22"/>
+                    <local:MarkButton Content="FR" IsOn="{Binding FrontRightOn, Mode=OneWay}" Command="{Binding WheelCommand}" CommandParameter="FrontRight" MinHeight="22"/>
+                    <local:MarkButton Content="RL" IsOn="{Binding RearLeftOn, Mode=OneWay}" Command="{Binding WheelCommand}" CommandParameter="RearLeft" MinHeight="22"/>
+                    <local:MarkButton Content="RR" IsOn="{Binding RearRightOn, Mode=OneWay}" Command="{Binding WheelCommand}" CommandParameter="RearRight" MinHeight="22"/>
+                </WrapPanel>
+                <TextBlock Text="ОСТАЛЬНОЕ" Style="{StaticResource Caption}" FontWeight="Bold" Margin="0,2,0,4"/>
+                <WrapPanel>
+                    <local:MarkButton Content="Заправка" KeyHint="6" IsOn="{Binding RefuelOn, Mode=OneWay}"
+                                      Command="{Binding PressCommand}" CommandParameter="RefuelSeen" ToolTip="PW-06: без литров"/>
+                    <local:MarkButton Content="Пилот" KeyHint="7" IsOn="{Binding DriverOn, Mode=OneWay}"
+                                      Command="{Binding PressCommand}" CommandParameter="DriverChangeSeen" ToolTip="PW-07: дополняет наблюдение по SessionInfo"/>
+                    <local:MarkButton Content="Ремонт ▾" KeyHint="8" IsOn="{Binding RepairOn, Mode=OneWay}"
+                                      Command="{Binding PressCommand}" CommandParameter="RepairSeen" ToolTip="PW-08: затем 1 быстрый · 2 долгий"/>
+                    <local:MarkButton Content="Частично…" KeyHint="9" IsOn="{Binding PartialOn, Mode=OneWay}"
+                                      Command="{Binding PressCommand}" CommandParameter="Partial"
+                                      ToolTip="PW-09: отметьте увиденное, Enter. Остальное — «неизвестно»"/>
+                    <local:MarkButton Content="Пропущено" KeyHint="0" IsOn="{Binding MissedOn, Mode=OneWay}"
+                                      Command="{Binding PressCommand}" CommandParameter="Missed" ToolTip="PW-10: стоянку не видели — только явно"/>
+                </WrapPanel>
+
+                <!-- Second step (10 §5.3): Esc cancels -->
+                <Border Visibility="{Binding IsStepOpen, Converter={StaticResource Visible}}" Margin="0,2,0,4" Padding="8,6"
+                        Background="{x:Static theme:LabWorkspace.ManualBg}" BorderBrush="{x:Static theme:LabWorkspace.Manual}"
+                        BorderThickness="1" CornerRadius="3" AutomationProperties.AutomationId="rc-pitwall-step">
+                    <StackPanel>
+                        <TextBlock Text="{Binding StepText}" TextWrapping="Wrap" Foreground="{x:Static theme:LabWorkspace.ManualText}"
+                                   FontSize="{DynamicResource rc.SecondaryFontSize}" Margin="0,0,0,6"/>
+                        <WrapPanel>
+                            <WrapPanel Visibility="{Binding StepRepair, Converter={StaticResource Visible}}">
+                                <local:MarkButton Content="Быстрый" KeyHint="1" IsOn="{Binding RepairQuickOn, Mode=OneWay}" Command="{Binding RepairCommand}" CommandParameter="Quick"/>
+                                <local:MarkButton Content="Долгий" KeyHint="2" IsOn="{Binding RepairLongOn, Mode=OneWay}" Command="{Binding RepairCommand}" CommandParameter="Long"/>
+                                <local:MarkButton Content="Без уточнения" KeyHint="Enter" Command="{Binding EnterCommand}"/>
+                            </WrapPanel>
+                            <WrapPanel Visibility="{Binding StepPartial, Converter={StaticResource Visible}}">
+                                <local:MarkButton Content="Заправка" KeyHint="6" IsOn="{Binding DraftRefuelOn, Mode=OneWay}" Command="{Binding PartialSeenCommand}" CommandParameter="RefuelSeen"/>
+                                <local:MarkButton Content="Пилот" KeyHint="7" IsOn="{Binding DraftDriverOn, Mode=OneWay}" Command="{Binding PartialSeenCommand}" CommandParameter="DriverChangeSeen"/>
+                                <local:MarkButton Content="Ремонт" KeyHint="8" IsOn="{Binding DraftRepairOn, Mode=OneWay}" Command="{Binding PartialSeenCommand}" CommandParameter="RepairSeen"/>
+                                <local:MarkButton Content="Записать" KeyHint="Enter" Command="{Binding EnterCommand}"/>
+                            </WrapPanel>
+                            <WrapPanel Visibility="{Binding StepWheels, Converter={StaticResource Visible}}">
+                                <local:MarkButton Content="Записать" KeyHint="Enter" Command="{Binding EnterCommand}"/>
+                            </WrapPanel>
+                            <local:MarkButton Content="Отмена" KeyHint="Esc" Command="{Binding EscapeCommand}"/>
+                        </WrapPanel>
+                    </StackPanel>
+                </Border>
+
+                <StackPanel Orientation="Horizontal" Margin="0,2,0,0">
+                    <Path Style="{StaticResource PencilSign}" Margin="0,0,5,0"
+                          Visibility="{Binding HasMarks, Converter={StaticResource Visible}}"/>
+                    <TextBlock Text="{Binding MarksText}" Style="{StaticResource Secondary}"/>
+                </StackPanel>
+            </StackPanel>
+        </DataTemplate>
+
+        <!-- A visit row of «Закрытые за 5 мин» (10 §5.1) -->
+        <DataTemplate x:Key="ClosedRow" DataType="{x:Type local:VisitRow}">
+            <DockPanel Margin="0,0,0,4" LastChildFill="True">
+                <Button DockPanel.Dock="Right" Style="{StaticResource Link}" Content="{Binding ActionText}" Click="EditVisit_Click"/>
+                <Rectangle DockPanel.Dock="Left" Width="3" Height="16" Fill="{Binding ClassBrush}" Margin="0,0,6,0"/>
+                <TextBlock DockPanel.Dock="Left" Text="{Binding CarText}" FontWeight="Bold" Width="44" Style="{StaticResource Cell}"/>
+                <TextBlock DockPanel.Dock="Left" Style="{StaticResource Cell}" MaxWidth="240">
+                    <Run Text="{Binding TeamText, Mode=OneWay}"/><Run Text=" · визит "/><Run Text="{Binding VisitText, Mode=OneWay}"/>
+                </TextBlock>
+                <ContentPresenter Content="{Binding}" ContentTemplate="{StaticResource MarksChip}" HorizontalAlignment="Left"/>
+            </DockPanel>
+        </DataTemplate>
+
+        <!-- Queue card (09 §6.7) -->
+        <DataTemplate x:Key="QueueCard" DataType="{x:Type local:QueueCardViewModel}">
+            <Border x:Name="CardFrame" Margin="0,0,0,8" Padding="10,8" CornerRadius="3"
+                    Background="{x:Static theme:LabWorkspace.Row}" BorderBrush="{x:Static theme:LabWorkspace.LineStrong}" BorderThickness="1"
+                    MouseLeftButtonDown="Card_MouseLeftButtonDown" AutomationProperties.AutomationId="rc-pitwall-card">
+                <StackPanel>
+                    <DockPanel LastChildFill="True">
+                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+                            <TextBlock x:Name="Phase" Text="{Binding PhaseCaption}" FontWeight="Bold" FontSize="{DynamicResource rc.DataFontSize}" VerticalAlignment="Center"/>
+                            <TextBlock x:Name="Timer" Text="{Binding TimerText}" FontWeight="Bold" FontSize="18" Margin="6,0,0,0"
+                                       Typography.NumeralAlignment="Tabular" VerticalAlignment="Center"/>
+                        </StackPanel>
+                        <Rectangle DockPanel.Dock="Left" Width="4" Height="20" Fill="{Binding ClassBrush}" Margin="0,0,8,0"/>
+                        <TextBlock DockPanel.Dock="Left" Text="{Binding CarText}" FontWeight="Bold" FontSize="16" VerticalAlignment="Center" Margin="0,0,8,0"/>
+                        <TextBlock DockPanel.Dock="Left" Text="{Binding TeamText}" FontWeight="Bold" FontSize="{DynamicResource rc.DataFontSize}"
+                                   VerticalAlignment="Center" TextTrimming="CharacterEllipsis" MaxWidth="260"/>
+                        <TextBlock Text="{Binding ClassText}" Style="{StaticResource Secondary}" Margin="8,0,0,0" TextTrimming="CharacterEllipsis"/>
+                    </DockPanel>
+                    <TextBlock Text="{Binding InfoText}" Style="{StaticResource Secondary}" Margin="0,3,0,3" TextTrimming="CharacterEllipsis"/>
+                    <WrapPanel>
+                        <ItemsControl ItemsSource="{Binding ReasonChips}" Focusable="False">
+                            <ItemsControl.ItemsPanel>
+                                <ItemsPanelTemplate><WrapPanel/></ItemsPanelTemplate>
+                            </ItemsControl.ItemsPanel>
+                            <ItemsControl.ItemTemplate>
+                                <DataTemplate>
+                                    <Border Style="{StaticResource ReasonChip}">
+                                        <TextBlock Text="{Binding}" FontSize="10" FontWeight="Bold" Foreground="{x:Static theme:LabWorkspace.TextSecondary}"/>
+                                    </Border>
+                                </DataTemplate>
+                            </ItemsControl.ItemTemplate>
+                        </ItemsControl>
+                        <TextBlock Text="{Binding PriorityText}" Style="{StaticResource Caption}" Margin="4,0,0,0"/>
+                    </WrapPanel>
+
+                    <!-- In focus: the whole mark panel with keys 1–0 (bound to the editor of the focused visit) -->
+                    <ContentControl Margin="0,8,0,0" Focusable="False"
+                                    Visibility="{Binding IsFocused, Converter={StaticResource Visible}}"
+                                    Content="{Binding DataContext.Editor, RelativeSource={RelativeSource AncestorType=UserControl}}"
+                                    ContentTemplate="{StaticResource MarkPanel}"/>
+                    <!-- In the queue: compact, buttons without keys; a click is one action (focus + mark) -->
+                    <WrapPanel Margin="0,8,0,0" Visibility="{Binding IsFocused, Converter={x:Static local:PitWallConverters.CollapsedWhenTrue}}">
+                        <local:MarkButton Content="Поднимали" Command="{Binding PressCommand}" CommandParameter="JackedUp"/>
+                        <local:MarkButton Content="4 шины" Command="{Binding PressCommand}" CommandParameter="FourTyres"/>
+                        <local:MarkButton Content="2 шины ▾" Command="{Binding PressCommand}" CommandParameter="TwoTyres"/>
+                        <local:MarkButton Content="Не меняли" Command="{Binding PressCommand}" CommandParameter="TyresNotChanged"/>
+                        <local:MarkButton Content="Заправка" Command="{Binding PressCommand}" CommandParameter="RefuelSeen"/>
+                        <local:MarkButton Content="Пилот" Command="{Binding PressCommand}" CommandParameter="DriverChangeSeen"/>
+                        <local:MarkButton Content="Пропущено" Command="{Binding PressCommand}" CommandParameter="Missed"/>
+                        <local:MarkButton Content="Ещё…" Command="{Binding FocusCommand}"/>
+                    </WrapPanel>
+
+                    <!-- Marks of the visit and their durability: sign and caption, never colour alone (06 §14.2) -->
+                    <StackPanel Orientation="Horizontal" Margin="0,2,0,0">
+                        <Path Style="{StaticResource PencilSign}" Margin="0,0,5,0" Visibility="{Binding HasMarks, Converter={StaticResource Visible}}"/>
+                        <TextBlock Text="{Binding MarksText}" Style="{StaticResource Secondary}"/>
+                        <Border Style="{StaticResource EditedBadge}" Visibility="{Binding IsEdited, Converter={StaticResource Visible}}">
+                            <TextBlock Text="ИЗМ." FontSize="10" Foreground="{x:Static theme:LabWorkspace.Manual}"/>
+                        </Border>
+                        <Path Style="{StaticResource SaveSign}" Margin="8,0,0,0" ToolTip="{Binding SaveText}"/>
+                        <TextBlock Style="{StaticResource SaveCaption}"/>
+                    </StackPanel>
+
+                    <!-- Confirmation (10 §5.3): «✎ Записано 14:12:27 · «4 шины» · визит 14 · Отменить Ctrl Z» -->
+                    <Border Margin="0,6,0,0" Padding="8,4" CornerRadius="3" Background="{x:Static theme:LabWorkspace.ManualBg}"
+                            BorderBrush="{x:Static theme:LabWorkspace.ManualLine}" BorderThickness="1"
+                            Visibility="{Binding HasConfirmation, Converter={StaticResource Visible}}">
+                        <DockPanel LastChildFill="True">
+                            <Button DockPanel.Dock="Right" Style="{StaticResource Link}" Content="{Binding ConfirmationAction}"
+                                    Command="{Binding ConfirmationCommand}"/>
+                            <Path Style="{StaticResource PencilSign}" Margin="0,0,6,0"/>
+                            <TextBlock Text="{Binding Confirmation}" Foreground="{x:Static theme:LabWorkspace.ManualText}"
+                                       FontSize="{DynamicResource rc.SecondaryFontSize}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                        </DockPanel>
+                    </Border>
+                    <!-- «Не видели ≠ не делали» (10 §5.4, 07 §5.4) -->
+                    <TextBlock Text="{Binding UnobservedHint}" TextWrapping="Wrap" Style="{StaticResource Secondary}" Margin="0,6,0,0"
+                               Visibility="{Binding ShowUnobservedHint, Converter={StaticResource Visible}}"/>
+                </StackPanel>
+            </Border>
+            <DataTemplate.Triggers>
+                <DataTrigger Binding="{Binding IsFocused}" Value="True">
+                    <Setter TargetName="CardFrame" Property="BorderBrush" Value="{x:Static theme:LabTheme.Gold}"/>
+                    <Setter TargetName="CardFrame" Property="BorderThickness" Value="2"/>
+                </DataTrigger>
+                <DataTrigger Binding="{Binding IsInStall}" Value="True">
+                    <Setter TargetName="Phase" Property="Foreground" Value="{x:Static theme:LabTheme.Gold}"/>
+                    <Setter TargetName="Timer" Property="Foreground" Value="{x:Static theme:LabTheme.Gold}"/>
+                </DataTrigger>
+                <DataTrigger Binding="{Binding IsClosing}" Value="True">
+                    <Setter TargetName="Phase" Property="Foreground" Value="{x:Static theme:LabWorkspace.TextSecondary}"/>
+                    <Setter TargetName="Timer" Property="Foreground" Value="{x:Static theme:LabWorkspace.TextSecondary}"/>
+                </DataTrigger>
+            </DataTemplate.Triggers>
+        </DataTemplate>
+
+        <!-- Past visit panel (10 §5.4): the same mark panel, title and close -->
+        <DataTemplate x:Key="PastEditor">
+            <Border Padding="10,8" Margin="0,4,0,8" CornerRadius="3" Background="{x:Static theme:LabWorkspace.Row}"
+                    BorderBrush="{x:Static theme:LabTheme.Gold}" BorderThickness="2" AutomationProperties.AutomationId="rc-pitwall-past-editor">
+                <StackPanel>
+                    <DockPanel Margin="0,0,0,6">
+                        <Button DockPanel.Dock="Right" Style="{StaticResource Link}" Content="Закрыть · Esc" Command="{Binding CloseVisitEditorCommand}"/>
+                        <TextBlock Text="{Binding PastEditorTitle}" FontWeight="Bold" FontSize="{DynamicResource rc.DataFontSize}" VerticalAlignment="Center"/>
+                    </DockPanel>
+                    <ContentControl Content="{Binding PastEditor}" ContentTemplate="{StaticResource MarkPanel}" Focusable="False"/>
+                </StackPanel>
+            </Border>
+        </DataTemplate>
+
+        <!-- Undo toast (09 §6.10): 36 px, ManualBg, ✎; error toast with ⚠ -->
+        <DataTemplate x:Key="Toast">
+            <Border x:Name="ToastFrame" MinHeight="36" Padding="10,0" Background="{x:Static theme:LabWorkspace.ManualBg}"
+                    BorderBrush="{x:Static theme:LabWorkspace.Manual}" BorderThickness="0,1,0,0"
+                    Visibility="{Binding IsToastVisible, Converter={StaticResource Visible}}" AutomationProperties.AutomationId="rc-pitwall-toast">
+                <DockPanel LastChildFill="True">
+                    <Button DockPanel.Dock="Right" Style="{StaticResource Link}" Command="{Binding DismissToastCommand}" ToolTip="Закрыть"
+                            AutomationProperties.Name="Закрыть">
+                        <Path Style="{StaticResource Sign}" Stroke="{x:Static theme:LabWorkspace.TextSecondary}"
+                              Data="{Binding Source={x:Static theme:LabWorkspaceIcons.Cross}, Path=Geometry}"/>
+                    </Button>
+                    <Button x:Name="ToastUndo" DockPanel.Dock="Right" Style="{StaticResource Link}" Content="Отменить Ctrl Z"
+                            Command="{Binding UndoCommand}" IsEnabled="{Binding CanUndo}"/>
+                    <Path x:Name="ToastSign" Style="{StaticResource Sign}" Margin="0,0,8,0" Stroke="{x:Static theme:LabWorkspace.Manual}"
+                          Data="{Binding Source={x:Static theme:LabWorkspaceIcons.Pencil}, Path=Geometry}"/>
+                    <TextBlock Text="{Binding ToastText}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+                               FontSize="{DynamicResource rc.TextFontSize}" Foreground="{x:Static theme:LabWorkspace.ManualText}"/>
+                </DockPanel>
+            </Border>
+            <DataTemplate.Triggers>
+                <DataTrigger Binding="{Binding IsToastError}" Value="True">
+                    <Setter TargetName="ToastFrame" Property="BorderBrush" Value="{x:Static theme:LabTheme.Red}"/>
+                    <Setter TargetName="ToastFrame" Property="Background" Value="{x:Static theme:LabWorkspace.Row}"/>
+                    <Setter TargetName="ToastSign" Property="Data" Value="{Binding Source={x:Static theme:LabWorkspaceIcons.Warning}, Path=Geometry}"/>
+                    <Setter TargetName="ToastSign" Property="Stroke" Value="{x:Static theme:LabTheme.Red}"/>
+                    <Setter TargetName="ToastUndo" Property="Visibility" Value="Collapsed"/>
+                </DataTrigger>
+            </DataTemplate.Triggers>
+        </DataTemplate>
+
+        <Style x:Key="PhaseTag" TargetType="Border">
+            <Setter Property="BorderThickness" Value="1.5"/>
+            <Setter Property="CornerRadius" Value="3"/>
+            <Setter Property="Height" Value="17"/>
+            <Setter Property="Padding" Value="4,0"/>
+            <Setter Property="HorizontalAlignment" Value="Left"/>
+            <Setter Property="BorderBrush" Value="{x:Static theme:LabTheme.Gold}"/>
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding Phase}" Value="InStall">
+                    <Setter Property="Background" Value="{x:Static theme:LabTheme.Gold}"/>
+                </DataTrigger>
+                <DataTrigger Binding="{Binding Phase}" Value="PitExit">
+                    <Setter Property="BorderBrush" Value="{x:Static theme:LabTheme.Blue}"/>
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+
+        <Style x:Key="RowItem" TargetType="ListBoxItem">
+            <Setter Property="Focusable" Value="True"/>
+            <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+            <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ListBoxItem">
+                        <Border x:Name="Frame" Background="Transparent" BorderBrush="Transparent" BorderThickness="2,0,0,0"
+                                Height="{DynamicResource rc.RowHeight}" MinHeight="24" Padding="6,0">
+                            <ContentPresenter VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Frame" Property="Background" Value="{x:Static theme:LabWorkspace.Hover}"/>
+                            </Trigger>
+                            <Trigger Property="IsSelected" Value="True">
+                                <Setter TargetName="Frame" Property="Background" Value="{x:Static theme:LabWorkspace.Selected}"/>
+                                <Setter TargetName="Frame" Property="BorderBrush" Value="{x:Static theme:LabWorkspace.SelectedEdge}"/>
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="Frame" Property="BorderBrush" Value="{x:Static theme:LabTheme.Gold}"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </UserControl.Resources>
+
+    <Grid>
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition x:Name="QueueColumn" Width="700"/>
+            <ColumnDefinition x:Name="ColumnGap" Width="2"/>
+            <ColumnDefinition x:Name="RightColumn" Width="*"/>
+        </Grid.ColumnDefinitions>
+
+        <!-- ================= Left: observation queue (10 §5.1, §5.2) ================= -->
+        <Border x:Name="QueueRoot" Grid.Column="0" Focusable="True" FocusVisualStyle="{x:Null}" Background="{x:Static theme:LabWorkspace.Panel}"
+                KeyboardNavigation.TabNavigation="None" KeyboardNavigation.ControlTabNavigation="None"
+                PreviewKeyDown="QueueRoot_PreviewKeyDown" PreviewMouseDown="QueueRoot_PreviewMouseDown"
+                AutomationProperties.AutomationId="rc-pitwall-queue" AutomationProperties.Name="Очередь наблюдений">
+            <DockPanel LastChildFill="True">
+                <ContentControl x:Name="QueueToast" DockPanel.Dock="Bottom" Content="{Binding}" ContentTemplate="{StaticResource Toast}" Focusable="False"/>
+                <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
+                    <StackPanel Margin="10,6,10,10">
+                        <DockPanel x:Name="QueueHeader" Margin="0,0,0,6">
+                            <TextBlock DockPanel.Dock="Right" Text="фокус: машина в боксе · Tab — следующая" Style="{StaticResource Caption}"/>
+                            <TextBlock Text="ОЧЕРЕДЬ НАБЛЮДЕНИЙ · порядок по приоритету (04 §6.3)" Style="{StaticResource Caption}" FontWeight="Bold"/>
+                        </DockPanel>
+
+                        <!-- Permanent line (10 §5.1, 04 §6.2) -->
+                        <Border Padding="10,6" Margin="0,0,0,8" CornerRadius="3" BorderThickness="1"
+                                BorderBrush="{x:Static theme:LabTheme.Blue}" Background="{x:Static theme:LabWorkspace.Selected}"
+                                AutomationProperties.AutomationId="rc-pitwall-camera-notice">
+                            <TextBlock Text="{x:Static local:PitWallViewModel.CameraNotice}" TextWrapping="Wrap"
+                                       Foreground="{x:Static theme:LabTheme.BlueText}" FontSize="{DynamicResource rc.SecondaryFontSize}"/>
+                        </Border>
+
+                        <!-- The queue refused a command (10 §5.3, §10): visible until the next accepted action -->
+                        <Border Padding="10,6" Margin="0,0,0,8" CornerRadius="3" BorderThickness="1"
+                                BorderBrush="{x:Static theme:LabTheme.Red}" Background="{x:Static theme:LabWorkspace.Row}"
+                                Visibility="{Binding HasError, Converter={StaticResource Visible}}"
+                                AutomationProperties.AutomationId="rc-pitwall-error">
+                            <StackPanel Orientation="Horizontal">
+                                <Path Style="{StaticResource Sign}" Stroke="{x:Static theme:LabTheme.Red}" Margin="0,0,8,0"
+                                      Data="{Binding Source={x:Static theme:LabWorkspaceIcons.Warning}, Path=Geometry}"/>
+                                <TextBlock Text="{Binding ErrorText}" FontWeight="SemiBold" Foreground="{x:Static theme:LabTheme.Text}"
+                                           FontSize="{DynamicResource rc.TextFontSize}"/>
+                            </StackPanel>
+                        </Border>
+
+                        <TextBlock Text="Машин на пит-лейне нет. Карточка появится при въезде." Style="{StaticResource Secondary}" Margin="0,4,0,8"
+                                   Visibility="{Binding HasCards, Converter={x:Static local:PitWallConverters.CollapsedWhenTrue}}"/>
+                        <ItemsControl ItemsSource="{Binding Cards}" ItemTemplate="{StaticResource QueueCard}" Focusable="False"/>
+
+                        <!-- «Ещё N» (04 §6.3, 10 §5.2) -->
+                        <Border Padding="8,6" Margin="0,0,0,8" CornerRadius="3" BorderThickness="1" BorderBrush="{x:Static theme:LabWorkspace.LineStrong}"
+                                Visibility="{Binding HasMore, Converter={StaticResource Visible}}">
+                            <StackPanel>
+                                <TextBlock Text="{Binding MoreText}" FontWeight="Bold" FontSize="{DynamicResource rc.SecondaryFontSize}" Margin="0,0,0,4"/>
+                                <ItemsControl ItemsSource="{Binding More}" Focusable="False">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate DataType="{x:Type local:MoreCardRow}">
+                                            <TextBlock Text="{Binding Text}" Style="{StaticResource Secondary}" TextTrimming="CharacterEllipsis"/>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                            </StackPanel>
+                        </Border>
+
+                        <ContentControl x:Name="PastEditorLeft" Content="{Binding}" ContentTemplate="{StaticResource PastEditor}" Focusable="False" Visibility="Collapsed"/>
+
+                        <StackPanel x:Name="QueueDetails">
+                            <!-- «Закрытые за 5 мин» (10 §5.1) -->
+                            <StackPanel Visibility="{Binding HasRecentlyClosed, Converter={StaticResource Visible}}">
+                                <TextBlock Text="ЗАКРЫТЫЕ ЗА 5 МИН" Style="{StaticResource SectionTitle}"/>
+                                <ItemsControl ItemsSource="{Binding RecentlyClosed}" ItemTemplate="{StaticResource ClosedRow}" Focusable="False"/>
+                            </StackPanel>
+
+                            <!-- Coverage (10 §5.1) -->
+                            <TextBlock Text="ПОКРЫТИЕ НАБЛЮДЕНИЙ" Style="{StaticResource SectionTitle}"/>
+                            <TextBlock Text="{Binding CoverageText}" FontSize="{DynamicResource rc.TextFontSize}" TextWrapping="Wrap"
+                                       AutomationProperties.AutomationId="rc-pitwall-coverage"/>
+                            <local:CoverageBar Marked="{Binding CoverageMarkedFraction}" Partial="{Binding CoveragePartialFraction}" Height="6" Margin="0,4,0,4"/>
+                            <TextBlock Text="{x:Static local:PitWallViewModel.CoverageExplanation}" Style="{StaticResource Secondary}" TextWrapping="Wrap"/>
+
+                            <!-- «Скоро в боксы ≈» (10 §5.1) -->
+                            <StackPanel Visibility="{Binding HasSoon, Converter={StaticResource Visible}}">
+                                <TextBlock Text="СКОРО В БОКСЫ ≈ · по окнам пита (оценка, 07)" Style="{StaticResource SectionTitle}"/>
+                                <ItemsControl ItemsSource="{Binding Soon}" Focusable="False">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate DataType="{x:Type local:SoonRow}">
+                                            <DockPanel Margin="0,0,0,3">
+                                                <TextBlock DockPanel.Dock="Right" Text="{Binding EtaText}" Style="{StaticResource Secondary}"/>
+                                                <TextBlock x:Name="SoonText" Text="{Binding Text}" FontSize="{DynamicResource rc.SecondaryFontSize}" TextTrimming="CharacterEllipsis"/>
+                                            </DockPanel>
+                                            <DataTemplate.Triggers>
+                                                <DataTrigger Binding="{Binding IsOwn}" Value="True">
+                                                    <Setter TargetName="SoonText" Property="Foreground" Value="{x:Static theme:LabTheme.GoldText}"/>
+                                                </DataTrigger>
+                                            </DataTemplate.Triggers>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                            </StackPanel>
+
+                            <!-- Key grid (10 §5.1, §9) -->
+                            <TextBlock Text="КЛАВИШИ" Style="{StaticResource SectionTitle}"/>
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <Grid.RowDefinitions>
+                                    <RowDefinition/>
+                                    <RowDefinition/>
+                                    <RowDefinition/>
+                                </Grid.RowDefinitions>
+                                <Border Grid.Row="0" Grid.Column="0" Style="{StaticResource KeyHint}" Margin="0,0,6,4"><TextBlock Text="1 … 0" Style="{StaticResource Caption}"/></Border>
+                                <TextBlock Grid.Row="0" Grid.Column="1" Text="отметки PW-01 … PW-10 (карточка в фокусе)" Style="{StaticResource Caption}" Margin="0,0,12,4"/>
+                                <Border Grid.Row="0" Grid.Column="2" Style="{StaticResource KeyHint}" Margin="0,0,6,4"><TextBlock Text="Tab" Style="{StaticResource Caption}"/></Border>
+                                <TextBlock Grid.Row="0" Grid.Column="3" Text="следующая карточка (Shift — предыдущая)" Style="{StaticResource Caption}" Margin="0,0,0,4"/>
+                                <Border Grid.Row="1" Grid.Column="0" Style="{StaticResource KeyHint}" Margin="0,0,6,4"><TextBlock Text="Ctrl Z · Ctrl Y" Style="{StaticResource Caption}"/></Border>
+                                <TextBlock Grid.Row="1" Grid.Column="1" Text="отменить · повторить" Style="{StaticResource Caption}" Margin="0,0,12,4"/>
+                                <Border Grid.Row="1" Grid.Column="2" Style="{StaticResource KeyHint}" Margin="0,0,6,4"><TextBlock Text="Enter" Style="{StaticResource Caption}"/></Border>
+                                <TextBlock Grid.Row="1" Grid.Column="3" Text="записать второй шаг · визит в истории" Style="{StaticResource Caption}" Margin="0,0,0,4"/>
+                                <Border Grid.Row="2" Grid.Column="0" Style="{StaticResource KeyHint}" Margin="0,0,6,0"><TextBlock Text="Esc" Style="{StaticResource Caption}"/></Border>
+                                <TextBlock Grid.Row="2" Grid.Column="1" Text="отменить второй шаг" Style="{StaticResource Caption}" Margin="0,0,12,0"/>
+                            </Grid>
+                        </StackPanel>
+                    </StackPanel>
+                </ScrollViewer>
+            </DockPanel>
+        </Border>
+
+        <!-- ================= Right: pit-lane monitor (10 §5.5) and visit history (10 §5.1, §5.4) ================= -->
+        <Grid x:Name="RightRoot" Grid.Column="2" Background="{x:Static theme:LabWorkspace.Panel}">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="*"/>
+                <RowDefinition Height="Auto"/>
+            </Grid.RowDefinitions>
+
+            <DockPanel Grid.Row="0" Margin="10,6,10,0">
+                <TextBlock Text="МОНИТОР ПИТ-ЛЕЙНА" Style="{StaticResource Caption}" FontWeight="Bold" Margin="0,0,10,0"/>
+                <TextBlock Text="{Binding MonitorCaption}" Style="{StaticResource Caption}" TextTrimming="CharacterEllipsis"
+                           AutomationProperties.AutomationId="rc-pitwall-monitor-caption"/>
+            </DockPanel>
+            <local:PitLaneSchematic x:Name="Schematic" Grid.Row="1" Margin="10,4,10,4" AutomationProperties.AutomationId="rc-pitwall-schematic"/>
+
+            <StackPanel Grid.Row="2" Margin="10,0,10,6">
+                <Grid Margin="6,0,0,2">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="48"/><ColumnDefinition Width="2*"/><ColumnDefinition Width="60"/><ColumnDefinition Width="64"/>
+                        <ColumnDefinition Width="70"/><ColumnDefinition Width="80"/><ColumnDefinition Width="70"/><ColumnDefinition Width="70"/>
+                        <ColumnDefinition Width="52"/><ColumnDefinition Width="3*"/>
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Grid.Column="0" Text="№" Style="{StaticResource HeaderCell}"/>
+                    <TextBlock Grid.Column="1" Text="КОМАНДА" Style="{StaticResource HeaderCell}"/>
+                    <TextBlock Grid.Column="2" Text="КЛАСС" Style="{StaticResource HeaderCell}"/>
+                    <TextBlock Grid.Column="3" Text="ФАЗА" Style="{StaticResource HeaderCell}"/>
+                    <TextBlock Grid.Column="4" Text="ВЪЕЗД" Style="{StaticResource HeaderCell}"/>
+                    <TextBlock Grid.Column="5" Text="В ПИТ-ЛЕЙНЕ" Style="{StaticResource HeaderCell}"/>
+                    <TextBlock Grid.Column="6" Text="СТОЯНКА" Style="{StaticResource HeaderCell}"/>
+                    <TextBlock Grid.Column="7" Text="ОБЫЧНО ○" Style="{StaticResource HeaderCell}"/>
+                    <TextBlock Grid.Column="8" Text="Δ" Style="{StaticResource HeaderCell}"/>
+                    <TextBlock Grid.Column="9" Text="НАБЛЮДЕНИЕ" Style="{StaticResource HeaderCell}"/>
+                </Grid>
+                <TextBlock Text="Машин на пит-лейне нет" Style="{StaticResource Secondary}" Margin="6,2,0,2"
+                           Visibility="{Binding HasMonitorRows, Converter={x:Static local:PitWallConverters.CollapsedWhenTrue}}"/>
+                <ItemsControl ItemsSource="{Binding MonitorRows}" Focusable="False" AutomationProperties.AutomationId="rc-pitwall-monitor">
+                    <ItemsControl.ItemTemplate>
+                        <DataTemplate DataType="{x:Type local:MonitorRow}">
+                            <Border x:Name="MonRow" Padding="6,0" Height="24" BorderThickness="2,0,0,0" BorderBrush="Transparent">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="48"/><ColumnDefinition Width="2*"/><ColumnDefinition Width="60"/><ColumnDefinition Width="64"/>
+                                        <ColumnDefinition Width="70"/><ColumnDefinition Width="80"/><ColumnDefinition Width="70"/><ColumnDefinition Width="70"/>
+                                        <ColumnDefinition Width="52"/><ColumnDefinition Width="3*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <TextBlock Grid.Column="0" Text="{Binding CarText}" FontWeight="Bold" Style="{StaticResource Cell}"/>
+                                    <TextBlock Grid.Column="1" Text="{Binding TeamText}" FontWeight="SemiBold" Style="{StaticResource Cell}"/>
+                                    <TextBlock Grid.Column="2" Text="{Binding ClassText}" Style="{StaticResource Cell}"/>
+                                    <Border Grid.Column="3" Style="{StaticResource PhaseTag}">
+                                        <TextBlock x:Name="PhaseText" Text="{Binding PhaseText}" FontSize="10" FontWeight="Bold" VerticalAlignment="Center"/>
+                                    </Border>
+                                    <TextBlock Grid.Column="4" Text="{Binding EntryText}" Style="{StaticResource Cell}"/>
+                                    <TextBlock Grid.Column="5" Text="{Binding LaneText}" Style="{StaticResource Cell}"/>
+                                    <TextBlock Grid.Column="6" Text="{Binding StallText}" Style="{StaticResource Cell}"/>
+                                    <TextBlock Grid.Column="7" Text="{Binding TypicalText}" Style="{StaticResource Cell}"/>
+                                    <TextBlock Grid.Column="8" Text="{Binding DeltaText}" Style="{StaticResource Cell}"/>
+                                    <TextBlock Grid.Column="9" Text="{Binding ObservationText}" Style="{StaticResource Cell}" Foreground="{x:Static theme:LabWorkspace.ManualText}"/>
+                                </Grid>
+                            </Border>
+                            <DataTemplate.Triggers>
+                                <DataTrigger Binding="{Binding IsOwn}" Value="True">
+                                    <Setter TargetName="MonRow" Property="Background" Value="{x:Static theme:LabWorkspace.OwnRow}"/>
+                                </DataTrigger>
+                                <DataTrigger Binding="{Binding IsFocused}" Value="True">
+                                    <Setter TargetName="MonRow" Property="BorderBrush" Value="{x:Static theme:LabTheme.Gold}"/>
+                                </DataTrigger>
+                                <DataTrigger Binding="{Binding Phase}" Value="InStall">
+                                    <Setter TargetName="PhaseText" Property="Foreground" Value="{x:Static theme:LabTheme.PlayerCellText}"/>
+                                </DataTrigger>
+                                <DataTrigger Binding="{Binding Phase}" Value="PitExit">
+                                    <Setter TargetName="PhaseText" Property="Foreground" Value="{x:Static theme:LabTheme.BlueText}"/>
+                                </DataTrigger>
+                            </DataTemplate.Triggers>
+                        </DataTemplate>
+                    </ItemsControl.ItemTemplate>
+                </ItemsControl>
+            </StackPanel>
+
+            <!-- Visit history header: filters and undo / redo (10 §5.1, §5.4) -->
+            <Border Grid.Row="3" Background="{x:Static theme:LabWorkspace.PanelHeader}" BorderBrush="{x:Static theme:LabWorkspace.Line}" BorderThickness="0,1,0,1" Padding="10,4">
+                <StackPanel>
+                    <DockPanel Margin="0,0,0,4">
+                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                            <Button Style="{StaticResource Link}" Content="Отменить Ctrl Z" Command="{Binding UndoCommand}" IsEnabled="{Binding CanUndo}"/>
+                            <Button Style="{StaticResource Link}" Content="Повторить Ctrl Y" Command="{Binding RedoCommand}" IsEnabled="{Binding CanRedo}"/>
+                        </StackPanel>
+                        <TextBlock Text="ИСТОРИЯ ВИЗИТОВ · новые сверху · правка — «Изменить» в строке или Enter" Style="{StaticResource Caption}" FontWeight="Bold"/>
+                    </DockPanel>
+                    <WrapPanel>
+                        <local:MarkButton Style="{StaticResource FilterChip}" Content="{Binding FilterAllText}" Command="{Binding FilterCommand}" CommandParameter="All"
+                                          IsOn="{Binding Filter, Mode=OneWay, Converter={x:Static local:PitWallConverters.EqualsParameter}, ConverterParameter=All}"/>
+                        <local:MarkButton Style="{StaticResource FilterChip}" Content="{Binding FilterUnobservedText}" Command="{Binding FilterCommand}" CommandParameter="Unobserved"
+                                          IsOn="{Binding Filter, Mode=OneWay, Converter={x:Static local:PitWallConverters.EqualsParameter}, ConverterParameter=Unobserved}"/>
+                        <local:MarkButton Style="{StaticResource FilterChip}" Content="{Binding FilterPartialText}" Command="{Binding FilterCommand}" CommandParameter="Partial"
+                                          IsOn="{Binding Filter, Mode=OneWay, Converter={x:Static local:PitWallConverters.EqualsParameter}, ConverterParameter=Partial}"/>
+                        <local:MarkButton Style="{StaticResource FilterChip}" Content="{Binding FilterEditedText}" Command="{Binding FilterCommand}" CommandParameter="Edited"
+                                          IsOn="{Binding Filter, Mode=OneWay, Converter={x:Static local:PitWallConverters.EqualsParameter}, ConverterParameter=Edited}"/>
+                        <local:MarkButton Style="{StaticResource FilterChip}" Content="{Binding FilterWatchText}" Command="{Binding FilterCommand}" CommandParameter="Watchlist"
+                                          IsOn="{Binding Filter, Mode=OneWay, Converter={x:Static local:PitWallConverters.EqualsParameter}, ConverterParameter=Watchlist}"/>
+                    </WrapPanel>
+                </StackPanel>
+            </Border>
+
+            <ContentControl x:Name="PastEditorRight" Grid.Row="4" Margin="10,0,10,0" Content="{Binding}" ContentTemplate="{StaticResource PastEditor}"
+                            Focusable="False" Visibility="Collapsed"/>
+
+            <DockPanel Grid.Row="5" LastChildFill="True">
+                <Grid DockPanel.Dock="Top" Margin="18,4,22,2">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="70"/><ColumnDefinition Width="2*"/><ColumnDefinition Width="40"/><ColumnDefinition Width="48"/>
+                        <ColumnDefinition Width="64"/><ColumnDefinition Width="64"/><ColumnDefinition Width="60"/><ColumnDefinition Width="3*"/>
+                        <ColumnDefinition Width="90"/>
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Grid.Column="0" Text="ВРЕМЯ" Style="{StaticResource HeaderCell}"/>
+                    <TextBlock Grid.Column="1" Text="МАШИНА" Style="{StaticResource HeaderCell}"/>
+                    <TextBlock Grid.Column="2" Text="ВИЗ." Style="{StaticResource HeaderCell}"/>
+                    <TextBlock Grid.Column="3" Text="КРУГ" Style="{StaticResource HeaderCell}"/>
+                    <TextBlock Grid.Column="4" Text="ПИТ-ЛЕЙН" Style="{StaticResource HeaderCell}"/>
+                    <TextBlock Grid.Column="5" Text="СТОЯНКА" Style="{StaticResource HeaderCell}"/>
+                    <TextBlock Grid.Column="6" Text="ПОТЕРЯ" Style="{StaticResource HeaderCell}"/>
+                    <TextBlock Grid.Column="7" Text="ОТМЕТКИ" Style="{StaticResource HeaderCell}"/>
+                </Grid>
+                <ListBox x:Name="HistoryList" ItemsSource="{Binding History}" Background="Transparent" BorderThickness="0"
+                         Foreground="{x:Static theme:LabTheme.Text}" ItemContainerStyle="{StaticResource RowItem}"
+                         VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling"
+                         ScrollViewer.CanContentScroll="True" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                         KeyDown="HistoryList_KeyDown" MouseDoubleClick="HistoryList_MouseDoubleClick"
+                         AutomationProperties.AutomationId="rc-pitwall-history" Margin="10,0,10,0">
+                    <ListBox.ItemTemplate>
+                        <DataTemplate DataType="{x:Type local:VisitRow}">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="70"/><ColumnDefinition Width="2*"/><ColumnDefinition Width="40"/><ColumnDefinition Width="48"/>
+                                    <ColumnDefinition Width="64"/><ColumnDefinition Width="64"/><ColumnDefinition Width="60"/><ColumnDefinition Width="3*"/>
+                                    <ColumnDefinition Width="90"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock Grid.Column="0" Text="{Binding TimeText}" Style="{StaticResource Cell}" Foreground="{x:Static theme:LabTheme.Muted}"/>
+                                <StackPanel Grid.Column="1" Orientation="Horizontal">
+                                    <Rectangle Width="3" Height="14" Fill="{Binding ClassBrush}" Margin="0,0,5,0"/>
+                                    <TextBlock Text="{Binding CarText}" FontWeight="Bold" Style="{StaticResource Cell}" Margin="0,0,5,0"/>
+                                    <TextBlock Text="{Binding TeamText}" Style="{StaticResource Cell}"/>
+                                </StackPanel>
+                                <TextBlock Grid.Column="2" Text="{Binding VisitText}" Style="{StaticResource Cell}"/>
+                                <TextBlock Grid.Column="3" Text="{Binding LapText}" Style="{StaticResource Cell}"/>
+                                <TextBlock Grid.Column="4" Text="{Binding LaneText}" Style="{StaticResource Cell}"/>
+                                <TextBlock Grid.Column="5" Text="{Binding StallText}" Style="{StaticResource Cell}"/>
+                                <TextBlock Grid.Column="6" Text="{Binding LossText}" Style="{StaticResource Cell}"/>
+                                <ContentPresenter Grid.Column="7" Content="{Binding}" ContentTemplate="{StaticResource MarksChip}" HorizontalAlignment="Left"/>
+                                <Button Grid.Column="8" Style="{StaticResource Link}" Content="{Binding ActionText}" HorizontalAlignment="Right" Click="EditVisit_Click"/>
+                            </Grid>
+                        </DataTemplate>
+                    </ListBox.ItemTemplate>
+                </ListBox>
+            </DockPanel>
+
+            <!-- Toast over the bottom edge of the history panel (09 §6.10) -->
+            <ContentControl Grid.Row="6" Content="{Binding}" ContentTemplate="{StaticResource Toast}" Focusable="False"/>
+        </Grid>
+    </Grid>
+</UserControl>
