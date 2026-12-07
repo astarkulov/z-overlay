@@ -14,6 +14,7 @@ using ApexHUD.Core.Theme;
 using ApexHUD.Tests.Compliance;
 using ApexHUD.Windows.RaceControl;
 using ApexHUD.Windows.RaceControl.Shell;
+using ApexHUD.Windows.RaceControl.Views.PitWall;
 using Forms = System.Windows.Forms;
 
 namespace ApexHUD.Tests.RaceControl.UI;
@@ -445,6 +446,156 @@ public class WindowStyleTests
             // Ctrl+Alt+digit does not switch the workspace
             Assert.Equal(WorkspaceId.Strategist, w.Shell.ActiveWorkspace);
             Assert.False(w.HandleKey(Key.A, ModifierKeys.None));
+        }
+        finally { w.Close(); }
+    });
+
+    // ---------------- Ctrl+Z / Ctrl+Y anywhere in the window → the Pit Wall undo stack (DL-033, UI-01-f3) ----------------
+
+    /// <summary>Accepts every command and keeps it (HistoryEngine is not wired: 05 §12 command entry, as in UI-03 tests).</summary>
+    private sealed class RecordingSink : IRaceCommandSink
+    {
+        public readonly List<RaceCommand> Accepted = new();
+        public bool TryEnqueue(RaceCommand command)
+        {
+            Accepted.Add(command);
+            return true;
+        }
+    }
+
+    /// <summary>Synthetic frame: one car (#77, entry 0) on its 14th visit, in its box — its card takes the focus by itself.</summary>
+    private static RaceControlFrame OneCarInItsBox() => new()
+    {
+        FrameSeq = 1,
+        SessionTime = 1000,
+        Rows = [new RowModel { EntryId = 0, CarIdx = 0, CarNumber = "77", ClassName = "GT3" }],
+        Queue = new ObservationQueueView
+        {
+            Active = [new ObservationCard { EntryId = 0, VisitNumber = 14, Phase = CardPhase.InStall, EntryTime = 980, StallStart = 990 }],
+        },
+    };
+
+    [Fact]
+    public void Ctrl_Z_and_Ctrl_Y_anywhere_in_the_window_go_to_the_Pit_Wall_undo_stack() => Sta.Run(() =>
+    {
+        // DL-033: until a common undo service exists, the window keys of 10 §9 («Ctrl+Z / Ctrl+Y (Ctrl+Shift+Z) — окно»)
+        // drive the Pit Wall stack of UI-03, also from a workspace without Pit Wall. Registered the way a host does it.
+        var (w, hwnd) = Hidden();
+        try
+        {
+            var sink = new RecordingSink();
+            var pitWall = new PitWallViewModel(sink);
+            Assert.Null(w.UndoTarget);
+            PitWallView.Register(w, pitWall);
+            Assert.Same(pitWall, w.UndoTarget); // «Стратег» shows «Очередь Pit Wall»
+            w.ApplyFrame(OneCarInItsBox());
+
+            Assert.True(pitWall.PressDigit(2)); // «4 шины» on the card in focus: one accepted command
+            var add = Assert.IsType<AddObservation>(Assert.Single(sink.Accepted));
+            Guid id = add.ObservationId;
+
+            // «Тайминг» has no Pit Wall panel; the keyboard focus is on an ordinary control
+            Assert.True(w.HandleKey(Key.D5, ModifierKeys.Control));
+            Assert.Equal(WorkspaceId.Timing, w.Shell.ActiveWorkspace);
+            var button = new Button();
+
+            Assert.True(w.HandleKey(Key.Z, ModifierKeys.Control, button));
+            Assert.Equal(new RetractObservation(id), sink.Accepted[^1]);
+            Assert.Equal(2, sink.Accepted.Count);
+            Assert.False(pitWall.CanUndo);
+            Assert.True(pitWall.CanRedo);
+
+            Assert.True(w.HandleKey(Key.Y, ModifierKeys.Control, button));
+            Assert.Equal(new ReinstateObservation(id), sink.Accepted[^1]);
+            Assert.Equal(3, sink.Accepted.Count);
+
+            Assert.True(w.HandleKey(Key.Z, ModifierKeys.Control)); // no focus information: not a text field
+            Assert.Equal(new RetractObservation(id), sink.Accepted[^1]);
+            Assert.True(w.HandleKey(Key.Z, ModifierKeys.Control | ModifierKeys.Shift, button)); // Ctrl+Shift+Z = redo
+            Assert.Equal(new ReinstateObservation(id), sink.Accepted[^1]);
+            Assert.Equal(5, sink.Accepted.Count);
+
+            // The same keys in the Pit Wall workspace (the view is there): still one command per key
+            Assert.True(w.HandleKey(Key.D3, ModifierKeys.Control));
+            Assert.Equal(WorkspaceId.PitWall, w.Shell.ActiveWorkspace);
+            Assert.True(w.HandleKey(Key.Z, ModifierKeys.Control, button));
+            Assert.Equal(new RetractObservation(id), sink.Accepted[^1]);
+            Assert.Equal(6, sink.Accepted.Count);
+
+            // Not undo keys: Ctrl+Alt+Z (AltGr on some layouts), Ctrl+Shift+Y, a plain Z
+            Assert.False(w.HandleKey(Key.Z, ModifierKeys.Control | ModifierKeys.Alt, button));
+            Assert.False(w.HandleKey(Key.Y, ModifierKeys.Control | ModifierKeys.Shift, button));
+            Assert.False(w.HandleKey(Key.Z, ModifierKeys.None, button));
+            Assert.Equal(6, sink.Accepted.Count);
+
+            // Empty redo side after the last undo was redone and undone again: the key is still the window's, nothing is sent
+            Assert.True(w.HandleKey(Key.Y, ModifierKeys.Control, button));
+            Assert.Equal(new ReinstateObservation(id), sink.Accepted[^1]);
+            Assert.True(w.HandleKey(Key.Y, ModifierKeys.Control, button));
+            Assert.Equal(7, sink.Accepted.Count);
+
+            AssertNeverShown(w, hwnd);
+        }
+        finally { w.Close(); }
+    });
+
+    [Fact]
+    public void In_a_text_field_Ctrl_Z_and_Ctrl_Y_stay_the_fields_own_undo() => Sta.Run(() =>
+    {
+        // DL-033: «фокус в поле ввода текста — штатная отмена поля»: the window does not take the key, nothing is sent
+        var (w, hwnd) = Hidden();
+        try
+        {
+            var sink = new RecordingSink();
+            var pitWall = new PitWallViewModel(sink);
+            PitWallView.Register(w, pitWall);
+            w.ApplyFrame(OneCarInItsBox());
+            Assert.True(pitWall.PressDigit(2));
+            Assert.Single(sink.Accepted);
+
+            foreach (var field in new object[] { new TextBox(), new RichTextBox() })
+            {
+                Assert.False(w.HandleKey(Key.Z, ModifierKeys.Control, field));
+                Assert.False(w.HandleKey(Key.Y, ModifierKeys.Control, field));
+                Assert.False(w.HandleKey(Key.Z, ModifierKeys.Control | ModifierKeys.Shift, field));
+            }
+            Assert.Single(sink.Accepted);
+            Assert.True(pitWall.CanUndo);
+            Assert.False(pitWall.CanRedo);
+
+            // Outside the field the same key is the window's again
+            Assert.True(w.HandleKey(Key.Z, ModifierKeys.Control, new Button()));
+            Assert.IsType<RetractObservation>(sink.Accepted[^1]);
+            AssertNeverShown(w, hwnd);
+        }
+        finally { w.Close(); }
+    });
+
+    [Fact]
+    public void Without_a_Pit_Wall_the_window_leaves_Ctrl_Z_and_follows_a_re_registered_one() => Sta.Run(() =>
+    {
+        var (w, _) = Hidden();
+        try
+        {
+            // No S-04 views: nothing to undo, the key is not taken
+            Assert.Null(w.UndoTarget);
+            Assert.False(w.HandleKey(Key.Z, ModifierKeys.Control, new Button()));
+            Assert.False(w.HandleKey(Key.Y, ModifierKeys.Control, new Button()));
+
+            var first = new PitWallViewModel(new RecordingSink());
+            PitWallView.Register(w, first);
+            Assert.Same(first, w.UndoTarget);
+
+            // A host that registers Pit Wall again (new view-model): the keys follow the new stack, not the old one
+            var secondSink = new RecordingSink();
+            var second = new PitWallViewModel(secondSink);
+            PitWallView.Register(w, second);
+            Assert.Same(second, w.UndoTarget);
+            w.ApplyFrame(OneCarInItsBox());
+            Assert.True(second.PressDigit(2));
+            Assert.True(w.HandleKey(Key.Z, ModifierKeys.Control, new Button()));
+            Assert.IsType<RetractObservation>(secondSink.Accepted[^1]);
+            Assert.Equal(2, secondSink.Accepted.Count);
         }
         finally { w.Close(); }
     });

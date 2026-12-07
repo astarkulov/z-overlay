@@ -9,6 +9,7 @@ using System.Windows.Media;
 using ApexHUD.Core.RaceControl.Contracts;
 using ApexHUD.Core.Theme;
 using ApexHUD.Windows.RaceControl.Shell;
+using ApexHUD.Windows.RaceControl.Views.PitWall;
 
 namespace ApexHUD.Windows.RaceControl;
 
@@ -18,6 +19,7 @@ namespace ApexHUD.Windows.RaceControl;
 /// States: normal, maximized, borderless full screen on the monitor bounds (F11; F11 or Esc leaves). Monitor choice is
 /// in the window menu; placement rules are the pure <see cref="WindowPlacement"/>. The shell — rail, S-01 strip, slots —
 /// follows <see cref="ShellViewModel"/>; density and UI scale (80…200 % as the root LayoutTransform) follow 10 §12.
+/// Ctrl+Z / Ctrl+Y anywhere in the window go to the Pit Wall undo stack (DL-033, <see cref="UndoTarget"/>).
 /// Works in DIP only; the process DPI mode is not changed (10 §7.5).
 /// </summary>
 public partial class RaceControlWindow : Window, IRaceControlWindowHost
@@ -342,14 +344,39 @@ public partial class RaceControlWindow : Window, IRaceControlWindowHost
     private void OnPreviewKeyDown(object sender, KeyEventArgs e)
     {
         var key = e.Key == Key.System ? e.SystemKey : e.Key;
-        if (HandleKey(key, Keyboard.Modifiers)) e.Handled = true;
+        // The window sees the key first (tunnelling) and marks it handled, so a view below never acts on it a second time
+        if (HandleKey(key, Keyboard.Modifiers, e.OriginalSource)) e.Handled = true;
     }
 
     /// <summary>
-    /// Window keys: Ctrl+1…6 workspaces; Ctrl+Alt+1…3 density; Ctrl+= / Ctrl+− / Ctrl+0 scale; F11 full screen;
-    /// Esc cascade (sections → maximized panel → full screen). Local keys of this window only (10 §9).
+    /// The undo stack Ctrl+Z / Ctrl+Y of the whole window go to (DL-033): the <see cref="PitWallViewModel"/> of the
+    /// registered S-04 views (UI-03, <see cref="PitWallView.Register"/>), until a common undo service of 10 §11
+    /// (<c>UndoService</c>) exists. Read from the section views the window created, so a re-registered Pit Wall is
+    /// followed at once; null while no Pit Wall view was created — then no mark was made in this window either.
     /// </summary>
-    public bool HandleKey(Key key, ModifierKeys modifiers)
+    public PitWallViewModel? UndoTarget
+    {
+        get
+        {
+            foreach (var view in _sectionViews.Values)
+                if (view is PitWallView pitWall) return pitWall.ViewModel;
+            return null;
+        }
+    }
+
+    /// <summary>Window keys as <see cref="HandleKey(Key, ModifierKeys, object?)"/> with the focus outside a text field.</summary>
+    public bool HandleKey(Key key, ModifierKeys modifiers) => HandleKey(key, modifiers, null);
+
+    /// <summary>
+    /// Window keys: Ctrl+1…6 workspaces; Ctrl+Alt+1…3 density; Ctrl+= / Ctrl+− / Ctrl+0 scale; Ctrl+Z undo and
+    /// Ctrl+Y / Ctrl+Shift+Z redo in the Pit Wall stack (<see cref="UndoTarget"/>, DL-033); F11 full screen; Esc cascade
+    /// (sections → maximized panel → full screen). Local keys of this window only (10 §9).
+    /// </summary>
+    /// <param name="focus">
+    /// Element that has the keyboard focus (the original source of the key). In a text field (<see cref="TextBoxBase"/>)
+    /// Ctrl+Z / Ctrl+Y stay the field's own undo and redo and are not taken by the window.
+    /// </param>
+    public bool HandleKey(Key key, ModifierKeys modifiers, object? focus)
     {
         bool ctrl = (modifiers & ModifierKeys.Control) != 0;
         bool alt = (modifiers & ModifierKeys.Alt) != 0;
@@ -388,6 +415,9 @@ public partial class RaceControlWindow : Window, IRaceControlWindowHost
                 _vm.ResetZoom();
                 return true;
             }
+            bool shift = (modifiers & ModifierKeys.Shift) != 0;
+            if (key == Key.Z || (key == Key.Y && !shift))
+                return RouteUndo(redo: key == Key.Y || shift, focus);
             return false;
         }
 
@@ -407,6 +437,21 @@ public partial class RaceControlWindow : Window, IRaceControlWindowHost
             }
         }
         return false;
+    }
+
+    /// <summary>
+    /// Ctrl+Z (undo) or Ctrl+Y / Ctrl+Shift+Z (redo) anywhere in the window → the Pit Wall stack (DL-033): one action
+    /// per key, as the toast and the card promise (10 §5.3–5.4). Not taken in a text field (its own undo) and not
+    /// without a Pit Wall in the window. An empty stack still takes the key: there is nothing else for it to do here.
+    /// </summary>
+    private bool RouteUndo(bool redo, object? focus)
+    {
+        if (focus is TextBoxBase) return false;
+        var target = UndoTarget;
+        if (target == null) return false;
+        if (redo) target.Redo();
+        else target.Undo();
+        return true;
     }
 
     private static int Digit(Key key) => key switch
