@@ -27,7 +27,11 @@ public sealed record RaceControlHostOptions
     /// <summary>Pause before the history thread resumes after a fault (05 §13).</summary>
     public TimeSpan HistoryRestartDelay { get; init; } = TimeSpan.FromSeconds(1);
 
-    /// <summary>Assumptions of the strategy engine (null = <see cref="StrategySettings.Default"/>).</summary>
+    /// <summary>
+    /// Assumptions of the strategy engine (null = <see cref="StrategySettings.Default"/>). Its fuel reserve and timed-race
+    /// rule are always replaced by the user's fuel settings from the telemetry configuration (DL-046,
+    /// <see cref="RaceControlHost.Configure"/>).
+    /// </summary>
     public StrategySettings? Strategy { get; init; }
 
     /// <summary>Fault report of the Race Control threads (default: the rate-limited log). Never rethrown.</summary>
@@ -60,6 +64,8 @@ public sealed record RaceControlHostOptions
 /// lives in memory only (<see cref="HistoryEngineOptions.Journal"/> = null).</item>
 /// <item><b>OwnEntryId</b> (DL-042): the history engine gets the live sample slot, so the router assigns «наша команда»
 /// automatically from <c>PlayerCarIdx</c>; <c>CamCarIdx</c> is only read and never moves it.</item>
+/// <item><b>Strategy assumptions</b> (07 §5.1, DL-046): the fuel reserve m and the timed-race extra lap are the user's
+/// fuel settings, the same values FuelTracker gets; a settings change reaches the running strategy (<see cref="Configure"/>).</item>
 /// <item><b>Composition</b>: while the window is open, a 4 Hz timer composes a <see cref="RaceControlFrame"/>
 /// (<see cref="LatestFrame"/>, <see cref="FrameReady"/> on the timer thread; the UI takes the latest one).</item>
 /// <item><b>Faults</b> (05 §13): the history and strategy threads isolate their own exceptions; a failed composition is
@@ -156,8 +162,30 @@ public sealed class RaceControlHost : IDisposable
         {
             _config = config;
             _telemetry.Configure(config with { EmitRaceEvents = _session != null });
+            if (_session?.Strategy is { } strategy)
+            {
+                var wanted = StrategySettingsFor(config);
+                var now = strategy.Settings;
+                // A change of the assumptions is a strategy trigger (05 §8): only when they really changed
+                if (!now.FuelMarginLaps.Equals(wanted.FuelMarginLaps) || now.TimedRaceExtraLap != wanted.TimedRaceExtraLap)
+                    strategy.Settings = wanted;
+            }
         }
     }
+
+    /// <summary>
+    /// The strategy assumptions from the user's settings (07 §5.1, DL-046): the reserve m of the fuel-save alert is the
+    /// fuel margin FuelTracker gets (<see cref="TelemetryConfig.FuelMarginLaps"/>, from
+    /// <c>AppSettings.FuelSafetyMarginLaps</c>) and the timed-race rule is <see cref="TelemetryConfig.FuelTimedRaceExtraLap"/>
+    /// (<c>AppSettings.FuelTimedRaceExtraLap</c>) — the same values the overlays use, not a second setting. Everything
+    /// else comes from <see cref="RaceControlHostOptions.Strategy"/>.
+    /// </summary>
+    internal StrategySettings StrategySettingsFor(TelemetryConfig config) =>
+        (_opt.Strategy ?? StrategySettings.Default) with
+        {
+            FuelMarginLaps = config.FuelMarginLaps,
+            TimedRaceExtraLap = config.FuelTimedRaceExtraLap,
+        };
 
     /// <summary>The window was opened (UI thread): collection starts if it is not running.</summary>
     public void WindowOpened()
@@ -214,7 +242,7 @@ public sealed class RaceControlHost : IDisposable
         {
             BeforeDraft = _opt.HistoryBeforeDraft,
         };
-        var strategy = new StrategyEngine(history, _live, _opt.Strategy, null, _opt.StrategyCompute,
+        var strategy = new StrategyEngine(history, _live, StrategySettingsFor(_config), null, _opt.StrategyCompute,
             (what, ex) => _onFault("Race Control strategy: " + what, ex));
         history.Start();
         strategy.Start();

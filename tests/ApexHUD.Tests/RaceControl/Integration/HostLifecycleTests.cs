@@ -217,6 +217,101 @@ public class HostLifecycleTests
         Assert.Empty(p.FaultList());
     }
 
+    // ------------------------------------------------------------------ strategy assumptions from the settings (DL-046)
+
+    /// <summary>
+    /// 07 §5.1, DL-046: the reserve m of the fuel-save alert is <c>AppSettings.FuelSafetyMarginLaps</c> — the same value
+    /// FuelTracker gets — and the timed-race rule is <c>AppSettings.FuelTimedRaceExtraLap</c>; a change in the settings
+    /// (App: <c>TelemetryConfig.FromSettings</c> → <see cref="RaceControlHost.Configure"/>) reaches the running strategy.
+    /// <para>
+    /// The alert part: the assumptions the host gave the strategy are run over the synthetic race of
+    /// <c>StrategyEngineTests.Calc</c> (MATH-02, hand-computed there): own progress 50.5, planned stop mark 61.05 → D = 10.55,
+    /// b = 3.1 l/lap, one stop left, 35 l in the tank. m = 0.5: s = 3.1 − 35/11.05 = −0.0674 → no alert; m = 1:
+    /// s = 3.1 − 35/11.55 = 0.0697 l/lap → the alert, to the planned stop on lap 62.
+    /// </para>
+    /// </summary>
+    [Fact]
+    public void The_fuel_reserve_and_the_timed_race_rule_of_the_settings_reach_the_strategy_and_its_fuel_save_alert()
+    {
+        var baseline = StrategySettings.Default with { Debounce = TimeSpan.FromMilliseconds(40) };
+        using var p = new Pipeline("SC-21", options: new RaceControlHostOptions { Strategy = baseline });
+        // The same scenario as the pipeline: a settings change, not a source change
+        var settings = new AppSettings { DemoMode = true, DemoSource = "Scenario", DemoScenario = "SC-21" };
+
+        // Collection starts with the fuel settings of the telemetry it was created with (TelemetryConfig defaults: 1.0, no)
+        p.Host.WindowOpened();
+        long generation = p.Telemetry.Generation;
+        var engine = p.Host.StrategyEngine!;
+        Assert.Equal(1.0, engine.Settings.FuelMarginLaps);
+        Assert.False(engine.Settings.TimedRaceExtraLap);
+
+        settings.FuelSafetyMarginLaps = 0.5;
+        settings.FuelTimedRaceExtraLap = false;
+        p.Host.Configure(TelemetryConfig.FromSettings(settings));
+        var withHalf = engine.Settings;
+        Assert.Equal(0.5, withHalf.FuelMarginLaps);
+        Assert.Equal(0.5, p.Telemetry.Config.FuelMarginLaps); // the same m as FuelTracker
+        Assert.False(withHalf.TimedRaceExtraLap);
+        Assert.Equal(TimeSpan.FromMilliseconds(40), withHalf.Debounce); // the rest of the assumptions stays
+
+        settings.FuelSafetyMarginLaps = 1.0;
+        p.Host.Configure(TelemetryConfig.FromSettings(settings));
+        var withOne = engine.Settings;
+        Assert.Equal(1.0, withOne.FuelMarginLaps);
+        Assert.Equal(1.0, p.Telemetry.Config.FuelMarginLaps);
+
+        settings.FuelSafetyMarginLaps = 2.5;
+        settings.FuelTimedRaceExtraLap = true;
+        p.Host.Configure(TelemetryConfig.FromSettings(settings));
+        Assert.Equal(2.5, engine.Settings.FuelMarginLaps);
+        Assert.True(engine.Settings.TimedRaceExtraLap);
+        Assert.True(p.Telemetry.Config.FuelTimedRaceExtraLap);
+        Assert.Equal(generation, p.Telemetry.Generation);
+        Assert.Same(engine, p.Host.StrategyEngine); // the running strategy got it, no restart
+
+        // The strategy keeps computing with the new assumptions
+        int published = engine.SnapshotsPublished;
+        p.WaitFor(() => engine.SnapshotsPublished > published, "a strategy pass after the settings change");
+        Assert.Empty(p.FaultList());
+
+        // A new collection takes the current settings too
+        p.Host.WindowClosed();
+        p.Host.Configure(Scenario("SC-22") with { FuelMarginLaps = 1.5 }); // another race: collection stops
+        p.WaitFor(() => !p.Host.IsCollecting, "collection stopped", tick: true);
+        p.Host.WindowOpened();
+        Assert.Equal(1.5, p.Host.StrategyEngine!.Settings.FuelMarginLaps);
+        Assert.False(p.Host.StrategyEngine.Settings.TimedRaceExtraLap);
+
+        // The value of the setting decides the fuel-save alert
+        Assert.DoesNotContain(FuelSaveAlerts(withHalf), a => a.Kind == AlertKind.FuelSaveNeeded);
+        var save = Assert.Single(FuelSaveAlerts(withOne), a => a.Kind == AlertKind.FuelSaveNeeded);
+        Assert.Equal(0.0697, save.Value, 4);
+        Assert.Equal(62, save.Reference, 9);
+    }
+
+    /// <summary>One strategy pass with <paramref name="settings"/> over the MATH-02 synthetic race (35 l, one stop left).</summary>
+    private static IReadOnlyList<StrategyAlert> FuelSaveAlerts(StrategySettings settings)
+    {
+        var live = ApexHUD.Tests.RaceControl.Strategy.StrategyEngineTests.Calc.Live() with
+        {
+            LapsRemaining = ValueCell.Known(30, ValueOrigin.Measured, Freshness.Fresh),
+            OwnFuel = new OwnFuelSample
+            {
+                Available = true, Confidence = FuelConfidence.Good, PitStopsRemaining = 1, TankLiters = 85, BurnPerLap = 3.1,
+                FuelLevelLiters = 35, RaceLapsRemaining = 29.5,
+            },
+        };
+        var time = new ApexHUD.Tests.RaceControl.Storage.FakeTime();
+        using var engine = new StrategyEngine(
+            new ApexHUD.Tests.RaceControl.Strategy.FakeHistoryView(ApexHUD.Tests.RaceControl.Strategy.StrategyEngineTests.Calc.History()),
+            new ApexHUD.Tests.RaceControl.Strategy.FakeLiveView { Current = live }, settings, time, logError: (_, _) => { });
+        engine.Step();
+        time.Advance(settings.Debounce);
+        engine.Step();
+        Assert.NotNull(engine.Current);
+        return engine.Current!.Alerts;
+    }
+
     [Fact]
     public void Closing_the_window_keeps_collecting_and_reopening_shows_the_same_history()
     {

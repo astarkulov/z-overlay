@@ -276,9 +276,10 @@ public sealed class AppSettings
 
     /// <summary>
     /// Settings schema. 1 = files written before the schema field existed (≤ v1.3.0); 2 = Phase 2; 3 = layout
-    /// profiles. Migrations run on the JSON tree before deserialization (<see cref="SettingsPersistence"/>).
+    /// profiles; 4 = Race Control (<see cref="RaceControl"/>, 05 §10, DL-047: the step 3 → 4 only adds defaults).
+    /// Migrations run on the JSON tree before deserialization (<see cref="SettingsPersistence"/>).
     /// </summary>
-    public const int CurrentSchemaVersion = 3;
+    public const int CurrentSchemaVersion = 4;
     public int SchemaVersion { get; set; } = CurrentSchemaVersion;
 
     /// <summary>Loads settings with migration, validation and recovery (see <see cref="SettingsPersistence.Load"/>).</summary>

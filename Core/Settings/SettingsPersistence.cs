@@ -143,6 +143,13 @@ public static class SettingsPersistence
             // as the "Default" profile (LayoutProfiles.EnsureProfiles)
             root["SchemaVersion"] = 3;
         }
+        if (fromVersion < 4)
+        {
+            // v3 → v4: the Race Control section (04 §10, 05 §10, DL-047). Only defaults are added: a file without the
+            // section gets the defaults of 04 §10 on deserialization (RaceControlSettings), the new hotkey
+            // OpenRaceControl comes unbound (HotkeyMap.Normalize). No value of the user is rewritten or removed.
+            root["SchemaVersion"] = 4;
+        }
     }
 
     /// <summary>

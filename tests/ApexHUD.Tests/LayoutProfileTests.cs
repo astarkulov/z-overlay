@@ -39,7 +39,7 @@ public class LayoutProfileTests : IDisposable
         File.WriteAllText(PathJson, v2);
         var s = SettingsPersistence.Load(PathJson).Settings;
 
-        Assert.Equal(3, s.SchemaVersion);
+        Assert.Equal(4, s.SchemaVersion);
         var def = Assert.Single(s.Profiles);
         Assert.Equal("Default", def.Name);
         Assert.Equal("Default", s.ActiveProfile);
