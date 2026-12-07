@@ -715,4 +715,51 @@ public class RealDisplayWindowTests
         }
         finally { w.Close(); }
     });
+
+    [Fact]
+    public void F11_and_Esc_return_to_saved_bounds_larger_than_the_windows_cap() => Sta.Run(() =>
+    {
+        // DL-025: catches a rollback of CurrentBounds() to reading the HWND size (Width/Height) on any machine.
+        // A fake monitor 1000 DIP wider and higher than the virtual screen of this machine, and saved normal bounds
+        // 500 DIP wider and higher than the virtual screen: larger than the size Windows allows (SM_CXMAXTRACK ×
+        // SM_CYMAXTRACK, the virtual screen plus the frame), but inside the fake work area, so the placement keeps them.
+        // Windows caps the HWND; the window must still return to the saved bounds, not to the capped size.
+        double vl = SystemParameters.VirtualScreenLeft, vt = SystemParameters.VirtualScreenTop;
+        double vw = SystemParameters.VirtualScreenWidth, vh = SystemParameters.VirtualScreenHeight;
+        var huge = new Rect(vl, vt, vw + 1000, vh + 1000);
+        var fake = new MonitorInfo(@"\\.\FAKE", huge, huge, true, 1, 1);
+        var saved = new Rect(vl + 100, vt + 100, vw + 500, vh + 500);
+        var w = new RaceControlWindow(null, () => new SavedWindowPlacement(@"\\.\FAKE", saved, Maximized: false, Fullscreen: false),
+            null, _ => [fake]);
+        var hwnd = new WindowInteropHelper(w).EnsureHandle();
+        try
+        {
+            w.PrepareShow(activate: false);
+            Assert.Equal(RaceControlWindowMode.Normal, w.Mode);
+            AssertRect(saved, w.TargetBounds, 1e-6, "normal target");
+            // Precondition that makes the test sensitive: the saved size is over the cap, and WPF reports the capped size
+            Assert.True(SystemParameters.MaximumWindowTrackWidth < saved.Width && SystemParameters.MaximumWindowTrackHeight < saved.Height,
+                $"cap {SystemParameters.MaximumWindowTrackWidth} × {SystemParameters.MaximumWindowTrackHeight}, saved {saved}");
+            Assert.True(w.Width < saved.Width - 1 && w.Height < saved.Height - 1, $"HWND not capped: {w.Width} × {w.Height}, saved {saved}");
+
+            Assert.True(w.HandleKey(Key.F11, ModifierKeys.None));
+            Assert.Equal(RaceControlWindowMode.Fullscreen, w.Mode);
+            AssertRect(huge, w.TargetBounds, 1e-6, "full screen target");
+
+            Assert.True(w.HandleKey(Key.Escape, ModifierKeys.None));
+            Assert.Equal(RaceControlWindowMode.Normal, w.Mode);
+            AssertRect(saved, w.TargetBounds, 1e-6, "target after Esc");
+            // What is saved on close is the same saved rectangle, not the capped HWND size
+            AssertRect(saved, w.CapturePlacement().NormalBounds, 1e-6, "captured normal bounds after Esc");
+
+            // F11 twice: the second F11 leaves full screen the same way
+            Assert.True(w.HandleKey(Key.F11, ModifierKeys.None));
+            AssertRect(huge, w.TargetBounds, 1e-6, "full screen target (second)");
+            Assert.True(w.HandleKey(Key.F11, ModifierKeys.None));
+            Assert.Equal(RaceControlWindowMode.Normal, w.Mode);
+            AssertRect(saved, w.TargetBounds, 1e-6, "target after second F11");
+            AssertNeverShown(w, hwnd);
+        }
+        finally { w.Close(); }
+    });
 }
