@@ -24,6 +24,12 @@ public sealed record RaceControlHostOptions
     /// <summary>Budget of the history final pass at shutdown (05 §7.5); the whole <see cref="RaceControlHost.Dispose"/> stays ≤ 5 s.</summary>
     public TimeSpan HistoryDisposeBudget { get; init; } = TimeSpan.FromSeconds(3);
 
+    /// <summary>
+    /// Budget of the whole <see cref="RaceControlHost.Dispose"/> (05 §7.5, INT-01 «Dispose ≤ 5 s»): the strategy ends in
+    /// parallel with the history's final pass, and Dispose waits for it only for what is left of this budget.
+    /// </summary>
+    public TimeSpan DisposeBudget { get; init; } = TimeSpan.FromSeconds(5);
+
     /// <summary>Pause before the history thread resumes after a fault (05 §13).</summary>
     public TimeSpan HistoryRestartDelay { get; init; } = TimeSpan.FromSeconds(1);
 
@@ -369,8 +375,21 @@ public sealed class RaceControlHost : IDisposable
         catch (Exception ex) { _onFault("Race Control channel completion", ex); }
         if (s != null)
         {
+            // The strategy's own join (up to 5 s) must not add to the history budget: it ends on a pool thread while the
+            // history reads to the end, and Dispose waits for it only for the rest of DisposeBudget (a stuck pass is
+            // left to end on its own; its thread is a background thread)
+            var strategyEnded = Task.Run(s.Strategy.Dispose);
             s.History.Dispose();
-            s.Strategy.Dispose();
+            var left = _opt.DisposeBudget - sw.Elapsed;
+            try
+            {
+                if (!strategyEnded.Wait(left > TimeSpan.Zero ? left : TimeSpan.Zero))
+                    Log.Warn("RaceControl", "The strategy thread did not end within the shutdown budget");
+            }
+            catch (AggregateException ex)
+            {
+                _onFault("Race Control strategy shutdown", ex.InnerException ?? ex);
+            }
         }
         bool readersDone = !(s?.History.IsRunning ?? false) && !(_lingering?.IsRunning ?? false);
         if (readersDone && !_telemetry.IsRunning && _channel is IDisposable d) d.Dispose();

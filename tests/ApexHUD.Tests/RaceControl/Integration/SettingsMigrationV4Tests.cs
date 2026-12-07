@@ -279,9 +279,9 @@ public class SettingsMigrationV4Tests : IDisposable
         "Widgets": {
           "Relative": {"Enabled": true, "Left": 1500, "Top": 800, "Scale": 1.2, "Opacity": 0.85,
                        "AnchorX": 2, "AnchorY": 2, "AnchorGapX": 28, "AnchorGapY": 36, "AnchorSet": true},
-          "Inputs": {"Enabled": false, "HideWhenNotDriving": false, "Left": 700, "Top": 950, "Scale": 1, "Opacity": 1},
+          "Inputs": {"Enabled": false, "HideWhenNotDriving": false, "Left": 700, "Top": 950, "Scale": 0.8, "Opacity": 0.7},
           "Fuel": {"Enabled": true, "Left": 24, "Top": 600, "Scale": 0.9, "Opacity": 0.75},
-          "TrackMap": {"Enabled": true, "Left": 2000, "Top": 100, "Scale": 1.5, "Opacity": 1}
+          "TrackMap": {"Enabled": true, "Left": 2000, "Top": 100, "Scale": 1.5, "Opacity": 0.95}
         }
         """;
 
@@ -316,6 +316,7 @@ public class SettingsMigrationV4Tests : IDisposable
         Assert.False(s.ShowOnlyWhenIRacingFocused);
         Assert.False(s.AutoCheckUpdates);
         Assert.Equal("Playback", s.DemoSource);
+        Assert.Equal("multiclass", s.DemoScenario);
         Assert.Equal(@"C:\Synthetic\stint.ahtel", s.PlaybackFile);
         Assert.False(s.PlaybackLoop);
         Assert.True(s.RecordLiveTelemetry);
@@ -371,13 +372,13 @@ public class SettingsMigrationV4Tests : IDisposable
         var inputs = s.Widgets["Inputs"];
         Assert.False(inputs.Enabled);
         Assert.False(inputs.HideWhenNotDriving);
-        Assert.Equal((700.0, 950.0), (inputs.Left, inputs.Top));
+        Assert.Equal((700.0, 950.0, 0.8, 0.7), (inputs.Left, inputs.Top, inputs.Scale, inputs.Opacity));
         var fuel = s.Widgets["Fuel"];
         Assert.True(fuel.Enabled);
         Assert.Equal((24.0, 600.0, 0.9, 0.75), (fuel.Left, fuel.Top, fuel.Scale, fuel.Opacity));
         var map = s.Widgets["TrackMap"];
         Assert.True(map.Enabled);
-        Assert.Equal((2000.0, 100.0, 1.5), (map.Left, map.Top, map.Scale));
+        Assert.Equal((2000.0, 100.0, 1.5, 0.95), (map.Left, map.Top, map.Scale, map.Opacity));
     }
 
     /// <summary>The layout profiles: v1/v2 get one "Default" holding the live layout; v3 keeps both of its profiles.</summary>
@@ -392,6 +393,9 @@ public class SettingsMigrationV4Tests : IDisposable
         Assert.Equal("6", def.Options["RelativeCarsEachSide"]);
         Assert.Equal("18", def.Options["StandingsMaxRows"]);
         Assert.Equal("6.5", def.Options["InputsGraphSeconds"]);
+        Assert.Equal("", def.Preset);  // the live profile has no preset and no automatic-switch rules
+        Assert.Empty(def.Cars);
+        Assert.Empty(def.Sessions);
         if (schema < 3)
         {
             Assert.Single(s.Profiles);

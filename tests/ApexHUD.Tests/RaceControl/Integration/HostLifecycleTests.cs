@@ -1,11 +1,13 @@
 using System.Diagnostics;
 using System.IO;
 using System.Runtime.CompilerServices;
+using System.Text.RegularExpressions;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Documents;
 using System.Windows.Interop;
 using System.Windows.Media;
+using System.Xml.Linq;
 using ApexHUD.Core.RaceControl;
 using ApexHUD.Core.RaceControl.Contracts;
 using ApexHUD.Core.RaceControl.Extraction;
@@ -16,6 +18,7 @@ using ApexHUD.Core.Telemetry;
 using ApexHUD.Core.Telemetry.Simulation;
 using ApexHUD.Core.Telemetry.TrackMap;
 using ApexHUD.Core.Theme;
+using ApexHUD.Tests.Compliance;
 using ApexHUD.Tests.RaceControl.Extraction;
 using ApexHUD.Tests.RaceControl.UI;
 using ApexHUD.Windows.RaceControl;
@@ -35,6 +38,18 @@ namespace ApexHUD.Tests.RaceControl.Integration;
 /// telemetry, history and strategy threads are the real ones. No window is ever shown: the window test lays the real
 /// window out in a hidden presentation source (DL-024).
 /// </summary>
+/// <summary>
+/// The host tests run alone, after the parallel collections (xUnit <c>DisableParallelization</c>): they drive the real
+/// telemetry, history and strategy threads, and one of them builds the real Race Control window. WPF's
+/// <c>Application.LoadComponent</c> is not safe while another test thread loads the same XAML part (INT-01 review:
+/// <c>ArgumentOutOfRangeException</c> in <c>PackagePart.CleanUpRequestedStreamsList</c>), so these tests add no parallel
+/// window creator.
+/// </summary>
+[CollectionDefinition("RaceControlHost", DisableParallelization = true)]
+public sealed class RaceControlHostCollection
+{
+}
+
 [Collection("RaceControlHost")]
 public class HostLifecycleTests
 {
@@ -344,6 +359,59 @@ public class HostLifecycleTests
         Assert.Equal(timeline, p.Host.LatestFrame!.History?.Timeline.TimelineId);
     }
 
+    /// <summary>The body of the method <paramref name="name"/> of <paramref name="f"/>, comments and string contents blanked.</summary>
+    private static string MethodBody(SourceFile f, string name)
+    {
+        var decl = Regex.Matches(f.Structure, @"(?m)^[ \t]*(?:private|public|internal|protected)\b[^\n;={}]*\b" + name + @"\s*\(");
+        Assert.True(decl.Count == 1, $"{f.RelativePath}: expected one declaration of {name}, found {decl.Count}");
+        int open = f.Structure.IndexOf('{', decl[0].Index + decl[0].Length);
+        int arrow = f.Structure.IndexOf("=>", decl[0].Index + decl[0].Length, StringComparison.Ordinal);
+        Assert.True(open > 0 && (arrow < 0 || open < arrow), $"{f.RelativePath}: {name} is expected to have a block body");
+        int depth = 0;
+        for (int i = open; i < f.Structure.Length; i++)
+        {
+            if (f.Structure[i] == '{') depth++;
+            else if (f.Structure[i] == '}' && --depth == 0) return f.Structure[open..(i + 1)];
+        }
+        throw new Xunit.Sdk.XunitException($"{f.RelativePath}: unbalanced body of {name}");
+    }
+
+    /// <summary>
+    /// AC-M-13 / T-UI-02 (the App part; INT-01 «закрытие окна не завершает ApexHUD»): the window's own sources are covered
+    /// by <c>WindowStyleTests.Window_sources_contain_no_forbidden_window_mechanisms</c>; this covers App. App.xaml keeps
+    /// <c>ShutdownMode="OnExplicitShutdown"</c> (closing the last window never ends the app) and App.xaml.cs does not
+    /// override it; the Race Control path of App.xaml.cs — open, the window factory with its <c>Closed</c> handler, the
+    /// frame hand-off — and the host never call <c>Shutdown</c> / <c>CleanShutdown</c> / <c>Environment.Exit</c> and
+    /// never make the window <c>MainWindow</c>. Checked on the code with comments and strings blanked. Mutation from the
+    /// review: <c>Shutdown();</c> after <c>host.WindowClosed();</c> in the <c>Closed</c> handler fails this test.
+    /// </summary>
+    [Fact]
+    public void Closing_the_window_cannot_end_ApexHUD_App_shuts_down_only_explicitly_and_the_Race_Control_path_never_ends_it()
+    {
+        var app = XDocument.Load(Path.Combine(SourceScanner.RepoRoot, "App.xaml"));
+        Assert.Equal("OnExplicitShutdown", (string?)app.Root!.Attribute("ShutdownMode"));
+
+        var code = SourceScanner.Source("App.xaml.cs");
+        Assert.DoesNotMatch(@"\bShutdownMode\b", code.Structure); // App.xaml alone decides it
+
+        string[] forbidden =
+        [
+            @"\bShutdown\s*\(", @"\bCleanShutdown\b", @"\bEnvironment\s*\.\s*(?:Exit|FailFast)\b", @"\bMainWindow\s*=(?!=)",
+            @"\.\s*Kill\s*\(",
+        ];
+        var bodies = new Dictionary<string, string>();
+        foreach (var name in new[] { "OpenRaceControl", "CreateRaceControlWindow", "OnRaceControlFrame", "ApplyRaceControlFrame" })
+            bodies["App." + name] = MethodBody(code, name);
+        bodies["RaceControlHost.cs"] = SourceScanner.Source("Core/RaceControl/RaceControlHost.cs").Structure;
+
+        // The close path is where it is expected: the factory subscribes to Closed and tells the host
+        Assert.Matches(@"\bwindow\s*\.\s*Closed\s*\+=", bodies["App.CreateRaceControlWindow"]);
+        Assert.Matches(@"\bhost\s*\.\s*WindowClosed\s*\(\s*\)", bodies["App.CreateRaceControlWindow"]);
+
+        var hits = (from b in bodies from p in forbidden where Regex.IsMatch(b.Value, p) select b.Key + ": " + p).ToList();
+        Assert.True(hits.Count == 0, string.Join("; ", hits));
+    }
+
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static (WeakReference Engine, WeakReference State, WeakReference Strategy) Weak(RaceControlHost host) =>
         (new WeakReference(host.HistoryEngine), new WeakReference(host.HistoryEngine!.Current), new WeakReference(host.StrategyEngine));
@@ -513,6 +581,51 @@ public class HostLifecycleTests
         Assert.True(p.Channel.Disposed);
         Assert.True(p.Host.LastDisposeDuration <= TimeSpan.FromSeconds(5));
         p.Dispose();
+    }
+
+    /// <summary>
+    /// 05 §7.5 worst case (INT-01 review): a strategy pass that ignores its cancellation used to hold Dispose for the
+    /// strategy's own 5 s join on top of the timer and history budgets. Now the strategy ends in parallel with the
+    /// history's final pass and Dispose waits for it only for the rest of <see cref="RaceControlHostOptions.DisposeBudget"/>.
+    /// Budget 1.5 s here (history 0.5 s); before the change this Dispose took ≥ 5 s. The 4 s bound leaves room for a
+    /// loaded machine (class A, wall clock).
+    /// </summary>
+    [Fact]
+    public void Dispose_stays_within_its_budget_when_a_strategy_pass_is_stuck()
+    {
+        var entered = new ManualResetEventSlim();
+        var release = new ManualResetEventSlim(); // not disposed: the stuck thread may still be waking from it
+        var options = new RaceControlHostOptions
+        {
+            DisposeBudget = TimeSpan.FromSeconds(1.5),
+            HistoryDisposeBudget = TimeSpan.FromSeconds(0.5),
+            StrategyCompute = (h, l, s, c) =>
+            {
+                entered.Set();
+                release.Wait(TimeSpan.FromSeconds(30)); // a pass that does not look at its cancellation
+                return StrategyCalculator.Compute(h, l, s, c);
+            },
+        };
+        var p = new Pipeline("SC-21", options: options);
+        try
+        {
+            p.Host.WindowOpened();
+            p.WaitFor(() => entered.IsSet, "a strategy pass in progress");
+            p.Telemetry.Dispose();
+            var sw = Stopwatch.StartNew();
+            p.Host.Dispose();
+            sw.Stop();
+
+            Assert.True(sw.Elapsed < TimeSpan.FromSeconds(4), $"Dispose took {sw.Elapsed.TotalMilliseconds:0} ms (class A, wall clock)");
+            Assert.True(p.Host.LastDisposeDuration < TimeSpan.FromSeconds(4));
+            Assert.Equal(1, p.Channel.CompleteCalls);
+            Assert.True(p.Channel.State.IsCompleted);
+        }
+        finally
+        {
+            release.Set();
+            p.Dispose();
+        }
     }
 
     // ------------------------------------------------------------------ faults (05 §13)
