@@ -837,6 +837,378 @@ public class TelemetryServiceEventsTests
         WaitFor(() => svc.LiveSample == null, 10, "the slot to empty");
         svc.Dispose();
     }
+
+    // ------------------------------------------------------------------ iRacing replay (TEL-04-f1, DL-048)
+
+    /// <summary>
+    /// SC-19 at the service (12 §4, 05 §5, §9.4, results/qa04-findings.md §5.3): the SC-19 simulator as a Live source,
+    /// replay windows 60–70 s (600 frames behind), 90–95 s (live edge), 120–125 s (1800 behind). Until LV-01 every replay
+    /// frame is not live, so each window becomes one ReplayNotLive gap from the last live frame before it to the first live
+    /// frame after it, stamped NotReplay (it goes to the live timeline) — although no window holds an event. Replay frames
+    /// still hand over their drafts.
+    /// <para>Oracles (12 §3): (д) the window literals of the scenario ± 2 ticks; (в) the bounds equal the session times of the
+    /// frames on both sides, read from the raw frames in the seam (IsReplayPlaying, SessionTime), never from the service.</para>
+    /// </summary>
+    [Fact]
+    public void A_watched_replay_is_one_ReplayNotLive_gap_from_the_last_live_frame_to_the_first_live_frame_after()
+    {
+        using var tmp = new TempDir();
+        using var ch = new RaceEventChannel();
+        using var col = new Collector(ch);
+        var sim = EnduranceScenarios.Get("SC-19").Create();
+        var frames = new ConcurrentQueue<(double Time, bool Replay)>();
+        Action<SnapshotBuilder, BuildOptions, TelemetryFrame> inject = (b, o, f) =>
+        {
+            if (!o.EmitRaceEvents) return;
+            frames.Enqueue((f.ReadDouble("SessionTime"), f.ReadBool("IsReplayPlaying")));
+            b.Events.Clear();
+            b.Events.TryAdd(Marker(f.ReadDouble("SessionTime"), f.ReadInt("SessionNum"), (uint)f.Tick));
+        };
+        using var svc = new TelemetryService(new TelemetryConfig { Source = SourceChoice.Live, EmitRaceEvents = true }, new TelemetryServiceOptions
+        {
+            SourceFactory = _ => new ApexHUD.Tests.RaceControl.Scenarios.RigSimSource(sim, DataSourceKind.Live),
+            RaceEvents = ch,
+            AfterBuild = inject,
+            DisableTrackMap = true,
+            RefuelRates = new RefuelRateStore(tmp.Dir),
+        });
+        svc.Start();
+        WaitFor(() => frames.Count > 130 * 60, 60, "130 s of SC-19");
+        svc.Dispose();
+        var all = col.Stop();
+        var seen = frames.ToList();
+
+        // Expected bounds from the raw frames: the last live frame before each replay run and the first live one after it
+        var expected = new List<(double From, double To)>();
+        for (int i = 1; i < seen.Count; i++)
+        {
+            if (!seen[i].Replay || seen[i - 1].Replay) continue;
+            int j = i;
+            while (j < seen.Count && seen[j].Replay) j++;
+            if (j < seen.Count) expected.Add((seen[i - 1].Time, seen[j].Time));
+        }
+        Assert.Equal(3, expected.Count);
+
+        var gaps = ServiceGaps(all);
+        Assert.Equal(3, gaps.Count);
+        var windows = new[] { (60.0, 70.0), (90.0, 95.0), (120.0, 125.0) };
+        for (int k = 0; k < 3; k++)
+        {
+            var (index, draft) = gaps[k];
+            var g = Gap(draft);
+            Assert.Equal(GapReason.ReplayNotLive, g.Reason);
+            Assert.Equal(expected[k], (g.FromSessionTime, g.ToSessionTime));
+            Assert.InRange(g.FromSessionTime, windows[k].Item1 - TwoTicks, windows[k].Item1 + TwoTicks);
+            Assert.InRange(g.ToSessionTime, windows[k].Item2 - TwoTicks, windows[k].Item2 + TwoTicks);
+            Assert.Equal(new RaceEventSource(1, 1, 0, HistorySpace.Live, ReplayMode.NotReplay), draft.Source);
+            Assert.Equal(g.FromSessionTime, draft.Header.SessionTime);
+            Assert.Equal(g.ToSessionTime, all[index + 1].Header.SessionTime); // written right before the first live frame's drafts
+        }
+
+        // Every frame handed over its drafts, replay frames included; nothing lost
+        Assert.Equal(seen.Count, all.Count(IsData));
+        Assert.Equal(0UL, ch.DroppedTotal);
+        AssertExtractorSeqContinuous(all);
+    }
+
+    // ------------------------------------------------------------------ race end after an overflow (TEL-04-f1, DL-051)
+
+    private static RaceEventDraft End(double sessionTime, int sessionNum) =>
+        RaceEventDraft.Create(RaceEventKind.RaceSessionEnded, sessionTime, sessionNum, -1, -1, ValueOrigin.Measured,
+            EventQuality.None, new SessionEndedPayload { SubSessionId = 7, Reason = SessionEndReason.Checkered },
+            source: new RaceEventSource(999, 999, 999, HistorySpace.Demo, ReplayMode.NotReplay));
+
+    private static uint IdOf(RaceEventDraft d) => d.PayloadAs<RaceFlagChangedPayload>().NewFlags;
+
+    /// <summary>
+    /// A scripted frame sequence on a 4-slot channel whose only reader is the seam itself (the telemetry thread, before the
+    /// frame's transfer — deterministic). <paramref name="script"/> gets the frame number k (1-based), the buffer and the
+    /// frame, and may read the channel through the returned list's owner. Returns what was read, in order, after the run.
+    /// </summary>
+    private sealed class Scripted
+    {
+        public readonly RaceEventChannel Channel = new(4);
+        public readonly List<RaceEventDraft> Read = new();
+        public int Frames;
+
+        public void ReadUpTo(int max)
+        {
+            var buf = new RaceEventDraft[max];
+            int n = Channel.Drain(buf);
+            Read.AddRange(buf.Take(n));
+        }
+    }
+
+    /// <summary>
+    /// 05 §7.5 «конец гонки после переполнения», results/qa04-findings.md §9.6 (оракул в): a full 4-slot ring refuses the
+    /// race end of frame 2. While there is no room it is not offered again: the channel's loss count grows only by the drafts
+    /// of later frames (literal: 1 end + 3 drafts = 4, ring still 4). When 2 slots are free, the next two drafts of the ring
+    /// are the ChannelOverflow marker (From = 5, the number after the 4 delivered drafts; To = 8) and the end with its own
+    /// session time; ExtractorSeq has no jump.
+    /// </summary>
+    [Fact]
+    public void A_refused_race_end_is_held_and_comes_right_after_its_gap_once_two_slots_are_free()
+    {
+        var s = new Scripted();
+        var src = new FakeSource("A");
+        double endTime = double.NaN;
+        ulong droppedWhileFull = ulong.MaxValue;
+        int countWhileFull = -1;
+        Action<SnapshotBuilder, BuildOptions, TelemetryFrame> inject = (b, o, f) =>
+        {
+            if (!o.EmitRaceEvents) return;
+            b.Events.Clear();
+            int k = ++s.Frames;
+            double t = f.ReadDouble("SessionTime");
+            int sn = f.ReadInt("SessionNum");
+            switch (k)
+            {
+                case 1:
+                    for (uint i = 11; i <= 14; i++) b.Events.TryAdd(Marker(t, sn, i));
+                    break;
+                case 2:
+                    endTime = t;
+                    b.Events.TryAdd(End(t, sn));
+                    break;
+                case 3 or 4 or 5:
+                    b.Events.TryAdd(Marker(t, sn, (uint)(30 + k)));
+                    break;
+                case 6:
+                    droppedWhileFull = s.Channel.DroppedTotal;
+                    countWhileFull = s.Channel.State.Count;
+                    s.ReadUpTo(2);                                   // two slots free before frame 6 is transferred
+                    b.Events.TryAdd(Marker(t, sn, 36));
+                    break;
+                case 8:
+                    s.ReadUpTo(16);
+                    b.Events.TryAdd(Marker(t, sn, 38));
+                    break;
+                default:
+                    s.ReadUpTo(16);
+                    break;
+            }
+        };
+        using var svc = new TelemetryService(Sim("a"), new TelemetryServiceOptions { SourceFactory = _ => src, RaceEvents = s.Channel, AfterBuild = inject });
+        svc.Start();
+        WaitFor(() => Volatile.Read(ref s.Frames) > 12, 10, "the scripted frames");
+        svc.Dispose();
+        s.ReadUpTo(16);
+        var all = s.Read;
+
+        Assert.Equal(4UL, droppedWhileFull);                       // the end once, drafts of frames 3–5; no repeated offer
+        Assert.Equal(4, countWhileFull);
+        Assert.Equal(new uint[] { 11, 12, 13, 14 }, all.Take(4).Select(IdOf).ToArray());
+        var marker = Gap(all[4]);
+        Assert.Equal((GapReason.ChannelOverflow, 5u, 8u, 4UL), (marker.Reason, marker.FromExtractorSeq, marker.ToExtractorSeq, marker.Dropped));
+        Assert.Equal(RaceEventKind.RaceSessionEnded, all[5].Kind);
+        Assert.Equal(endTime, all[5].Header.SessionTime);
+        Assert.Equal(SessionEndReason.Checkered, all[5].PayloadAs<SessionEndedPayload>().Reason);
+        Assert.Equal(new RaceEventSource(1, 1, 0, HistorySpace.Simulation, ReplayMode.NotReplay), all[5].Source);
+        Assert.Equal(9u, all[5].Header.ExtractorSeq);
+        Assert.Single(all, d => d.Kind == RaceEventKind.RaceSessionEnded);
+        Assert.DoesNotContain(all, d => IsData(d) && IdOf(d) is >= 33 and <= 36); // drafts held back behind the end were lost, not late
+        Assert.Contains(all, d => IsData(d) && IdOf(d) == 38);
+        AssertExtractorSeqContinuous(all);
+        Assert.Equal(5UL, s.Channel.DroppedTotal);                 // + draft 36, refused by the ring the end refilled
+    }
+
+    /// <summary>
+    /// The edge of results/qa04-findings.md §9.6 (оракул в): one free slot, and the marker already written by accounting a
+    /// held-back draft (frame 4). The next frame frees one more slot: the end goes in right after that marker, and the
+    /// draft of that frame comes after the end (here: refused by the full ring), never before it.
+    /// </summary>
+    [Fact]
+    public void With_one_free_slot_the_marker_goes_first_and_no_later_draft_overtakes_the_held_end()
+    {
+        var s = new Scripted();
+        var src = new FakeSource("A");
+        double endTime = double.NaN;
+        Action<SnapshotBuilder, BuildOptions, TelemetryFrame> inject = (b, o, f) =>
+        {
+            if (!o.EmitRaceEvents) return;
+            b.Events.Clear();
+            int k = ++s.Frames;
+            double t = f.ReadDouble("SessionTime");
+            int sn = f.ReadInt("SessionNum");
+            switch (k)
+            {
+                case 1:
+                    for (uint i = 11; i <= 14; i++) b.Events.TryAdd(Marker(t, sn, i));
+                    break;
+                case 2:
+                    endTime = t;
+                    b.Events.TryAdd(End(t, sn));
+                    break;
+                case 3:
+                    b.Events.TryAdd(Marker(t, sn, 33));
+                    break;
+                case 4 or 5:
+                    s.ReadUpTo(1);                                   // one slot free before the frame is transferred
+                    b.Events.TryAdd(Marker(t, sn, (uint)(30 + k)));
+                    break;
+                case 7:
+                    s.ReadUpTo(16);
+                    b.Events.TryAdd(Marker(t, sn, 37));
+                    break;
+                default:
+                    s.ReadUpTo(16);
+                    break;
+            }
+        };
+        using var svc = new TelemetryService(Sim("a"), new TelemetryServiceOptions { SourceFactory = _ => src, RaceEvents = s.Channel, AfterBuild = inject });
+        svc.Start();
+        WaitFor(() => Volatile.Read(ref s.Frames) > 10, 10, "the scripted frames");
+        svc.Dispose();
+        s.ReadUpTo(16);
+        var all = s.Read;
+
+        Assert.Equal(new uint[] { 11, 12, 13, 14 }, all.Take(4).Select(IdOf).ToArray());
+        var first = Gap(all[4]);                                    // written by accounting draft 34 with one free slot
+        Assert.Equal((GapReason.ChannelOverflow, 5u, 7u, 3UL), (first.Reason, first.FromExtractorSeq, first.ToExtractorSeq, first.Dropped));
+        Assert.Equal(RaceEventKind.RaceSessionEnded, all[5].Kind);
+        Assert.Equal(endTime, all[5].Header.SessionTime);
+        Assert.Equal(8u, all[5].Header.ExtractorSeq);
+        var second = Gap(all[6]);                                   // draft 35 of frame 5, offered after the end: no room
+        Assert.Equal((GapReason.ChannelOverflow, 9u, 9u, 1UL), (second.Reason, second.FromExtractorSeq, second.ToExtractorSeq, second.Dropped));
+        Assert.Equal(37u, IdOf(all[7]));
+        Assert.DoesNotContain(all.Take(5), d => IsData(d) && IdOf(d) >= 30);
+        AssertExtractorSeqContinuous(all);
+    }
+
+    /// <summary>
+    /// A source switch with a held race end (05 §7.5, results/qa04-findings.md §9.6, оракул в): the end gets one last offer
+    /// in its own generation and is then dropped — never carried into the new one. With room at the switch it arrives in
+    /// generation 1 after its marker and before SourceChanged; without room it never arrives, and the old generation's loss
+    /// count holds the end once (end, the held-back draft, the refused SourceChanged gap = 3).
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void A_generation_change_gives_the_held_end_one_last_chance_and_never_moves_it_to_the_new_generation(bool roomAtSwitch)
+    {
+        var s = new Scripted();
+        var a = new FakeSource("A");
+        var bSrc = new FakeSource("B");
+        double endTime = double.NaN;
+        int gen2Frames = 0;
+        Action<SnapshotBuilder, BuildOptions, TelemetryFrame> inject = (b, o, f) =>
+        {
+            if (!o.EmitRaceEvents) return;
+            b.Events.Clear();
+            int k = ++s.Frames;
+            double t = f.ReadDouble("SessionTime");
+            int sn = f.ReadInt("SessionNum");
+            if (b.EventSource.SourceGeneration == 2)
+            {
+                s.ReadUpTo(16);
+                b.Events.TryAdd(Marker(t, sn, (uint)(200 + Interlocked.Increment(ref gen2Frames))));
+                return;
+            }
+            switch (k)
+            {
+                case 1:
+                    for (uint i = 11; i <= 14; i++) b.Events.TryAdd(Marker(t, sn, i));
+                    break;
+                case 2:
+                    endTime = t;
+                    b.Events.TryAdd(End(t, sn));
+                    break;
+                case 3:
+                    b.Events.TryAdd(Marker(t, sn, 33));
+                    a.Frozen = true;                                 // no frame of A after this one
+                    break;
+            }
+        };
+        using var svc = new TelemetryService(Sim("a"), new TelemetryServiceOptions
+        {
+            SourceFactory = cfg => cfg.ScenarioId == "a" ? a : bSrc,
+            RaceEvents = s.Channel,
+            AfterBuild = inject,
+        });
+        svc.Start();
+        WaitFor(() => s.Channel.DroppedTotal == 2, 10, "the end and draft 33 to be lost");
+        if (roomAtSwitch) s.ReadUpTo(2);                             // A is frozen: no writer touches the channel now
+        svc.Configure(Sim("b"));
+        WaitFor(() => Volatile.Read(ref gen2Frames) >= 5, 10, "frames of the new generation");
+        svc.Dispose();
+        s.ReadUpTo(16);
+        var all = s.Read;
+
+        Assert.DoesNotContain(all, d => d.Kind == RaceEventKind.RaceSessionEnded && d.Source.SourceGeneration != 1);
+        var gens = all.Select(d => d.Source.SourceGeneration).ToList();
+        for (int i = 1; i < gens.Count; i++) Assert.True(gens[i] >= gens[i - 1], "generations mixed in the channel");
+        AssertExtractorSeqContinuous(all);
+        int firstGen2 = gens.IndexOf(2);
+        Assert.True(firstGen2 > 0);
+
+        var overflow1 = all.Where(d => IsGap(d) && Gap(d).Reason == GapReason.ChannelOverflow && d.Source.SourceGeneration == 1).ToList();
+        if (roomAtSwitch)
+        {
+            int end = all.FindIndex(d => d.Kind == RaceEventKind.RaceSessionEnded);
+            Assert.True(end > 0 && end < firstGen2);
+            Assert.Equal(endTime, all[end].Header.SessionTime);
+            var marker = Gap(all[end - 1]);
+            Assert.Equal((GapReason.ChannelOverflow, 5u, 6u, 2UL), (marker.Reason, marker.FromExtractorSeq, marker.ToExtractorSeq, marker.Dropped));
+            // SourceChanged (seq 8) found the ring full: lost, closed in generation 1, written before generation 2's drafts
+            Assert.Equal((7u, 8u), (all[end].Header.ExtractorSeq, Gap(overflow1[^1]).ToExtractorSeq));
+            Assert.Equal(3UL, overflow1.Aggregate(0UL, (n, d) => n + Gap(d).Dropped));
+        }
+        else
+        {
+            Assert.DoesNotContain(all, d => d.Kind == RaceEventKind.RaceSessionEnded);
+            var marker = Gap(Assert.Single(overflow1));
+            Assert.Equal((5u, 7u, 3UL), (marker.FromExtractorSeq, marker.ToExtractorSeq, marker.Dropped));
+        }
+    }
+}
+
+/// <summary>
+/// TEL-04-f1 (DL-048) at the router: the service's ReplayNotLive gap carries the viewing window (05 §5, §9.4). When
+/// replay-frame events made the router note a watch, the service's gap replaces the router's own: the watch is exactly one
+/// ReplayNotLive gap, with the service's bounds. Synthetic drafts, literal times (оракул в).
+/// </summary>
+public class ServiceReplayGapRoutingTests
+{
+    [Fact]
+    public void The_services_ReplayNotLive_gap_replaces_the_routers_own_so_a_watch_with_events_is_one_gap()
+    {
+        var router = new ApexHUD.Core.RaceControl.History.TimelineRouter(null, ApexHUD.Tests.RaceControl.History.Ids.Sequential());
+        var live = ApexHUD.Tests.RaceControl.History.Drafts.Src(1);
+        var replay = ApexHUD.Tests.RaceControl.History.Drafts.Src(1, replay: ReplayMode.Replay, epoch: 1);
+        router.Route(ApexHUD.Tests.RaceControl.History.Drafts.Session(live, 1000, 5001));
+        router.Route(ApexHUD.Tests.RaceControl.History.Drafts.Entry(live, 1000, 1001, 3));
+        router.Route(ApexHUD.Tests.RaceControl.History.Drafts.Flag(live, 1200, 2));
+        // The user watches a replay from the frame at 1210 s on; the replayed frames hold events (session time in the past)
+        router.Route(ApexHUD.Tests.RaceControl.History.Drafts.Flag(replay, 400, 3));
+        router.Route(ApexHUD.Tests.RaceControl.History.Drafts.Lap(replay, 450, carIdx: 3, lap: 4));
+        // The first live frame after the watch (1500 s): the service's gap, then that frame's event
+        router.Route(ApexHUD.Tests.RaceControl.History.Drafts.Gap(live, GapReason.ReplayNotLive, 1210, 1500));
+        router.Route(ApexHUD.Tests.RaceControl.History.Drafts.Flag(live, 1500, 5));
+
+        var liveTl = router.CurrentOf(HistorySpace.Live)!;
+        var gap = Assert.Single(liveTl.Gaps);
+        Assert.Equal((GapReason.ReplayNotLive, 1210.0, 1500.0), (gap.Reason, gap.From, gap.To));
+        Assert.Equal(0, router.FlushOpenGapsAtEnd());               // no watch left open
+        Assert.Single(router.CurrentOf(HistorySpace.Live)!.Gaps);
+        Assert.NotNull(router.CurrentOf(HistorySpace.IracingReplay)); // the replay events still have their own timeline
+    }
+
+    [Fact]
+    public void Without_the_services_gap_the_routers_own_gap_stays_the_fallback()
+    {
+        var router = new ApexHUD.Core.RaceControl.History.TimelineRouter(null, ApexHUD.Tests.RaceControl.History.Ids.Sequential());
+        var live = ApexHUD.Tests.RaceControl.History.Drafts.Src(1);
+        router.Route(ApexHUD.Tests.RaceControl.History.Drafts.Session(live, 1000, 5001));
+        router.Route(ApexHUD.Tests.RaceControl.History.Drafts.Flag(live, 1200, 2));
+        router.Route(ApexHUD.Tests.RaceControl.History.Drafts.Flag(ApexHUD.Tests.RaceControl.History.Drafts.Src(1, replay: ReplayMode.Replay), 400, 3));
+        // A gap of another reason (here: the source went stale) does not end the router's watch
+        router.Route(ApexHUD.Tests.RaceControl.History.Drafts.Gap(live, GapReason.SourceStale, 1300, 1400));
+
+        var gaps = router.CurrentOf(HistorySpace.Live)!.Gaps;
+        Assert.Equal(2, gaps.Count);
+        Assert.Equal((GapReason.ReplayNotLive, 1200.0, 1300.0), (gaps[0].Reason, gaps[0].From, gaps[0].To));
+        Assert.Equal((GapReason.SourceStale, 1300.0, 1400.0), (gaps[1].Reason, gaps[1].From, gaps[1].To));
+    }
 }
 
 /// <summary>
@@ -888,6 +1260,49 @@ public class TelemetryServiceEventsAllocationTests
         Assert.Equal(2UL, marker.Dropped);
         Assert.Equal(504.0, marker.FromSessionTime);
         Assert.Equal(505.0, marker.ToSessionTime);
+    }
+
+    /// <summary>
+    /// DL-051: holding a refused race end and counting the drafts held back behind it allocate nothing (one struct copy).
+    /// </summary>
+    [Fact]
+    public void Holding_a_refused_race_end_allocates_nothing()
+    {
+        using var ch = new RaceEventChannel(4);
+        var end = RaceEventDraft.Create(RaceEventKind.RaceSessionEnded, 900, 0, -1, -1, ValueOrigin.Measured, EventQuality.None,
+            new SessionEndedPayload { Reason = SessionEndReason.Checkered });
+        var finish = new RaceEventBuffer(8);
+        var later = new RaceEventBuffer(8);
+        var stamp = new RaceEventSource(3, 2, 1, HistorySpace.Live, ReplayMode.NotReplay);
+        var sink = new RaceEventDraft[16];
+        bool held = false;
+        RaceEventDraft heldEnd = default;
+
+        void Round()
+        {
+            finish.Clear();
+            for (uint i = 0; i < 5; i++) finish.TryAdd(Data(i, 890 + i)); // 4 fit, the 5th and the end are refused
+            finish.TryAdd(end);
+            finish.TryAdd(Data(99, 901));                                // after the held end: counted, not offered
+            later.Clear();
+            later.TryAdd(Data(100, 910));
+            held = false;
+            TelemetryService.WriteFrameEvents(ch, finish, in stamp, ref held, ref heldEnd);
+            if (!held) throw new InvalidOperationException("the end was not held");
+            TelemetryService.AccountFailedFrame(ch, later);
+            while (ch.Drain(sink) > 0) { }
+            ch.TryWrite(in heldEnd);                                     // what the service does once there is room
+            while (ch.Drain(sink) > 0) { }
+        }
+
+        for (int i = 0; i < 10; i++) Round(); // warm-up
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 1000; i++) Round();
+        long after = GC.GetAllocatedBytesForCurrentThread();
+        Assert.Equal(0, after - before);
+        Assert.Equal(RaceEventKind.RaceSessionEnded, heldEnd.Kind);
+        Assert.Equal(stamp, heldEnd.Source);
+        Assert.Equal(900.0, heldEnd.Header.SessionTime);
     }
 
     [Fact]

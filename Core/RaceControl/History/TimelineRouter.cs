@@ -78,7 +78,9 @@ public readonly record struct RouterCounters(
 /// the timeline's <c>Seq</c> (05 §7.2). Single-threaded: owned by the history thread (05 §2). Memory only — no IO.
 /// <para><b>Spaces</b> (05 §9.1): Live, IracingReplay, FilePlayback, Simulation, Demo never share a timeline. A Live frame that is
 /// not live (<see cref="ReplayMode"/> other than NotReplay — until LV-01 the live edge is not live, 05 §9.4) goes to
-/// IracingReplay; the live timeline gets <c>TelemetryGapDetected{ReplayNotLive}</c> for the time the replay was watched.</para>
+/// IracingReplay; the live timeline gets <c>TelemetryGapDetected{ReplayNotLive}</c> for the time the replay was watched.
+/// <c>TelemetryService</c> writes that gap with the viewing window (DL-048); the router's own gap — from the last applied live
+/// event to the next one, noted when replay-frame events arrive — is only the fallback and is never added next to it.</para>
 /// <para><b>Generations</b> (05 §3.3, §7.5): a new <c>SourceGeneration</c> closes the open timelines of older generations with
 /// <c>RaceSessionEnded{SourceChanged}</c>; an event of a new generation never goes into a timeline of an older one before
 /// that timeline is closed. The same online race may continue the closed timeline in the new generation on a reliable match,
@@ -976,6 +978,12 @@ public sealed class TimelineRouter
     private void ApplyDraft(Slot slot, in RaceEventDraft draft)
     {
         double t = draft.Header.SessionTime;
+        // DL-048: TelemetryService writes ReplayNotLive with the exact viewing window (05 §5, §9.4). It replaces the gap this
+        // router would make from replay-frame events, so the watch is one gap, not two; the router's own gap stays the
+        // fallback when no such gap comes (the source ended or switched during the watch).
+        if (slot.InReplay && slot.Space == HistorySpace.Live && draft.Kind == RaceEventKind.TelemetryGapDetected
+            && draft.PayloadAs<TelemetryGapPayload>().Reason == GapReason.ReplayNotLive)
+            slot.InReplay = false;
         FlushOpenGaps(slot, t);
 
         if (slot.Space != HistorySpace.Live)
