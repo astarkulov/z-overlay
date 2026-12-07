@@ -140,49 +140,155 @@ public static class RaceDirectory
 
     /// <summary>
     /// Closes a timeline (06 §8.2 p.6): only when another race began in the same space, when the session is over by its
-    /// own rules, or when the user closed it — there is no timer after the start of ApexHUD (06 §14.4). Writes the
-    /// manifest atomically: <see cref="LineCloseReason"/> and the time are recorded; the status becomes
-    /// <see cref="TimelineStatus.Closed"/>, or <see cref="TimelineStatus.Aborted"/> for a recovered timeline that never
-    /// continued (06 §11); an <see cref="TimelineStatus.Incomplete"/> timeline keeps its status and reason. Journal files
-    /// are not touched (archiving is Hardening, STOR-03). Never throws for disk problems.
+    /// own rules, or when the user closed it — there is no timer after the start of ApexHUD (06 §14.4). Closing changes
+    /// only the manifest, written atomically: <see cref="LineCloseReason"/> and the time are recorded and the status is
+    /// mapped by <see cref="Closed"/>. Journal files are never touched or deleted (06 §9.3, §14.5); the timeline can be
+    /// continued later (<see cref="Recovery.Reopen"/>). Never throws for disk problems.
     /// </summary>
-    public static LineCloseResult CloseLine(string lineDirectory, LineCloseReason reason, DateTime closedUtc)
-        => CloseLine(lineDirectory, reason, closedUtc, FileStorageIo.Instance);
+    /// <param name="lineDirectory">Timeline folder.</param>
+    /// <param name="reason">Why it closes.</param>
+    /// <param name="closedUtc">When.</param>
+    /// <param name="journalIncomplete">None when the caller's final <c>Flush</c> succeeded without failed ranges; otherwise
+    /// the reason, and the timeline closes <see cref="TimelineStatus.Incomplete"/> (DL-029).</param>
+    public static LineUpdateResult CloseLine(string lineDirectory, LineCloseReason reason, DateTime closedUtc,
+        IncompleteReason journalIncomplete = IncompleteReason.None)
+        => CloseLine(lineDirectory, reason, closedUtc, journalIncomplete, FileStorageIo.Instance);
 
-    internal static LineCloseResult CloseLine(string lineDirectory, LineCloseReason reason, DateTime closedUtc, IStorageIo io)
+    internal static LineUpdateResult CloseLine(string lineDirectory, LineCloseReason reason, DateTime closedUtc,
+        IncompleteReason journalIncomplete, IStorageIo io)
     {
-        GuardThread();
-        ArgumentException.ThrowIfNullOrEmpty(lineDirectory);
         if (reason == LineCloseReason.None || !Enum.IsDefined(reason)) throw new ArgumentOutOfRangeException(nameof(reason));
         if (closedUtc.Kind != DateTimeKind.Utc) throw new ArgumentException("UTC time expected", nameof(closedUtc));
-        var read = RaceManifestFile.Read(lineDirectory);
-        if (read.Status != ManifestReadStatus.Ok || read.Line is null)
-            return new LineCloseResult(false, read.Line, MemoryOnlyReason.None, "manifest not readable: " + read.Status);
-        var closed = Closed(read.Line, reason, closedUtc);
-        if (closed == read.Line) return new LineCloseResult(true, closed, MemoryOnlyReason.None, null);
-        try
-        {
-            RaceManifestFile.Write(lineDirectory, closed, io);
-            return new LineCloseResult(true, closed, MemoryOnlyReason.None, null);
-        }
-        catch (Exception ex) when (IsDiskProblem(ex))
-        {
-            return new LineCloseResult(false, read.Line, JournalWriteResult.ToMemoryOnlyReason(JournalWriter.Classify(ex)), ex.GetType().Name + ": " + ex.Message);
-        }
+        if (!Enum.IsDefined(journalIncomplete)) throw new ArgumentOutOfRangeException(nameof(journalIncomplete));
+        return Update(lineDirectory, line => Closed(line, reason, closedUtc, journalIncomplete), io);
     }
 
-    /// <summary>The manifest of <paramref name="line"/> after closing it for <paramref name="reason"/> (pure). A closed line stays as it is.</summary>
-    public static RaceLineManifest Closed(RaceLineManifest line, LineCloseReason reason, DateTime closedUtc)
+    /// <summary>
+    /// The manifest of <paramref name="line"/> after closing it for <paramref name="reason"/> (pure). Closing never makes a
+    /// timeline Aborted (06 §14.5): Active → Closed (the final <c>Flush</c> succeeded) or Incomplete with
+    /// <paramref name="journalIncomplete"/>; Recovered and Incomplete keep their status (a recovered timeline was never
+    /// closed correctly, DL-030). A timeline that is not open stays as it is.
+    /// </summary>
+    public static RaceLineManifest Closed(RaceLineManifest line, LineCloseReason reason, DateTime closedUtc,
+        IncompleteReason journalIncomplete = IncompleteReason.None)
     {
         ArgumentNullException.ThrowIfNull(line);
         if (!line.IsOpen) return line;
-        var status = line.Manifest.Status switch
+        var m = line.Manifest;
+        if (journalIncomplete != IncompleteReason.None && m.Status != TimelineStatus.Incomplete)
+            m = m with { Status = TimelineStatus.Incomplete, IncompleteReason = journalIncomplete };
+        else if (m.Status == TimelineStatus.Active)
+            m = m with { Status = TimelineStatus.Closed };
+        return line with { Manifest = m, CloseReason = reason, ClosedUtc = closedUtc };
+    }
+
+    /// <summary>
+    /// The user's explicit refusal of a saved timeline (06 §14.5): status <see cref="TimelineStatus.Aborted"/>, closed by
+    /// the user. Only the manifest changes: the journal stays on disk (deleting is a separate user action through the
+    /// Recycle Bin, not in the MVP, 06 §9.3). An aborted timeline is not continued. Never throws for disk problems.
+    /// </summary>
+    public static LineUpdateResult AbortLine(string lineDirectory, DateTime closedUtc) => AbortLine(lineDirectory, closedUtc, FileStorageIo.Instance);
+
+    internal static LineUpdateResult AbortLine(string lineDirectory, DateTime closedUtc, IStorageIo io)
+    {
+        if (closedUtc.Kind != DateTimeKind.Utc) throw new ArgumentException("UTC time expected", nameof(closedUtc));
+        return Update(lineDirectory, line => line.Status == TimelineStatus.Aborted ? line : line with
         {
-            TimelineStatus.Incomplete => TimelineStatus.Incomplete, // keeps its reason (05 §7.5)
-            TimelineStatus.Recovered when reason != LineCloseReason.User => TimelineStatus.Aborted, // recovered, never continued (06 §11)
-            _ => TimelineStatus.Closed,
-        };
-        return line with { Manifest = line.Manifest with { Status = status }, CloseReason = reason, ClosedUtc = closedUtc };
+            Manifest = line.Manifest with { Status = TimelineStatus.Aborted, IncompleteReason = IncompleteReason.None },
+            CloseReason = line.CloseReason == LineCloseReason.None ? LineCloseReason.User : line.CloseReason,
+            ClosedUtc = line.ClosedUtc ?? closedUtc,
+        }, io);
+    }
+
+    /// <summary>
+    /// Marks the journal of a timeline incomplete (05 §7.5, DL-029) without closing it: Active, Recovered or Closed →
+    /// <see cref="TimelineStatus.Incomplete"/> with <paramref name="reason"/>; an Incomplete one keeps its first reason;
+    /// Aborted stays. When this write is refused the manifest stays as it was and the next start decides from the
+    /// segments (DL-030). Never throws for disk problems.
+    /// </summary>
+    public static LineUpdateResult MarkIncomplete(string lineDirectory, IncompleteReason reason) => MarkIncomplete(lineDirectory, reason, FileStorageIo.Instance);
+
+    internal static LineUpdateResult MarkIncomplete(string lineDirectory, IncompleteReason reason, IStorageIo io)
+    {
+        if (reason == IncompleteReason.None || !Enum.IsDefined(reason)) throw new ArgumentOutOfRangeException(nameof(reason));
+        return Update(lineDirectory, line => line.Status is TimelineStatus.Incomplete or TimelineStatus.Aborted ? line
+            : line with { Manifest = line.Manifest with { Status = TimelineStatus.Incomplete, IncompleteReason = reason } }, io);
+    }
+
+    private static LineUpdateResult Update(string lineDirectory, Func<RaceLineManifest, RaceLineManifest> change, IStorageIo io)
+    {
+        GuardThread();
+        ArgumentException.ThrowIfNullOrEmpty(lineDirectory);
+        ArgumentNullException.ThrowIfNull(io);
+        var read = RaceManifestFile.Read(lineDirectory);
+        if (read.Status != ManifestReadStatus.Ok || read.Line is null)
+            return new LineUpdateResult(false, read.Line, MemoryOnlyReason.None, "manifest not readable: " + read.Status);
+        var changed = change(read.Line);
+        if (changed == read.Line) return new LineUpdateResult(true, changed, MemoryOnlyReason.None, null);
+        try
+        {
+            RaceManifestFile.Write(lineDirectory, changed, io);
+            return new LineUpdateResult(true, changed, MemoryOnlyReason.None, null);
+        }
+        catch (Exception ex) when (IsDiskProblem(ex))
+        {
+            return new LineUpdateResult(false, read.Line, JournalWriteResult.ToMemoryOnlyReason(JournalWriter.Classify(ex)), ex.GetType().Name + ": " + ex.Message);
+        }
+    }
+
+    /// <summary>
+    /// Saved timelines of the live space (06 §14.5): every folder of <paramref name="liveRoot"/> with a valid manifest of
+    /// space Live — <c>RaceKey</c>, <c>TimelineId</c>, status and the time of the last event (last write time of the newest
+    /// segment) — in folder order. Reads the manifests and file times only: no journal is read or folded. Folders without a
+    /// readable manifest are counted in <see cref="SavedCatalog.Unlisted"/> (the startup recovery rebuilds them). Never
+    /// throws for disk problems.
+    /// </summary>
+    public static SavedCatalog ListSaved(string liveRoot)
+    {
+        GuardThread();
+        ArgumentException.ThrowIfNullOrEmpty(liveRoot);
+        IReadOnlyList<string> dirs;
+        try
+        {
+            dirs = ListLines(liveRoot);
+        }
+        catch (Exception ex) when (IsDiskProblem(ex))
+        {
+            return new SavedCatalog([], 0, JournalWriteResult.ToMemoryOnlyReason(JournalWriter.Classify(ex)));
+        }
+        var lines = new List<SavedLine>(dirs.Count);
+        int unlisted = 0;
+        foreach (string dir in dirs)
+        {
+            var read = RaceManifestFile.Read(dir);
+            if (read.Status == ManifestReadStatus.Ok && read.Line!.RaceKey.Space == HistorySpace.Live)
+                lines.Add(new SavedLine(dir, read.Line, LastWriteUtc(dir)));
+            else if (read.Status != ManifestReadStatus.Ok)
+                unlisted++;
+        }
+        return new SavedCatalog(lines, unlisted, MemoryOnlyReason.None);
+    }
+
+    /// <summary>
+    /// Wall time of the last journal write of a timeline: the latest last write time of its segments (kept when a damaged
+    /// tail is cut, never moved by a manifest write); null when it has no segment or the times cannot be read.
+    /// </summary>
+    internal static DateTime? LastWriteUtc(string lineDirectory)
+    {
+        try
+        {
+            DateTime? last = null;
+            foreach (var (_, path) in JournalFormat.ListSegments(lineDirectory))
+            {
+                var t = File.GetLastWriteTimeUtc(path);
+                if (t.Year > 1601 && (last is null || t > last)) last = t;
+            }
+            return last;
+        }
+        catch (Exception ex) when (IsDiskProblem(ex))
+        {
+            return null;
+        }
     }
 
     /// <summary>
@@ -243,8 +349,31 @@ public sealed record LineCreateResult(string? Directory, RaceLineManifest Line, 
     public bool MemoryOnly => !Ok;
 }
 
-/// <summary>Result of <see cref="RaceDirectory.CloseLine(string, LineCloseReason, DateTime)"/>.</summary>
-public sealed record LineCloseResult(bool Ok, RaceLineManifest? Line, MemoryOnlyReason MemoryOnlyReason, string? Detail);
+/// <summary>Result of a manifest change (<see cref="RaceDirectory.CloseLine(string, LineCloseReason, DateTime, IncompleteReason)"/>,
+/// <see cref="RaceDirectory.AbortLine(string, DateTime)"/>, <see cref="RaceDirectory.MarkIncomplete(string, IncompleteReason)"/>).</summary>
+/// <param name="Ok">The manifest on disk holds <paramref name="Line"/>.</param>
+/// <param name="Line">The manifest now on disk (the previous one when the write failed); null when it was not readable.</param>
+/// <param name="MemoryOnlyReason">None, or why the disk refused the write.</param>
+/// <param name="Detail">Diagnostic text (no names of people).</param>
+public sealed record LineUpdateResult(bool Ok, RaceLineManifest? Line, MemoryOnlyReason MemoryOnlyReason, string? Detail);
+
+/// <summary>A saved timeline of the live space (06 §14.5): its folder, its manifest and the time of its last event.</summary>
+/// <param name="Directory">Timeline folder.</param>
+/// <param name="Line">Manifest: <c>TimelineId</c>, <c>RaceKey</c>, status, close reason.</param>
+/// <param name="LastEventUtc">Last write time of the newest segment; null when it has no segment.</param>
+public sealed record SavedLine(string Directory, RaceLineManifest Line, DateTime? LastEventUtc)
+{
+    public Guid TimelineId => Line.TimelineId;
+    public RaceKey RaceKey => Line.RaceKey;
+    public TimelineStatus Status => Line.Status;
+    public bool IsOpen => Line.IsOpen;
+}
+
+/// <summary>Result of <see cref="RaceDirectory.ListSaved"/>.</summary>
+/// <param name="Lines">Saved timelines of the live space, in folder order.</param>
+/// <param name="Unlisted">Timeline folders without a readable manifest of this format version.</param>
+/// <param name="Failure">None, or why the live folder could not be listed.</param>
+public sealed record SavedCatalog(IReadOnlyList<SavedLine> Lines, int Unlisted, MemoryOnlyReason Failure);
 
 /// <summary>The file operations of the storage that change the disk (test seam for full disks and denied access).</summary>
 internal interface IStorageIo
@@ -276,8 +405,18 @@ internal sealed class FileStorageIo : IStorageIo
             fs.Write(bytes);
             fs.Flush(flushToDisk: true);
         }
-        if (File.Exists(path)) File.Replace(tmp, path, destinationBackupFileName: null, ignoreMetadataErrors: true);
-        else File.Move(tmp, path, overwrite: false);
+        try
+        {
+            if (File.Exists(path)) File.Replace(tmp, path, destinationBackupFileName: null, ignoreMetadataErrors: true);
+            else File.Move(tmp, path, overwrite: false);
+        }
+        catch
+        {
+            // The replace was refused (no access, read-only target): the previous file stays; our own temporary copy is
+            // removed so a repeated attempt at the next start leaves the folder as it was. Best effort only.
+            try { File.Delete(tmp); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+            throw;
+        }
     }
 
     public void CopyRange(string source, long offset, long count, string destination)

@@ -525,8 +525,19 @@ public class ManifestTests
         Assert.False(m.IsOpen);
 
         var line = m with { Manifest = m.Manifest with { Status = TimelineStatus.Recovered }, CloseReason = LineCloseReason.None, ClosedUtc = null };
-        Assert.Equal(TimelineStatus.Aborted, RaceDirectory.Closed(line, LineCloseReason.NewRace, when).Status); // recovered, never continued
-        Assert.Equal(TimelineStatus.Closed, RaceDirectory.Closed(line, LineCloseReason.User, when).Status);
+        // 06 §14.5 (DL-027): closing never makes a timeline Aborted; a recovered one was never closed correctly (DL-030).
+        foreach (var reason in new[] { LineCloseReason.NewRace, LineCloseReason.SessionOver, LineCloseReason.User })
+        {
+            var c = RaceDirectory.Closed(line, reason, when);
+            Assert.Equal(TimelineStatus.Recovered, c.Status);
+            Assert.Equal(reason, c.CloseReason);
+            Assert.False(c.IsOpen);
+        }
+        var active = line with { Manifest = line.Manifest with { Status = TimelineStatus.Active } };
+        Assert.Equal(TimelineStatus.Closed, RaceDirectory.Closed(active, LineCloseReason.User, when).Status);
+        var failedFlush = RaceDirectory.Closed(active, LineCloseReason.NewRace, when, IncompleteReason.JournalWriteFailed); // DL-029
+        Assert.Equal(TimelineStatus.Incomplete, failedFlush.Status);
+        Assert.Equal(IncompleteReason.JournalWriteFailed, failedFlush.Manifest.IncompleteReason);
         var incomplete = line with { Manifest = line.Manifest with { Status = TimelineStatus.Incomplete, IncompleteReason = IncompleteReason.JournalWriteFailed } };
         var ci = RaceDirectory.Closed(incomplete, LineCloseReason.User, when);
         Assert.Equal(TimelineStatus.Incomplete, ci.Status);       // keeps its reason (05 §7.5)

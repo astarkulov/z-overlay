@@ -358,7 +358,8 @@ public class RecoveryMvpTests
         var (dir, _) = LineWithBoundaries(t.Dir, events, SessionStart, 86400);
         string seg = Path.Combine(dir, "events-000001.rcj");
         File.WriteAllBytes(seg, [.. File.ReadAllBytes(seg), .. new byte[] { 0x52, 0x43, 0x4A }]);
-        var before = StorageKit.Snapshot(dir);
+        byte[] damaged = File.ReadAllBytes(seg);
+        DateTime segTime = File.GetLastWriteTimeUtc(seg);
 
         var io = new FailingIo { CopyRangeFails = StorageKit.DiskFull() };
         var r = Recovery.RecoverActive(t.Dir, Now, new RecoveryOptions { Io = io });
@@ -367,8 +368,12 @@ public class RecoveryMvpTests
         Assert.Equal(MemoryOnlyReason.DiskFull, r.MemoryOnlyReason);
         Assert.False(r.CanContinueWriting);
         AssertSameEvents(events, r.Events);                   // history is still restored, in memory
-        Assert.Equal(before, StorageKit.Snapshot(dir));       // no copy → no cut (06 §14.3)
+        Assert.Equal(damaged, File.ReadAllBytes(seg));        // no copy → no cut (06 §14.3)
+        Assert.Equal(segTime, File.GetLastWriteTimeUtc(seg));
+        Assert.False(File.Exists(seg + ".corrupt-tail"));
         Assert.DoesNotContain(io.Calls, c => c.StartsWith("Truncate", StringComparison.Ordinal));
+        // DL-030: the manifest was written before anything was cut — the torn tail makes the journal incomplete.
+        Assert.Equal(TimelineStatus.Incomplete, RaceManifestFile.Read(dir).Line!.Status);
 
         // With space again the next recovery repairs it.
         var ok = Recovery.RecoverActive(t.Dir, Now);
@@ -476,9 +481,10 @@ public class RecoveryMvpTests
         Assert.Equal(RecoveryOutcome.NothingToRecover, closed.Outcome);
         var c = Assert.Single(closed.ClosedLines);
         Assert.Equal(LineCloseReason.SessionOver, c.Reason);
-        Assert.Equal(TimelineStatus.Aborted, c.Status); // recovered, never continued (06 §11)
+        // 06 §14.5 (DL-027): closing changes only the close reason; Aborted only by the user's refusal.
+        Assert.Equal(TimelineStatus.Recovered, c.Status);
         var m = RaceManifestFile.Read(dir).Line!;
-        Assert.Equal(TimelineStatus.Aborted, m.Status);
+        Assert.Equal(TimelineStatus.Recovered, m.Status);
         Assert.Equal(LineCloseReason.SessionOver, m.CloseReason);
         Assert.Equal(lastWrite + TimeSpan.FromHours(48), m.ClosedUtc);
         Assert.Equal(2, JournalReader.ReadLine(dir).Events.Count); // closing never touches the journal
@@ -498,21 +504,380 @@ public class RecoveryMvpTests
     }
 
     [Fact]
-    public void A_later_race_in_the_same_space_closes_the_older_open_timeline()
+    public void A_later_saved_race_does_not_close_or_abort_the_older_one_at_startup()
     {
+        // 06 §14.5 (DL-027): recovery at startup closes no other timeline and marks none Aborted; both stay saved.
         using var t = new TempLine();
         string older = StorageKit.MakeLine(t.Dir, StorageKit.TimelineA, StorageKit.OnlineKey, SixEvents(), sessionStartedUtc: SessionStart, sessionLength: 86400);
         string newer = StorageKit.MakeLine(t.Dir, StorageKit.TimelineB, RaceKey.LiveOnline(900_000_456, 2), [JournalKit.Flag(1, 10.0)],
             created: new DateTime(2026, 12, 5, 21, 0, 0, DateTimeKind.Utc), sessionStartedUtc: new DateTime(2026, 12, 5, 21, 0, 0, DateTimeKind.Utc), sessionLength: 10800);
+        var olderSegments = StorageKit.Snapshot(older).Where(kv => kv.Key.EndsWith(".rcj", StringComparison.Ordinal)).ToList();
 
         var r = Recovery.RecoverActive(t.Dir, Now);
         Assert.Equal(newer, r.LineDirectory);
         Assert.Equal(StorageKit.TimelineB, r.Line!.TimelineId);
-        var c = Assert.Single(r.ClosedLines);
-        Assert.Equal(older, c.Directory);
-        Assert.Equal(LineCloseReason.NewRace, c.Reason);
-        Assert.Equal(TimelineStatus.Aborted, RaceManifestFile.Read(older).Line!.Status);
+        Assert.Empty(r.ClosedLines);
+        var o = RaceManifestFile.Read(older).Line!;
+        Assert.Equal(TimelineStatus.Recovered, o.Status);   // found Active after a restart (06 §8.2 p.4), not Aborted
+        Assert.Equal(LineCloseReason.None, o.CloseReason);
+        Assert.True(o.IsOpen);
+        Assert.Equal(olderSegments, StorageKit.Snapshot(older).Where(kv => kv.Key.EndsWith(".rcj", StringComparison.Ordinal)).ToList());
         Assert.Equal(6, JournalReader.ReadLine(older).Events.Count); // data stays
+        Assert.Equal([StorageKit.TimelineA, StorageKit.TimelineB], r.Catalog.Select(s => s.TimelineId).ToArray());
+    }
+
+    // ================================================================ saved timelines (06 §14.5, DL-027)
+
+    private static readonly RaceKey KeyB = RaceKey.LiveOnline(900_000_456, 2);
+    private static readonly DateTime StartB = new(2026, 12, 5, 21, 0, 0, DateTimeKind.Utc);
+
+    /// <summary>Name → SHA-256 and time of the journal segments only (a manifest change is allowed, a journal change is not).</summary>
+    private static List<KeyValuePair<string, string>> Segments(string dir) =>
+        StorageKit.Snapshot(dir).Where(kv => kv.Key.EndsWith(".rcj", StringComparison.Ordinal)).ToList();
+
+    private static string[] FileNames(string dir) =>
+        Directory.GetFiles(dir).Select(f => Path.GetFileName(f)!).OrderBy(n => n, StringComparer.Ordinal).ToArray();
+
+    [Fact]
+    public void Closing_by_another_race_changes_only_the_manifest_and_the_timeline_continues_when_reopened()
+    {
+        using var t = new TempLine();
+        string a = StorageKit.MakeLine(t.Dir, StorageKit.TimelineA, StorageKit.OnlineKey, SixEvents(), sessionStartedUtc: SessionStart, sessionLength: 86400);
+        var aJournal = Segments(a);
+
+        // Race B begins: the live writer closes A after its final flush succeeded (06 §8.2 p.6).
+        var closed = RaceDirectory.CloseLine(a, LineCloseReason.NewRace, new DateTime(2026, 12, 5, 20, 59, 0, DateTimeKind.Utc));
+        Assert.True(closed.Ok);
+        Assert.Equal(TimelineStatus.Closed, closed.Line!.Status);
+        string b = StorageKit.MakeLine(t.Dir, StorageKit.TimelineB, KeyB, [JournalKit.Flag(1, 10.0), JournalKit.Lap(2, 100.0)],
+            created: StartB, sessionStartedUtc: StartB, sessionLength: 10800);
+        Assert.Equal(aJournal, Segments(a));                                   // the files of A are where they were
+        Assert.Equal(["events-000001.rcj", "race.json"], FileNames(a));
+
+        // A restart while B runs: B is recovered, A stays closed and unchanged (its last segment checked, DL-030).
+        var start = Recovery.RecoverActive(t.Dir, Now);
+        Assert.Equal(b, start.LineDirectory);
+        Assert.Equal(TimelineStatus.Closed, RaceManifestFile.Read(a).Line!.Status);
+        var checkA = start.Lines.Single(l => l.Directory == a);
+        Assert.Equal(JournalState.Complete, checkA.Journal);
+        Assert.False(checkA.FullRead);
+        Assert.Equal(JournalState.NotClosed, start.Journal); // B was Active: no correct completion was recorded
+
+        // Back to A (06 §14.5): opened again, Seq continues without a hole or a repeat in a new segment.
+        var bBefore = StorageKit.Snapshot(b);
+        var re = Recovery.Reopen(a);
+        Assert.Equal(RecoveryOutcome.Recovered, re.Outcome);
+        Assert.True(re.CanContinueWriting);
+        AssertSameEvents(SixEvents(), re.Events);
+        Assert.Equal(7, re.NextSeq);
+        var m = RaceManifestFile.Read(a).Line!;
+        Assert.Equal(TimelineStatus.Active, m.Status);
+        Assert.Equal(LineCloseReason.None, m.CloseReason);
+        Assert.Null(m.ClosedUtc);
+        Assert.True(m.IsOpen);
+        Assert.Equal(StorageKit.TimelineA, m.TimelineId);
+        Assert.Equal(StorageKit.OnlineKey, m.RaceKey);
+
+        var gap = re.CreateContinuationGap(9000.0, 2, GapReason.SourceChanged); // no restart in between
+        Assert.Equal(7, gap.Seq);
+        var p = gap.PayloadAs<TelemetryGapPayload>();
+        Assert.Equal((7300.0, 9000.0, GapReason.SourceChanged), (p.FromSessionTime, p.ToSessionTime, p.Reason));
+        Assert.Throws<ArgumentOutOfRangeException>(() => re.CreateContinuationGap(9000.0, 2, GapReason.ChannelOverflow));
+        StorageKit.Continue(a, StorageKit.TimelineA, re.NextSeq, [gap, JournalKit.Lap(8, 9100.0, lap: 3)]);
+        var read = JournalReader.ReadLine(a);
+        Assert.Equal(JournalStopReason.None, read.StopReason);
+        Assert.Equal([1L, 2, 3, 4, 5, 6, 7, 8], read.Events.Select(e => e.Seq).ToArray());
+        Assert.Equal(2, JournalFormat.ListSegments(a).Count);
+        Assert.Equal(aJournal, Segments(a).Take(1).ToList());                  // segment 1 never touched
+        Assert.Equal(bBefore, StorageKit.Snapshot(b));                         // B not touched by A's return
+    }
+
+    [Fact]
+    public void Two_recoveries_with_two_saved_timelines_give_the_same_catalog()
+    {
+        using var t = new TempLine();
+        var aWrite = new DateTime(2026, 12, 5, 14, 5, 0, DateTimeKind.Utc);
+        var bWrite = new DateTime(2026, 12, 5, 21, 30, 0, DateTimeKind.Utc);
+        string a = StorageKit.MakeLine(t.Dir, StorageKit.TimelineA, StorageKit.OnlineKey, SixEvents(), sessionStartedUtc: SessionStart, sessionLength: 86400);
+        Assert.True(RaceDirectory.CloseLine(a, LineCloseReason.NewRace, new DateTime(2026, 12, 5, 20, 59, 0, DateTimeKind.Utc)).Ok);
+        StorageKit.SetLastWrite(a, aWrite);
+        string b = StorageKit.MakeLine(t.Dir, StorageKit.TimelineB, KeyB, [JournalKit.Flag(1, 10.0), JournalKit.Lap(2, 100.0)],
+            created: StartB, sessionStartedUtc: StartB, sessionLength: 10800);
+        string segB = Path.Combine(b, "events-000001.rcj");
+        File.WriteAllBytes(segB, [.. File.ReadAllBytes(segB), .. new byte[] { 0x52, 0x43, 0x4A, 0x46, 9 }]); // torn batch header
+        StorageKit.SetLastWrite(b, bWrite);
+
+        var first = Recovery.RecoverActive(t.Dir, Now);
+        var filesA = StorageKit.Snapshot(a);
+        var filesB = StorageKit.Snapshot(b);
+        var second = Recovery.RecoverActive(t.Dir, Now.AddMinutes(5));
+
+        Assert.Equal(first.Catalog, second.Catalog);
+        Assert.Equal(first.Catalog, RaceDirectory.ListSaved(t.Dir).Lines);
+        Assert.Equal(filesA, StorageKit.Snapshot(a));
+        Assert.Equal(filesB, StorageKit.Snapshot(b));
+        Assert.Empty(second.CorruptTails);
+        Assert.Empty(first.ClosedLines);
+
+        // Literals: A closed by race B and complete; B recovered, its torn tail made the journal incomplete (DL-030).
+        Assert.Equal(2, first.Catalog.Count);
+        var ca = first.Catalog[0];
+        Assert.Equal((a, StorageKit.TimelineA, StorageKit.OnlineKey, TimelineStatus.Closed, LineCloseReason.NewRace, (DateTime?)aWrite),
+            (ca.Directory, ca.TimelineId, ca.RaceKey, ca.Status, ca.Line.CloseReason, ca.LastEventUtc));
+        var cb = first.Catalog[1];
+        Assert.Equal((b, StorageKit.TimelineB, KeyB, TimelineStatus.Incomplete, IncompleteReason.JournalWriteFailed, LineCloseReason.None, (DateTime?)bWrite),
+            (cb.Directory, cb.TimelineId, cb.RaceKey, cb.Status, cb.Line.Manifest.IncompleteReason, cb.Line.CloseReason, cb.LastEventUtc));
+        Assert.True(cb.IsOpen);
+        Assert.Equal(b, second.LineDirectory);
+        Assert.Equal([1L, 2], second.Events.Select(e => e.Seq).ToArray());
+        Assert.Equal(first.NextSeq, second.NextSeq);
+    }
+
+    [Fact]
+    public void The_catalog_reads_manifests_and_file_times_only_never_the_journal()
+    {
+        using var t = new TempLine();
+        var aWrite = new DateTime(2026, 12, 5, 14, 5, 0, DateTimeKind.Utc);
+        string a = StorageKit.MakeLine(t.Dir, StorageKit.TimelineA, StorageKit.OnlineKey, SixEvents(), sessionStartedUtc: SessionStart, sessionLength: 86400);
+        StorageKit.SetLastWrite(a, aWrite);
+        string sim = StorageKit.MakeLine(t.Dir, StorageKit.TimelineB, RaceKey.Simulation("synthetic", 1), [JournalKit.Flag(1, 1.0)],
+            created: StartB);
+        string broken = Path.Combine(t.Dir, "20261205-220000_synthetic-ring_900000789_7c39e2f0");
+        Directory.CreateDirectory(broken);
+        File.WriteAllText(Path.Combine(broken, "race.json"), "{torn");
+
+        // The journal of A cannot even be opened now; the catalog does not need it (no folding, 06 §14.5).
+        using (new FileStream(Path.Combine(a, "events-000001.rcj"), FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            Assert.Equal(JournalStopReason.ReadError, JournalReader.ReadLine(a).StopReason);
+            var catalog = RaceDirectory.ListSaved(t.Dir);
+            Assert.Equal(MemoryOnlyReason.None, catalog.Failure);
+            var only = Assert.Single(catalog.Lines); // the simulation timeline is not of the live space
+            Assert.Equal((a, StorageKit.TimelineA, StorageKit.OnlineKey, TimelineStatus.Active, (DateTime?)aWrite, true),
+                (only.Directory, only.TimelineId, only.RaceKey, only.Status, only.LastEventUtc, only.IsOpen));
+            Assert.Equal(1, catalog.Unlisted);
+        }
+        Assert.True(Directory.Exists(sim));
+        Assert.Empty(RaceDirectory.ListSaved(Path.Combine(t.Dir, "missing")).Lines);
+    }
+
+    [Fact]
+    public void Aborted_comes_only_from_the_users_refusal_and_the_files_stay()
+    {
+        using var t = new TempLine();
+        string a = StorageKit.MakeLine(t.Dir, StorageKit.TimelineA, StorageKit.OnlineKey, SixEvents(), sessionStartedUtc: SessionStart, sessionLength: 86400);
+        Assert.Equal(TimelineStatus.Recovered, Recovery.RecoverActive(t.Dir, Now).Line!.Status);
+        var journal = Segments(a);
+
+        var aborted = RaceDirectory.AbortLine(a, new DateTime(2026, 12, 5, 22, 1, 0, DateTimeKind.Utc));
+        Assert.True(aborted.Ok);
+        var m = RaceManifestFile.Read(a).Line!;
+        Assert.Equal(TimelineStatus.Aborted, m.Status);
+        Assert.Equal(LineCloseReason.User, m.CloseReason);
+        Assert.Equal(new DateTime(2026, 12, 5, 22, 1, 0, DateTimeKind.Utc), m.ClosedUtc);
+        Assert.Equal(journal, Segments(a));                                    // nothing deleted (06 §9.3)
+
+        var r = Recovery.RecoverActive(t.Dir, Now.AddHours(1));
+        Assert.Equal(RecoveryOutcome.NothingToRecover, r.Outcome);
+        Assert.Equal(TimelineStatus.Aborted, Assert.Single(r.Catalog).Status);
+        var before = StorageKit.Snapshot(a);
+        var re = Recovery.Reopen(a);
+        Assert.Equal(RecoveryOutcome.Refused, re.Outcome);
+        Assert.False(re.CanContinueWriting);
+        Assert.Equal(before, StorageKit.Snapshot(a));
+        Assert.Equal(6, JournalReader.ReadLine(a).Events.Count);
+    }
+
+    [Fact]
+    public void Marking_incomplete_keeps_the_first_reason_and_closing_keeps_it()
+    {
+        using var t = new TempLine();
+        string a = StorageKit.MakeLine(t.Dir, StorageKit.TimelineA, StorageKit.OnlineKey, SixEvents(), sessionStartedUtc: SessionStart, sessionLength: 86400);
+        var journal = Segments(a);
+        Assert.True(RaceDirectory.MarkIncomplete(a, IncompleteReason.FlushBudgetExceeded).Ok);
+        Assert.True(RaceDirectory.MarkIncomplete(a, IncompleteReason.JournalWriteFailed).Ok);
+        var m = RaceManifestFile.Read(a).Line!;
+        Assert.Equal((TimelineStatus.Incomplete, IncompleteReason.FlushBudgetExceeded, true), (m.Status, m.Manifest.IncompleteReason, m.IsOpen));
+        Assert.True(RaceDirectory.CloseLine(a, LineCloseReason.User, Now).Ok);
+        m = RaceManifestFile.Read(a).Line!;
+        Assert.Equal((TimelineStatus.Incomplete, IncompleteReason.FlushBudgetExceeded, LineCloseReason.User), (m.Status, m.Manifest.IncompleteReason, m.CloseReason));
+        Assert.Equal(journal, Segments(a));
+        Assert.Throws<ArgumentOutOfRangeException>(() => RaceDirectory.MarkIncomplete(a, IncompleteReason.None));
+
+        var failed = RaceDirectory.MarkIncomplete(a, IncompleteReason.Cancelled, new FailingIo { WriteAtomicFails = StorageKit.DiskFull() });
+        Assert.True(failed.Ok); // already Incomplete: nothing to write
+        string b = StorageKit.MakeLine(t.Dir, StorageKit.TimelineB, KeyB, [JournalKit.Flag(1, 10.0)], created: StartB);
+        var refused = RaceDirectory.CloseLine(b, LineCloseReason.NewRace, Now, IncompleteReason.None, new FailingIo { WriteAtomicFails = StorageKit.DiskFull() });
+        Assert.False(refused.Ok);
+        Assert.Equal(MemoryOnlyReason.DiskFull, refused.MemoryOnlyReason);
+        Assert.Equal(TimelineStatus.Active, RaceManifestFile.Read(b).Line!.Status);
+    }
+
+    // ================================================================ conservative journal state (06 §8.2, DL-030)
+
+    public enum Loss { TornTail, SeqGap }
+
+    [Theory]
+    [InlineData(Loss.TornTail)]
+    [InlineData(Loss.SeqGap)]
+    public void An_Active_manifest_whose_Incomplete_was_never_written_is_judged_by_the_segments(Loss loss)
+    {
+        using var t = new TempLine();
+        var events = SixEvents();
+        var (dir, bounds) = LineWithBoundaries(t.Dir, events, SessionStart, 86400);
+        string seg1 = Path.Combine(dir, "events-000001.rcj");
+        string damagedSegment;
+        byte[] tail;
+        switch (loss)
+        {
+            case Loss.TornTail:
+            {
+                // The write of batch 7 failed half way, and so did the write of Incomplete: the manifest still says Active.
+                byte[] batch = JournalKit.Batch(7, 1, System.Text.Encoding.UTF8.GetString(EventCodec.Encode(JournalKit.Lap(7, 7400.0, lap: 3))));
+                tail = batch[..20];
+                File.WriteAllBytes(seg1, [.. File.ReadAllBytes(seg1), .. tail]);
+                damagedSegment = seg1;
+                break;
+            }
+            default:
+            {
+                // Batches 7 and 8 never reached the disk, a later writer went on at Seq 9 in a new segment.
+                StorageKit.Continue(dir, StorageKit.TimelineA, 9, [JournalKit.Lap(9, 8000.0, lap: 3)]);
+                damagedSegment = Path.Combine(dir, "events-000002.rcj");
+                tail = File.ReadAllBytes(damagedSegment)[32..];
+                break;
+            }
+        }
+        StorageKit.SetLastWrite(dir, new DateTime(2026, 12, 5, 14, 5, 0, DateTimeKind.Utc));
+        Assert.Equal(TimelineStatus.Active, RaceManifestFile.Read(dir).Line!.Status);
+
+        var r = Recovery.RecoverActive(t.Dir, Now);
+
+        Assert.Equal(RecoveryOutcome.Recovered, r.Outcome);
+        Assert.True(r.CanContinueWriting);
+        Assert.Equal(JournalState.Incomplete, r.Journal);
+        Assert.Equal(TimelineStatus.Incomplete, r.Line!.Status);                          // in memory ...
+        Assert.Equal(IncompleteReason.JournalWriteFailed, r.Line.Manifest.IncompleteReason);
+        var onDisk = RaceManifestFile.Read(dir).Line!;
+        Assert.Equal(r.Line, onDisk);                                                       // ... and in the manifest
+        Assert.Equal(LineCloseReason.None, onDisk.CloseReason);                             // not closed, never Closed
+        Assert.Equal(loss == Loss.SeqGap ? JournalStopReason.SeqGap : JournalStopReason.BatchPastEndOfFile, r.Lines.Single().StopReason);
+        AssertSameEvents(events, r.Events);                                                 // the whole batches
+        Assert.Equal(7, r.NextSeq);
+        Assert.Equal([damagedSegment + ".corrupt-tail"], r.CorruptTails.ToArray());
+        Assert.Equal(tail, File.ReadAllBytes(damagedSegment + ".corrupt-tail"));
+        Assert.Equal(loss == Loss.SeqGap ? 32 : bounds[6], new FileInfo(damagedSegment).Length);
+
+        var files = StorageKit.Snapshot(dir);
+        var again = Recovery.RecoverActive(t.Dir, Now.AddMinutes(5));
+        Assert.Equal(files, StorageKit.Snapshot(dir));
+        Assert.Equal(r.Line, again.Line);
+        Assert.Equal(JournalState.Incomplete, again.Journal);
+        AssertSameEvents(r.Events, again.Events);
+        Assert.Equal(7, again.NextSeq);
+
+        // The continuation is read past the cut damage: Seq 7 follows 6.
+        StorageKit.Continue(dir, StorageKit.TimelineA, 7, [again.CreateRestartGap(9000.0, 2)]);
+        Assert.Equal([1L, 2, 3, 4, 5, 6, 7], JournalReader.ReadLine(dir).Events.Select(e => e.Seq).ToArray());
+    }
+
+    [Fact]
+    public void A_Closed_manifest_over_a_truncated_last_segment_becomes_Incomplete()
+    {
+        using var t = new TempLine();
+        var events = SixEvents();
+        var (dir, bounds) = LineWithBoundaries(t.Dir, events, SessionStart, 86400);
+        var closedAt = new DateTime(2026, 12, 5, 20, 59, 0, DateTimeKind.Utc);
+        Assert.True(RaceDirectory.CloseLine(dir, LineCloseReason.NewRace, closedAt).Ok);
+        string seg = Path.Combine(dir, "events-000001.rcj");
+        byte[] original = File.ReadAllBytes(seg);
+        File.WriteAllBytes(seg, original[..(int)(bounds[6] - 7)]); // the last batch lost its last 7 bytes
+        var lastWrite = new DateTime(2026, 12, 5, 14, 5, 0, DateTimeKind.Utc);
+        StorageKit.SetLastWrite(dir, lastWrite);
+
+        var r = Recovery.RecoverActive(t.Dir, Now);
+
+        Assert.Equal(RecoveryOutcome.NothingToRecover, r.Outcome); // closed: not recovered, but checked
+        Assert.Empty(r.ClosedLines);
+        var check = Assert.Single(r.Lines);
+        Assert.Equal(TimelineStatus.Closed, check.StatusFound);
+        Assert.Equal(JournalState.Incomplete, check.Journal);
+        Assert.Equal(JournalStopReason.BatchPastEndOfFile, check.StopReason);
+        Assert.True(check.FullRead);
+        Assert.True(check.ManifestUpToDate);
+        var m = RaceManifestFile.Read(dir).Line!;
+        Assert.Equal(check.Line, m);
+        Assert.Equal((TimelineStatus.Incomplete, IncompleteReason.JournalWriteFailed, LineCloseReason.NewRace, (DateTime?)closedAt),
+            (m.Status, m.Manifest.IncompleteReason, m.CloseReason, m.ClosedUtc));
+        Assert.Equal(original[(int)bounds[5]..(int)(bounds[6] - 7)], File.ReadAllBytes(seg + ".corrupt-tail"));
+        Assert.Equal(original[..(int)bounds[5]], File.ReadAllBytes(seg));                // five whole batches remain
+        Assert.Equal(lastWrite, File.GetLastWriteTimeUtc(seg));
+        AssertSameEvents(events.Take(5).ToList(), JournalReader.ReadLine(dir).Events);
+
+        var files = StorageKit.Snapshot(dir);
+        var again = Recovery.RecoverActive(t.Dir, Now.AddMinutes(5));
+        Assert.Equal(files, StorageKit.Snapshot(dir));
+        Assert.Equal(r.Catalog, again.Catalog);
+        Assert.Equal(JournalState.Incomplete, Assert.Single(again.Lines).Journal);
+        Assert.False(again.Lines[0].FullRead); // nothing found any more: headers and the last segment only
+
+        var re = Recovery.Reopen(dir);
+        Assert.Equal(6, re.NextSeq);
+        Assert.Equal(TimelineStatus.Active, RaceManifestFile.Read(dir).Line!.Status);
+    }
+
+    [Fact]
+    public void A_manifest_that_cannot_be_written_keeps_the_damage_and_the_next_start_decides_the_same()
+    {
+        using var t = new TempLine();
+        var events = SixEvents();
+        var (dir, bounds) = LineWithBoundaries(t.Dir, events, SessionStart, 86400);
+        string seg = Path.Combine(dir, "events-000001.rcj");
+        File.WriteAllBytes(seg, [.. File.ReadAllBytes(seg), .. new byte[] { 0x52, 0x43, 0x4A }]);
+        StorageKit.SetLastWrite(dir, new DateTime(2026, 12, 5, 14, 5, 0, DateTimeKind.Utc));
+        string manifest = Path.Combine(dir, "race.json");
+        var before = StorageKit.Snapshot(dir);
+
+        // The seam: access denied on every manifest write.
+        var io = new FailingIo { WriteAtomicFails = StorageKit.Denied() };
+        var seam = Recovery.RecoverActive(t.Dir, Now, new RecoveryOptions { Io = io });
+        Assert.Equal(MemoryOnlyReason.AccessDenied, seam.MemoryOnlyReason);
+        Assert.Equal(before, StorageKit.Snapshot(dir));
+        Assert.DoesNotContain(io.Calls, c => c.StartsWith("CopyRange", StringComparison.Ordinal) || c.StartsWith("Truncate", StringComparison.Ordinal));
+
+        // The real file system: a read-only race.json.
+        File.SetAttributes(manifest, FileAttributes.ReadOnly);
+        try
+        {
+            var results = new[] { Recovery.RecoverActive(t.Dir, Now), Recovery.RecoverActive(t.Dir, Now.AddMinutes(5)) };
+            foreach (var r in results)
+            {
+                Assert.Equal(RecoveryOutcome.Recovered, r.Outcome);
+                Assert.NotEqual(MemoryOnlyReason.None, r.MemoryOnlyReason);
+                Assert.False(r.CanContinueWriting);
+                Assert.Equal(TimelineStatus.Incomplete, r.Line!.Status);           // decided in memory
+                Assert.Equal(JournalState.Incomplete, r.Journal);
+                Assert.False(Assert.Single(r.Lines).ManifestUpToDate);
+                Assert.Equal(TimelineStatus.Incomplete, Assert.Single(r.Catalog).Status);
+                AssertSameEvents(events, r.Events);                                 // no data lost
+                Assert.Equal(7, r.NextSeq);
+                Assert.Empty(r.CorruptTails);
+                Assert.Equal(before, StorageKit.Snapshot(dir));                     // nothing cut, no temporary file left
+                Assert.Equal(TimelineStatus.Active, RaceManifestFile.Read(dir).Line!.Status);
+            }
+            Assert.Equal(results[0].MemoryOnlyReason, results[1].MemoryOnlyReason);
+        }
+        finally
+        {
+            File.SetAttributes(manifest, FileAttributes.Normal);
+        }
+
+        // Writable again: the same decision is written, then the tail is saved and cut.
+        var ok = Recovery.RecoverActive(t.Dir, Now.AddMinutes(10));
+        Assert.True(ok.CanContinueWriting);
+        Assert.Equal(TimelineStatus.Incomplete, RaceManifestFile.Read(dir).Line!.Status);
+        Assert.Equal(bounds[6], new FileInfo(seg).Length);
+        Assert.Equal(new byte[] { 0x52, 0x43, 0x4A }, File.ReadAllBytes(seg + ".corrupt-tail"));
     }
 
     [Fact]

@@ -37,7 +37,8 @@ public sealed record RaceLineManifest
 
     /// <summary>
     /// Open: not closed by any rule of 06 §8.2 p.6, and its status is Active, Recovered or Incomplete. Only an open
-    /// timeline is recovered and continued.
+    /// timeline is recovered at startup; a closed one keeps its files and can be continued again (06 §14.5,
+    /// <see cref="Recovery.Reopen"/>) unless the user gave it up (<see cref="TimelineStatus.Aborted"/>).
     /// </summary>
     public bool IsOpen => CloseReason == LineCloseReason.None
         && Manifest.Status is TimelineStatus.Active or TimelineStatus.Recovered or TimelineStatus.Incomplete;
