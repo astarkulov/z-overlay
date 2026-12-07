@@ -16,10 +16,19 @@ namespace ApexHUD.Tests.RaceControl.History;
 /// </summary>
 public class HistoryEngineTests
 {
-    private static readonly TimeSpan Patience = TimeSpan.FromSeconds(30);
+    /// <summary>
+    /// Upper bound for a wait that normally takes milliseconds. Generous on purpose: the tests run next to other agents and
+    /// builds at 100 % CPU. It only turns a hang into a failure; no assertion depends on it.
+    /// </summary>
+    private static readonly TimeSpan Patience = TimeSpan.FromMinutes(2);
 
     public HistoryEngineTests() => Log.FilePath = null; // subscriber errors are logged; never into the user's log
 
+    /// <summary>
+    /// Options of the thread tests. The thread runs at Normal priority here: at BelowNormal (production, 05 §2) a fully
+    /// loaded machine starves it for seconds — the restart wait after a fault never got the CPU (review of HIST-03).
+    /// The production priority is checked by <see cref="The_history_thread_runs_below_normal_by_default"/>.
+    /// </summary>
     private static HistoryEngineOptions Options(SinkRecorder? sink = null, Action<string, Exception>? onFault = null,
         ILiveRaceSampleView? sample = null) => new()
     {
@@ -28,11 +37,20 @@ public class HistoryEngineTests
         OnFault = onFault ?? ((_, _) => { }),
         RestartDelay = TimeSpan.FromMilliseconds(50),
         LiveSample = sample,
+        Priority = ThreadPriority.Normal,
     };
 
+    /// <summary>
+    /// Polls with a sleep, never a busy spin: a spinning test thread must not take the CPU from the thread it waits for.
+    /// </summary>
     private static void Until(Func<bool> condition, string what)
     {
-        Assert.True(SpinWait.SpinUntil(condition, Patience), "timed out waiting for: " + what);
+        var sw = Stopwatch.StartNew();
+        while (!condition())
+        {
+            Assert.True(sw.Elapsed < Patience, "timed out waiting for: " + what);
+            Thread.Sleep(5);
+        }
     }
 
     private static uint FlagIdOf(in RaceEventDraft d) =>
@@ -48,6 +66,27 @@ public class HistoryEngineTests
         using (var e = new HistoryEngine(ch, new HistoryEngineOptions { WaitMilliseconds = 10_000 })) Assert.Equal(250, e.WaitMilliseconds);
         using (var e = new HistoryEngine(ch, new HistoryEngineOptions { WaitMilliseconds = 0 })) Assert.Equal(1, e.WaitMilliseconds);
         Assert.Equal(250, HistoryEngineOptions.MaxWaitMilliseconds);
+    }
+
+    [Fact]
+    public void The_history_thread_runs_below_normal_by_default()
+    {
+        // 05 §2: "ApexHUD-History (BelowNormal)". Default options, nothing overridden.
+        Assert.Equal(ThreadPriority.BelowNormal, new HistoryEngineOptions().Priority);
+        using var ch = new RaceEventChannel(16);
+        using var engine = new HistoryEngine(ch, new HistoryEngineOptions { OnFault = (_, _) => { } });
+        int seen = -1;
+        string? name = null;
+        engine.VersionChanged += _ =>
+        {
+            name = Thread.CurrentThread.Name;
+            Volatile.Write(ref seen, (int)Thread.CurrentThread.Priority);
+        };
+        engine.Start();
+        Assert.True(ch.TryWrite(Drafts.Session(Drafts.Src(1), 100, 5001)));
+        Until(() => Volatile.Read(ref seen) >= 0, "a publication from the history thread");
+        Assert.Equal(ThreadPriority.BelowNormal, (ThreadPriority)Volatile.Read(ref seen));
+        Assert.Equal("ApexHUD-History", name);
     }
 
     [Fact]
@@ -147,6 +186,67 @@ public class HistoryEngineTests
 
         engine.Dispose();
         Assert.False(engine.TryEnqueue(new SetWatch(0, true)));
+    }
+
+    [Fact]
+    public void A_race_command_without_a_timeline_is_refused_and_nothing_is_applied()
+    {
+        var sink = new SinkRecorder();
+        using var ch = new RaceEventChannel(64);
+        using var engine = new HistoryEngine(ch, Options(sink));
+        Assert.False(engine.TryEnqueue(new SetWatch(0, true)));     // no timeline published yet
+        Assert.False(engine.TryEnqueue(new SetOwnEntry(0)));
+        Assert.True(engine.TryEnqueue(new SetHistoryRecording(HistoryRecordingMode.LiveRaces))); // not a race event
+        engine.ProcessAvailable();
+        Assert.Empty(sink.All);
+        Assert.Equal(0, engine.Diagnostics.CommandsNotApplied);
+
+        ch.TryWrite(Drafts.Session(Drafts.Src(1), 100, 5001));
+        engine.ProcessAvailable();
+        Assert.True(engine.TryEnqueue(new SetWatch(0, true)));
+        engine.ProcessAvailable();
+        Assert.Equal(new[] { RaceEventKind.RaceSessionStarted, RaceEventKind.WatchlistChanged }, sink.All.Select(a => a.Kind).ToArray());
+        Assert.Equal(0, engine.Diagnostics.CommandsNotApplied);
+    }
+
+    [Fact]
+    public void Every_command_accepted_while_Dispose_runs_is_applied()
+    {
+        // IRaceCommandSink: true means it will be applied. A writer keeps enqueuing while another thread disposes; the
+        // final pass closes the queue under the TryEnqueue lock before its last drain. Invariant (12 §3 в): accepted = applied.
+        for (int round = 0; round < 10; round++)
+        {
+            var sink = new SinkRecorder();
+            using var ch = new RaceEventChannel(64);
+            // The budget is not under test here: a loaded machine must not turn this into an Incomplete case.
+            var engine = new HistoryEngine(ch, Options(sink) with { DisposeBudget = Patience });
+            ch.TryWrite(Drafts.Session(Drafts.Src(1), 100, 5001));
+            engine.Start();
+            Until(() => engine.Current.LastSeq == 1, "the session applied");
+
+            int accepted = 0;
+            bool done = false;
+            using var started = new ManualResetEventSlim(false);
+            var writer = new Thread(() =>
+            {
+                for (int i = 0; !Volatile.Read(ref done); i++)
+                {
+                    if (engine.TryEnqueue(new SetWatch(0, i % 2 == 0))) accepted++; // false: queue full or disposing
+                    if (i == 50) started.Set();
+                }
+            });
+            writer.Start();
+            Assert.True(started.Wait(Patience));
+            engine.Dispose();
+            Volatile.Write(ref done, true);
+            writer.Join();
+            Assert.False(engine.TryEnqueue(new SetWatch(0, true)));
+
+            var watch = sink.All.Count(a => a.Kind == RaceEventKind.WatchlistChanged);
+            Assert.Equal(accepted, watch);
+            Assert.Equal(TimelineStatus.Active, engine.Current.Timeline.Status);
+            Assert.Equal(0, engine.Diagnostics.CommandsLostAtShutdown);
+        }
     }
 
     [Fact]
@@ -422,9 +522,12 @@ public class HistoryEngineTests
         };
         var src = Drafts.Src(1);
         ch.TryWrite(Drafts.Session(src, 0, 5001));
-        for (uint i = 1; i <= 10; i++) ch.TryWrite(Drafts.Flag(src, i, i));
         engine.Start();
+        Until(() => engine.Current.LastSeq == 1, "the session published");
+        for (uint i = 1; i <= 10; i++) ch.TryWrite(Drafts.Flag(src, i, i));
         Assert.True(entered.Wait(Patience));
+        // Accepted while the thread hangs: the final pass will not reach them.
+        for (int i = 0; i < 3; i++) Assert.True(engine.TryEnqueue(new SetWatch(0, true)));
 
         var sw = Stopwatch.StartNew();
         engine.Dispose();
@@ -435,10 +538,15 @@ public class HistoryEngineTests
         Assert.Equal(TimelineStatus.Incomplete, st.Timeline.Status);
         Assert.Equal(IncompleteReason.FlushBudgetExceeded, st.Timeline.IncompleteReason);
         Assert.Equal(5, st.LastSeq); // session + flags 1…4: applied before the hang, not lost
+        // Both published views agree (05 §7.5): the timeline list holds the same Incomplete state.
+        Assert.Same(st, Assert.Single(engine.Timelines));
+        Assert.Equal(3, engine.Diagnostics.CommandsLostAtShutdown);
+        Assert.False(engine.TryEnqueue(new SetWatch(0, true)));
 
         gate.Set();
         Until(() => !engine.IsRunning, "the abandoned thread ends");
         Assert.Equal(TimelineStatus.Incomplete, engine.Current.Timeline.Status); // later publications are ignored
+        Assert.Same(engine.Current, Assert.Single(engine.Timelines));
     }
 
     [Fact]
@@ -462,6 +570,35 @@ public class HistoryEngineTests
         Assert.Equal(TimelineStatus.Incomplete, engine.Current.Timeline.Status);
         Assert.Equal(IncompleteReason.HistoryThreadFault, engine.Current.Timeline.IncompleteReason);
         Assert.Equal(2, engine.Current.LastSeq);
+        Assert.Same(engine.Current, Assert.Single(engine.Timelines)); // the list agrees with Current
+    }
+
+    [Fact]
+    public void Incomplete_marks_every_timeline_still_active_and_leaves_closed_ones()
+    {
+        using var ch = new RaceEventChannel(64);
+        var engine = new HistoryEngine(ch, Options());
+        engine.BeforeDraft = d =>
+        {
+            if (FlagIdOf(d) == 99) throw new InvalidOperationException("injected in the final pass");
+        };
+        var live = Drafts.Src(1);
+        ch.TryWrite(Drafts.Session(live, 0, 5001));
+        ch.TryWrite(Drafts.Session(live, 50, 5002));                     // another race: the first timeline is closed
+        ch.TryWrite(Drafts.Flag(live, 60, 1));
+        ch.TryWrite(Drafts.Flag(Drafts.Src(1, replay: ReplayMode.Replay), 30, 2)); // IracingReplay timeline, active
+        engine.ProcessAvailable();
+        Assert.Equal(3, engine.Timelines.Length);
+        ch.TryWrite(Drafts.Flag(live, 70, 99));
+        engine.Dispose();
+
+        var tls = engine.Timelines;
+        Assert.Equal(3, tls.Length);
+        Assert.Equal((TimelineStatus.Closed, IncompleteReason.None), (tls[0].Timeline.Status, tls[0].Timeline.IncompleteReason));
+        Assert.Equal((TimelineStatus.Incomplete, IncompleteReason.HistoryThreadFault), (tls[1].Timeline.Status, tls[1].Timeline.IncompleteReason));
+        Assert.Equal((TimelineStatus.Incomplete, IncompleteReason.HistoryThreadFault), (tls[2].Timeline.Status, tls[2].Timeline.IncompleteReason));
+        Assert.Same(engine.Current, tls[1]);
+        Assert.Equal(RaceKey.LiveOnline(5002, 2), engine.Current.Timeline.RaceKey);
     }
 
     // ================================================================ fault injection (05 §13, AC-M-17)
@@ -514,6 +651,115 @@ public class HistoryEngineTests
         Assert.Equal(RaceEventKind.TelemetryGapDetected, applied[^2].Kind); // the gap right before flag 11
         Assert.Equal(0, engine.Diagnostics.ExtractorSeqJumps);              // the discarded drafts are not a second gap
         SinkRecorder.AssertSeqContinuous(applied, engine.Current.LastSeq);
+    }
+
+    /// <summary>
+    /// Script for the completion faults: generation 1 delivers the session (ExtractorSeq 1, t 0) and flag 1 (2, t 10), then
+    /// loses 3…4 (t 11…12); generation 2 begins while the ring is full and loses 5…7; Complete. The channel hands over two
+    /// final gaps (05 §7.1: several only after a generation change at a full ring).
+    /// </summary>
+    private static ScriptedChannel CompletedWithTwoFinalGaps()
+    {
+        var ch = new ScriptedChannel();
+        ch.Add(Drafts.Session(Drafts.Src(1), 0, 5001), 1);
+        ch.Add(Drafts.Flag(Drafts.Src(1), 10, 1), 2);
+        ch.CompleteWith(new AccumulatedGap(3, 4, 11, 12, 2, 1), new AccumulatedGap(5, 7, 13, 14, 3, 2));
+        return ch;
+    }
+
+    [Fact]
+    public void A_fault_while_taking_the_final_gaps_repeats_the_completion_and_loses_nothing()
+    {
+        var sink = new SinkRecorder();
+        var ch = CompletedWithTwoFinalGaps();
+        ch.ThrowOnTakeCall = 1; // the very first TryTakeFinalGap fails: nothing was taken yet
+        using var engine = new HistoryEngine(ch, Options(sink));
+        engine.ProcessAvailable(); // fault inside the completion block, restart
+        engine.ProcessAvailable(); // the block runs again
+
+        Assert.Equal((1L, 1L), (engine.Diagnostics.Faults, engine.Diagnostics.Restarts));
+        var overflow = Assert.Single(engine.Current.Gaps, g => g.Reason == GapReason.ChannelOverflow);
+        Assert.Equal((3u, 4u, 2ul, 1L), (overflow.FromExtractorSeq, overflow.ToExtractorSeq, overflow.Dropped, overflow.SourceGeneration));
+        Assert.Equal(1, engine.Diagnostics.FinalGapsApplied);
+        // Generation 2 left no trace (no timeline, no event): its gap has no space and is counted, not put into Live.
+        Assert.Equal((1L, 3ul), (engine.Diagnostics.FinalGapsUnplaced, engine.Diagnostics.FinalGapsUnplacedDropped));
+        Assert.Equal(0, engine.Diagnostics.Router.Waiting);
+        // The restart itself is visible: from the last time seen (10) to the next event, the overflow marker at 11.
+        var restart = Assert.Single(engine.Current.Gaps, g => g.Reason == GapReason.HistoryRestart);
+        Assert.Equal((10.0, 11.0, 0ul), (restart.From, restart.To, restart.Dropped));
+        Assert.Equal(0, engine.Diagnostics.ExtractorSeqJumps);
+        SinkRecorder.AssertSeqContinuous(sink.All, engine.Current.LastSeq);
+    }
+
+    [Fact]
+    public void A_fault_while_applying_a_final_gap_puts_its_losses_into_the_restart_gap()
+    {
+        var sink = new SinkRecorder();
+        var ch = CompletedWithTwoFinalGaps();
+        using var engine = new HistoryEngine(ch, Options(sink));
+        int thrown = 0;
+        engine.BeforeDraft = d =>
+        {
+            if (d.Kind == RaceEventKind.TelemetryGapDetected && Interlocked.Exchange(ref thrown, 1) == 0)
+                throw new InvalidOperationException("injected while applying the final gap");
+        };
+        engine.ProcessAvailable(); // the gap 3…4 was taken from the channel, then the fault
+        engine.ProcessAvailable(); // completion again: the gap of generation 2, then the end of the stream
+
+        Assert.Equal(1, engine.Diagnostics.Faults);
+        Assert.DoesNotContain(engine.Current.Gaps, g => g.Reason == GapReason.ChannelOverflow);
+        var restart = Assert.Single(engine.Current.Gaps, g => g.Reason == GapReason.HistoryRestart);
+        Assert.Equal((10.0, 2ul, 3u, 4u, 1L), (restart.From, restart.Dropped, restart.FromExtractorSeq, restart.ToExtractorSeq, restart.SourceGeneration));
+        Assert.True(double.IsNaN(restart.To)); // nothing came after it: end unknown
+        Assert.Equal(1, engine.Diagnostics.OpenGapsClosedAtEnd);
+        Assert.Equal((1L, 3ul), (engine.Diagnostics.FinalGapsUnplaced, engine.Diagnostics.FinalGapsUnplacedDropped));
+        SinkRecorder.AssertSeqContinuous(sink.All, engine.Current.LastSeq);
+    }
+
+    [Fact]
+    public void A_final_gap_of_a_generation_without_a_timeline_stays_in_its_own_space()
+    {
+        // Simulation, generation 3: events wait for a RaceSessionStarted that was lost; the final gap joins them in
+        // Simulation (05 §9.1), never the Live queue.
+        var ch = new ScriptedChannel();
+        var sim = Drafts.Src(3, HistorySpace.Simulation);
+        ch.Add(Drafts.Flag(sim, 20, 1, sessionNum: 1), 1);
+        ch.Add(Drafts.Flag(sim, 21, 2, sessionNum: 1), 2);
+        ch.CompleteWith(new AccumulatedGap(3, 9, 22, 30, 7, 3));
+        using var engine = new HistoryEngine(ch, Options());
+        engine.ProcessAvailable();
+
+        Assert.Equal(1, engine.Diagnostics.FinalGapsApplied);
+        Assert.Equal(0, engine.Diagnostics.FinalGapsUnplaced);
+        Assert.Equal(3, engine.Diagnostics.Router.Waiting); // 2 flags + the gap, all in Simulation
+        Assert.Empty(engine.Timelines);
+    }
+
+    [Fact]
+    public void A_fault_on_a_final_gap_that_no_timeline_can_carry_is_counted_not_lost()
+    {
+        // Same script as above, but applying the final gap (ExtractorSeq 3…9, 7 lost) fails. It is already taken from the
+        // channel and generation 3 has no open timeline for a HistoryRestart gap: it must still be counted (05 §7.4).
+        var ch = new ScriptedChannel();
+        var sim = Drafts.Src(3, HistorySpace.Simulation);
+        ch.Add(Drafts.Flag(sim, 20, 1, sessionNum: 1), 1);
+        ch.Add(Drafts.Flag(sim, 21, 2, sessionNum: 1), 2);
+        ch.CompleteWith(new AccumulatedGap(3, 9, 22, 30, 7, 3));
+        using var engine = new HistoryEngine(ch, Options());
+        int thrown = 0;
+        engine.BeforeDraft = d =>
+        {
+            if (d.Kind == RaceEventKind.TelemetryGapDetected && Interlocked.Exchange(ref thrown, 1) == 0)
+                throw new InvalidOperationException("injected while applying the final gap");
+        };
+        engine.ProcessAvailable(); // fault on the gap
+        engine.ProcessAvailable(); // completion again: the channel has no final gap left
+
+        Assert.Equal((1L, 1L), (engine.Diagnostics.Faults, engine.Diagnostics.Restarts));
+        Assert.Equal(0, engine.Diagnostics.FinalGapsApplied);
+        Assert.Equal((1L, 7ul), (engine.Diagnostics.FinalGapsUnplaced, engine.Diagnostics.FinalGapsUnplacedDropped));
+        Assert.Equal(2, engine.Diagnostics.Router.Waiting); // the 2 flags still wait in Simulation
+        Assert.Empty(engine.Timelines);
     }
 
     // ================================================================ Seq after reconnection; restored timeline
@@ -574,6 +820,38 @@ public class HistoryEngineTests
         Assert.Equal(TimelineStatus.Closed, engine.Current.Timeline.Status);
     }
 
+    [Fact]
+    public void RestoreTimeline_queued_before_the_channel_is_read_wins_and_a_late_one_is_refused()
+    {
+        var a = new TimelineRouter(null, Ids.Sequential(50));
+        a.Route(Drafts.Session(Drafts.Src(1), 1000, 5001));
+        var restored = a.Primary!;
+
+        // Precondition kept: the restore is queued before the session start is read — the same round takes control
+        // requests first, so the restored timeline continues.
+        using (var ch = new RaceEventChannel(64))
+        using (var engine = new HistoryEngine(ch, Options()))
+        {
+            ch.TryWrite(Drafts.Session(Drafts.Src(1), 26310, 5001));
+            engine.RestoreTimeline(restored);
+            engine.ProcessAvailable();
+            Assert.Equal(restored.Timeline.TimelineId, Assert.Single(engine.Timelines).Timeline.TimelineId);
+            Assert.Equal(0, engine.Diagnostics.Router.RestoresRefused);
+        }
+
+        // Precondition broken: the race is already followed — refused and counted, never merged.
+        using (var ch = new RaceEventChannel(64))
+        using (var engine = new HistoryEngine(ch, Options()))
+        {
+            ch.TryWrite(Drafts.Session(Drafts.Src(1), 26310, 5001));
+            engine.ProcessAvailable();
+            engine.RestoreTimeline(restored);
+            engine.ProcessAvailable();
+            Assert.NotEqual(restored.Timeline.TimelineId, Assert.Single(engine.Timelines).Timeline.TimelineId);
+            Assert.Equal(1, engine.Diagnostics.Router.RestoresRefused);
+        }
+    }
+
     // ================================================================ helpers
 
     private sealed class SampleSlot : ILiveRaceSampleView
@@ -619,14 +897,46 @@ public class HistoryEngineTests
             }
         }
 
+        private readonly Queue<AccumulatedGap> _finalGaps = new();
+        private bool _completed;
+        private int _takeCalls;
+
+        /// <summary>The TryTakeFinalGap call (1-based) that throws once (fault injection), 0 = never.</summary>
+        public int ThrowOnTakeCall;
+
+        /// <summary>Marks the channel completed with these final gaps, handed out one per call, oldest first (05 §7.1).</summary>
+        public void CompleteWith(params AccumulatedGap[] finalGaps)
+        {
+            lock (_gate)
+            {
+                foreach (var g in finalGaps) _finalGaps.Enqueue(g);
+                _completed = true;
+            }
+        }
+
         public bool TryTakeFinalGap(out AccumulatedGap gap)
         {
+            lock (_gate)
+            {
+                if (++_takeCalls == ThrowOnTakeCall) throw new InvalidOperationException("injected in TryTakeFinalGap");
+                if (_finalGaps.Count > 0)
+                {
+                    gap = _finalGaps.Dequeue();
+                    return true;
+                }
+            }
             gap = default;
             return false;
         }
 
         public WaitHandle DataAvailable => _never;
         public ulong DroppedTotal => 0;
-        public RaceEventChannelState State => new(1024, 0, 0, 0, 0, AccumulatedGap.Empty(0), false);
+        public RaceEventChannelState State
+        {
+            get
+            {
+                lock (_gate) return new(1024, _queue.Count, 0, 0, 0, AccumulatedGap.Empty(0), _completed);
+            }
+        }
     }
 }

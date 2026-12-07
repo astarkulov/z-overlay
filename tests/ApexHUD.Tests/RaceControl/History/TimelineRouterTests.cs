@@ -544,14 +544,81 @@ public class TimelineRouterTests
         router.Route(Drafts.Session(src, 2000, 5001));
         var tl = router.Primary!;
         var applied = sink.Of(tl.Timeline.TimelineId);
-        Assert.Equal(1024 + 2, applied.Count); // 1024 flags, the loss gap, the session start
-        Assert.Equal(Enumerable.Range(1, 1024).Select(i => (uint)i), applied.Take(1024).Select(a => a.FlagId));
-        var loss = applied[1024];
+        // Order: the session start first (the waiting events are folded with the session known), then the 1024 flags in
+        // stream order, then the loss gap.
+        Assert.Equal(1 + 1024 + 1, applied.Count);
+        Assert.Equal(RaceEventKind.RaceSessionStarted, applied[0].Kind);
+        Assert.Equal(Enumerable.Range(1, 1024).Select(i => (uint)i), applied.Skip(1).Take(1024).Select(a => a.FlagId));
+        var loss = applied[1025];
         Assert.Equal((RaceEventKind.TelemetryGapDetected, GapReason.Unknown, 6ul, 1025u, 1030u), (loss.Kind, loss.GapReason, loss.Dropped, loss.FromSeq, loss.ToSeq));
-        Assert.Equal(RaceEventKind.RaceSessionStarted, applied[1025].Kind);
         var gap = Assert.Single(tl.Gaps);
         Assert.Equal((1025.0, 1030.0), (gap.From, gap.To));
         Assert.Equal(0, router.PendingCount(HistorySpace.Live));
+        Assert.NotNull(tl.Session);
+        Assert.Equal(1.0, tl.Timeline.CoverageStartSessionTime); // the earliest waiting event (flag 1 at t 1), not 2000
+        SinkRecorder.AssertSeqContinuous(applied, tl.LastSeq);
+    }
+
+    [Fact]
+    public void A_restore_after_the_race_is_already_followed_is_refused_and_never_merged()
+    {
+        // 06 §14.4 precondition for HIST-06: restore before the race's first RaceSessionStarted.
+        var restored = RestoredOnlineRace(out var restoredId);
+        var sink = new SinkRecorder();
+        var router = new TimelineRouter(sink, Ids.Sequential(100));
+        router.Route(Drafts.Session(Drafts.Src(1), 26310, 5001)); // the same race 5001/2, already followed
+        router.Route(Drafts.Flag(Drafts.Src(1), 26400, 31));
+        var live = router.Primary!.Timeline.TimelineId;
+
+        Assert.False(router.Restore(restored));
+        Assert.Equal(1, router.Counters.RestoresRefused);
+        var tl = Assert.Single(router.Timelines);
+        Assert.Equal(live, tl.Timeline.TimelineId);
+        Assert.NotEqual(restoredId, live);
+        Assert.Equal(2, tl.LastSeq);
+
+        // Another race's restore is still accepted (it waits for its own race).
+        var other = new TimelineRouter(null, Ids.Sequential(200));
+        other.Route(Drafts.Session(Drafts.Src(9), 10, 5009));
+        Assert.True(router.Restore(other.Primary!));
+        Assert.Equal(1, router.Counters.RestoresRefused);
+    }
+
+    [Fact]
+    public void A_generation_without_a_timeline_is_described_by_its_waiting_events()
+    {
+        var router = new TimelineRouter(null, Ids.Sequential());
+        Assert.False(router.TryDescribeGeneration(3, out _, out _));
+        router.Route(Drafts.Flag(Drafts.Src(3, HistorySpace.Simulation), 20, 1, sessionNum: 1)); // waits for its race
+        Assert.True(router.TryDescribeGeneration(3, out var space, out int sessionNum));
+        Assert.Equal((HistorySpace.Simulation, 1), (space, sessionNum));
+        Assert.False(router.TryDescribeGeneration(4, out _, out _));
+        Assert.Equal(1, router.Counters.Waiting);
+    }
+
+    [Fact]
+    public void At_the_end_of_the_stream_open_gaps_are_applied_with_an_unknown_end()
+    {
+        var router = new TimelineRouter(null, Ids.Sequential());
+        var live = Drafts.Src(1);
+        router.Route(Drafts.Session(live, 100, 5001));
+        router.Route(Drafts.Flag(live, 110, 1));
+        router.Route(Drafts.Flag(Drafts.Src(1, replay: ReplayMode.Replay), 50, 2)); // the user watches a replay from 110
+        router.NoteHistoryRestart(1, discarded: 3, fromExtractorSeq: 4, toExtractorSeq: 6);
+        Assert.Empty(router.Primary!.Gaps); // both wait for the next live event
+
+        // Live: the replay watch and the restart; the replay timeline (same generation): the restart.
+        Assert.Equal(3, router.FlushOpenGapsAtEnd());
+        Assert.Equal(GapReason.HistoryRestart, Assert.Single(router.CurrentOf(HistorySpace.IracingReplay)!.Gaps).Reason);
+        var gaps = router.CurrentOf(HistorySpace.Live)!.Gaps;
+        Assert.Equal(2, gaps.Count);
+        var replay = gaps.Single(g => g.Reason == GapReason.ReplayNotLive);
+        var restart = gaps.Single(g => g.Reason == GapReason.HistoryRestart);
+        Assert.Equal(110.0, replay.From);
+        Assert.True(double.IsNaN(replay.To));
+        Assert.Equal((110.0, 3ul, 4u, 6u), (restart.From, restart.Dropped, restart.FromExtractorSeq, restart.ToExtractorSeq));
+        Assert.True(double.IsNaN(restart.To));
+        Assert.Equal(0, router.FlushOpenGapsAtEnd()); // nothing twice
     }
 
     [Fact]

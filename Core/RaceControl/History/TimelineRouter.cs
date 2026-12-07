@@ -34,6 +34,8 @@ public interface IAppliedEventSink
 }
 
 /// <summary>Counters of the router (diagnostics; nothing is lost without being counted, 05 §7.4).</summary>
+/// <param name="Waiting">Events waiting for their race right now (all spaces, <see cref="TimelineRouter.PendingCount"/>).</param>
+/// <param name="RestoresRefused">Restored timelines refused by <see cref="TimelineRouter.Restore"/> (see its precondition).</param>
 public readonly record struct RouterCounters(
     long Routed,
     long Applied,
@@ -43,7 +45,9 @@ public readonly record struct RouterCounters(
     long PendingDropped,
     long SyntheticEvents,
     long CommandsApplied,
-    long CommandsRejected);
+    long CommandsRejected,
+    long Waiting = 0,
+    long RestoresRefused = 0);
 
 /// <summary>
 /// Puts every event into its timeline (05 §3.1, §3.3, §9) and folds it there with <see cref="RaceReducer"/>, assigning
@@ -64,12 +68,18 @@ public readonly record struct RouterCounters(
 /// then continues — same <c>TimelineId</c>, <c>Seq</c> from its <c>LastSeq</c> — after
 /// <c>TelemetryGapDetected{ProcessRestart}</c> from its last session time to the first new frame. Another race in Live
 /// closes it unchanged; an offline session is never matched (after an iRacing restart it is another session).
-/// <c>SessionInfoVersion</c> restarts with iRacing, so it is never compared across connections.</para>
+/// <c>SessionInfoVersion</c> restarts with iRacing, so it is never compared across connections.
+/// <b>Precondition</b>: restore before the first <c>RaceSessionStarted</c> of that race reaches the router (in practice
+/// before the engine starts, or at least before the first Live session start). A timeline that already follows the same
+/// race in the same space is never merged with a restored one: such a restore is refused (false, counted in
+/// <see cref="RouterCounters.RestoresRefused"/>).</para>
 /// <para><b>Playback epochs</b> (05 §9.2, SC-22): outside Live, a new <c>PlaybackEpoch</c> (loop, seek back) replays
 /// frames already folded; events up to the timeline's horizon (latest applied session time) are suppressed, so a loop
 /// adds no duplicates.</para>
-/// <para><b>Before the race is known</b>, events wait in a bounded per-space queue and go to the timeline that opens next
-/// (in stream order, after its ProcessRestart gap). Overflow is counted and becomes a gap (reason Unknown) there.</para>
+/// <para><b>Before the race is known</b>, events wait in a bounded per-space queue and go to the timeline that opens next.
+/// When a <c>RaceSessionStarted</c> opens it, the order is: ProcessRestart gap (adopted timeline only), the session start,
+/// the waiting events in stream order, then the overflow gap — so they are folded with the session known, and the
+/// timeline's coverage starts at the earliest of them. Overflow is counted and becomes a gap (reason Unknown) there.</para>
 /// </summary>
 public sealed class TimelineRouter
 {
@@ -93,6 +103,7 @@ public sealed class TimelineRouter
     private (Guid TimelineId, int CarIdx)? _lastAutoOwnAttempt;
 
     private long _routed, _applied, _duplicates, _suppressed, _orphaned, _pendingDropped, _synthetic, _commandsApplied, _commandsRejected;
+    private long _restoresRefused;
 
     /// <param name="sink">Receiver of applied events and timeline changes (HIST-06 journal, tests); may be null.</param>
     /// <param name="newTimelineId">TimelineId factory (tests make it deterministic); default <see cref="Guid.NewGuid"/>.</param>
@@ -128,7 +139,14 @@ public sealed class TimelineRouter
     public RaceHistoryState? CurrentOf(HistorySpace space) => (int)space < SpaceCount ? _current[(int)space]?.State : null;
 
     public RouterCounters Counters => new(_routed, _applied, _duplicates, _suppressed, _orphaned, _pendingDropped, _synthetic,
-        _commandsApplied, _commandsRejected);
+        _commandsApplied, _commandsRejected, WaitingTotal(), _restoresRefused);
+
+    private long WaitingTotal()
+    {
+        long n = 0;
+        foreach (var q in _pending) n += q.Count;
+        return n;
+    }
 
     /// <summary>Events waiting for a timeline in <paramref name="space"/>.</summary>
     public int PendingCount(HistorySpace space) => (int)space < SpaceCount ? _pending[(int)space].Count : 0;
@@ -171,6 +189,8 @@ public sealed class TimelineRouter
         }
         if (space == HistorySpace.IracingReplay) slot = SyncReplaySlot(slot, in draft) ?? slot;
         ApplyDraft(slot, in draft);
+        // Events that waited for this race come right after its session start (no-op when nothing waits).
+        if (draft.Kind == RaceEventKind.RaceSessionStarted) FlushPending(slot, space, gen);
     }
 
     /// <summary>
@@ -187,17 +207,50 @@ public sealed class TimelineRouter
             sessionNum = s.State.Timeline.RaceKey.SessionNum;
             return true;
         }
+        // No timeline yet: events of the generation that wait for their race tell the space (05 §9.1 — never another space).
+        for (int sp = (int)HistorySpace.Live; sp < SpaceCount; sp++)
+        {
+            if (sp == (int)HistorySpace.IracingReplay) continue;
+            foreach (var d in _pending[sp])
+            {
+                if (d.Source.SourceGeneration != generation) continue;
+                space = (HistorySpace)sp;
+                sessionNum = d.Header.SessionNum;
+                return true;
+            }
+        }
         space = HistorySpace.Unknown;
         sessionNum = 0;
         return false;
     }
 
     /// <summary>
+    /// End of the stream (channel completed, or the engine's final pass): gaps still waiting for "the next event" on open
+    /// timelines — a history restart (05 §13) or an iRacing replay being watched (05 §9.4) — are applied now with an
+    /// unknown end (NaN), so no loss stays invisible (05 §7.4). Returns how many were applied.
+    /// </summary>
+    public int FlushOpenGapsAtEnd()
+    {
+        int n = 0;
+        foreach (var s in _slots)
+        {
+            if (s.Dormant || s.State.Timeline.Status != TimelineStatus.Active) continue;
+            if (s.PendingRestart is null && !(s.InReplay && s.Space == HistorySpace.Live)) continue;
+            long before = s.State.LastSeq;
+            FlushOpenGaps(s, double.NaN);
+            n += (int)(s.State.LastSeq - before);
+        }
+        return n;
+    }
+
+    /// <summary>
     /// The history thread failed and restarts (05 §13): every open timeline of <paramref name="generation"/> gets
     /// <c>TelemetryGapDetected{HistoryRestart}</c> from its last session time to its next event, with the discarded drafts.
+    /// Returns how many timelines will carry the gap (0: no open timeline of that generation).
     /// </summary>
-    public void NoteHistoryRestart(long generation, ulong discarded, uint fromExtractorSeq, uint toExtractorSeq)
+    public int NoteHistoryRestart(long generation, ulong discarded, uint fromExtractorSeq, uint toExtractorSeq)
     {
+        int marked = 0;
         foreach (var s in _slots)
         {
             if (s.Dormant || s.State.Timeline.Status != TimelineStatus.Active) continue;
@@ -206,7 +259,9 @@ public sealed class TimelineRouter
             s.PendingRestart = prev is { } p
                 ? p with { Dropped = p.Dropped + discarded, ToSeq = Math.Max(p.ToSeq, toExtractorSeq) }
                 : new RestartGap(s.State.LastSessionTime, discarded, fromExtractorSeq, toExtractorSeq);
+            marked++;
         }
+        return marked;
     }
 
     // ================================================================ commands and control
@@ -299,6 +354,10 @@ public sealed class TimelineRouter
     /// Hands over a timeline restored from the journal (06 §8.2 p.1–4, §14.4; called by HIST-06 — no IO here). It keeps its
     /// <c>TimelineId</c>, <c>RaceKey</c> and state and waits, status Recovered, until the same online race appears in Live.
     /// False when the state has no timeline id or race key, or the timeline is already known.
+    /// <para>Precondition (for HIST-06 / INT-08): call it before the first <c>RaceSessionStarted</c> of that race is routed —
+    /// before the engine starts, or at least before the first Live session start. If a timeline of this router already
+    /// follows the same race (same space and RaceKey), the two are never merged: the restore is refused (false) and counted
+    /// in <see cref="RouterCounters.RestoresRefused"/>, and the journal's timeline stays as it is on disk.</para>
     /// </summary>
     public bool Restore(RaceHistoryState restored)
     {
@@ -306,7 +365,14 @@ public sealed class TimelineRouter
         var tl = restored.Timeline;
         if (tl.TimelineId == Guid.Empty || !tl.RaceKey.IsDefined || (int)tl.Space >= SpaceCount) return false;
         foreach (var s in _slots)
+        {
             if (s.State.Timeline.TimelineId == tl.TimelineId) return false;
+            if (!s.Dormant && s.Space == tl.Space && s.State.Timeline.RaceKey == tl.RaceKey)
+            {
+                _restoresRefused++;
+                return false;
+            }
+        }
 
         var state = restored with
         {
@@ -449,11 +515,13 @@ public sealed class TimelineRouter
             }
         }
 
+        // Coverage starts at the earliest event of the race: the session start or an event that waited for it.
+        double first = FirstPendingTime(space, gen, draft.Header.SessionTime);
         chosen = change switch
         {
             TimelineChange.Adopted => Adopt(chosen!, gen),
             TimelineChange.Reopened => Reopen(chosen!),
-            _ => Open(space, key, gen, draft.Header.SessionTime),
+            _ => Open(space, key, gen, first),
         };
         _current[(int)space] = chosen;
         _reopenKey[(int)space] = null;
@@ -462,12 +530,11 @@ public sealed class TimelineRouter
         if (change == TimelineChange.Adopted)
         {
             // 06 §8.2 p.5: first after recovery — ProcessRestart from the last journal time to the first new frame.
-            double first = FirstPendingTime(space, gen, draft.Header.SessionTime);
             var restart = GapDraft(GapReason.ProcessRestart, chosen.State.LastSessionTime, first, 0, 0, 0, gen, space, sessionNum);
             ApplyEvent(chosen, in restart);
             _synthetic++;
         }
-        FlushPending(chosen, space, gen);
+        // The waiting events follow the session start (Route flushes them after applying it).
         return chosen;
     }
 
@@ -701,7 +768,10 @@ public sealed class TimelineRouter
     {
         double first = fallback;
         foreach (var d in _pending[(int)space])
-            if (d.Source.SourceGeneration == gen && d.Header.SessionTime < first) first = d.Header.SessionTime;
+        {
+            double t = d.Header.SessionTime;
+            if (d.Source.SourceGeneration == gen && double.IsFinite(t) && (double.IsNaN(first) || t < first)) first = t;
+        }
         return first;
     }
 

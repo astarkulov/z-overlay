@@ -37,6 +37,12 @@ public sealed record HistoryEngineOptions
 
     /// <summary>ExtractorSeq of the first draft the channel will deliver (the channel numbers from 1, 05 §7.2).</summary>
     public uint FirstExtractorSeq { get; init; } = 1;
+
+    /// <summary>
+    /// Priority of the history thread. Production: BelowNormal (05 §2). Tests of thread behaviour may raise it so that a
+    /// fully loaded machine cannot starve the thread for seconds while the test waits (the priority itself is tested).
+    /// </summary>
+    internal ThreadPriority Priority { get; init; } = ThreadPriority.BelowNormal;
 }
 
 /// <summary>Diagnostics of the history thread, published with the state (Volatile). Every loss is counted (05 §7.4).</summary>
@@ -64,6 +70,17 @@ public sealed record HistoryEngineDiagnostics
     public RouterCounters Router { get; init; }
     /// <summary>Final gaps taken from the channel after Complete, or its pending gap at shutdown (05 §7.5).</summary>
     public long FinalGapsApplied { get; init; }
+    /// <summary>
+    /// Final gaps of a generation that left no trace at all (no timeline, no waiting event, no draft seen): there is no
+    /// space to put them in (05 §9.1), so they are counted here with their lost drafts instead.
+    /// </summary>
+    public long FinalGapsUnplaced { get; init; }
+    /// <summary>Drafts lost inside <see cref="FinalGapsUnplaced"/> (u64 sum of their Dropped).</summary>
+    public ulong FinalGapsUnplacedDropped { get; init; }
+    /// <summary>Gaps applied at the end of the stream with an unknown end (history restart, replay watch; 05 §7.4).</summary>
+    public long OpenGapsClosedAtEnd { get; init; }
+    /// <summary>Commands accepted but still queued when the final pass was abandoned (Incomplete): not in the published state.</summary>
+    public long CommandsLostAtShutdown { get; init; }
 }
 
 /// <summary>
@@ -85,7 +102,11 @@ public sealed record HistoryEngineDiagnostics
 /// open timelines get <c>TelemetryGapDetected{HistoryRestart}</c> covering the discarded drafts. Telemetry never waits.</item>
 /// <item><b>End</b> (05 §7.5): after <see cref="IRaceEventChannel.Complete"/> the ring is drained first, then every final
 /// gap is applied (<c>TryTakeFinalGap</c> until false). <see cref="Dispose"/> does the same final pass; applied events are
-/// never dropped. If the pass does not finish within the budget, the published timeline is marked Incomplete.</item>
+/// never dropped. If the pass does not finish within the budget, the published timelines are marked Incomplete
+/// (<see cref="Current"/> and <see cref="Timelines"/> agree). A fault inside the completion repeats it after the restart;
+/// a final gap already taken goes into the HistoryRestart gap. Once no next event can come, gaps that wait for one
+/// (history restart, replay watch) are applied with an unknown end. A final gap is placed only in its own generation's
+/// space; a generation that left no trace is counted in <see cref="HistoryEngineDiagnostics.FinalGapsUnplaced"/>.</item>
 /// </list>
 /// </summary>
 public sealed class HistoryEngine : IHistoryView, IRaceCommandSink, IDisposable
@@ -119,6 +140,8 @@ public sealed class HistoryEngine : IHistoryView, IRaceCommandSink, IDisposable
     private readonly Action<string, Exception> _onFault;
     private readonly int _waitMs;
     private readonly object _publishGate = new();
+    private readonly object _commandGate = new(); // TryEnqueue vs. the final pass closing the queue
+    private bool _commandsClosed;                 // guarded by _commandGate
 
     private RaceHistoryState _current = NoTimeline;
     private TimelineSet _timelines = TimelineSet.Empty;
@@ -141,8 +164,15 @@ public sealed class HistoryEngine : IHistoryView, IRaceCommandSink, IDisposable
     private bool _inFinalPass;
     private bool _completionSeen;
     private bool _pendingGapApplied;
+    private AccumulatedGap? _finalGapInFlight; // taken from the channel, not yet applied (a fault counts it, 05 §7.4)
+    private long _lastSeenGeneration = long.MinValue;
+    private HistorySpace _lastSeenSpace = HistorySpace.Unknown;
+    private int _lastSeenSessionNum;
     private long _publishedChange = -1;
+    private bool _dirty; // a counter moved without a router change: publish anyway
     private long _faults, _restarts, _discarded, _seqJumps, _seqRegressions, _batches, _commandsNotApplied, _finalGaps;
+    private long _finalGapsUnplaced, _openGapsClosedAtEnd;
+    private ulong _finalGapsUnplacedDropped;
     private long _subscriberErrors; // Interlocked: raised on the history thread and, once, on the disposing thread
 
     /// <summary>Test hook (fault injection): called for every draft before it is checked and routed.</summary>
@@ -189,7 +219,11 @@ public sealed class HistoryEngine : IHistoryView, IRaceCommandSink, IDisposable
 
     /// <summary>
     /// UI thread only. Validates the command and queues it (≤ <see cref="CommandQueueCapacity"/>). False — invalid command,
-    /// full queue or engine disposed — means nothing will be applied (05 §12, 10 §5.3).
+    /// no timeline to apply a race command to, full queue, engine disposing or disposed — means nothing will be applied
+    /// (05 §12, 10 §5.3). True means the history thread will apply it: the final pass closes the queue under the same lock
+    /// before its last drain, so a command accepted while <see cref="Dispose"/> runs is still applied. Only an abandoned
+    /// final pass (Incomplete) leaves accepted commands unapplied; they are counted in
+    /// <see cref="HistoryEngineDiagnostics.CommandsLostAtShutdown"/>.
     /// </summary>
     public bool TryEnqueue(RaceCommand command)
     {
@@ -202,14 +236,35 @@ public sealed class HistoryEngine : IHistoryView, IRaceCommandSink, IDisposable
         {
             return false;
         }
-        if (Interlocked.Increment(ref _commandCount) > CommandQueueCapacity)
+        // A race command becomes an event of the primary timeline; with none published there is nothing to apply it to.
+        // Once a timeline exists the router always has a primary one, so "published" is enough.
+        if (command is not SetHistoryRecording && Current.Timeline.TimelineId == Guid.Empty) return false;
+        lock (_commandGate)
         {
-            Interlocked.Decrement(ref _commandCount);
-            return false;
+            if (_commandsClosed || Volatile.Read(ref _disposed) != 0) return false;
+            if (Volatile.Read(ref _commandCount) >= CommandQueueCapacity) return false;
+            Interlocked.Increment(ref _commandCount);
+            _commands.Enqueue(command);
         }
-        _commands.Enqueue(command);
-        _wake.Set();
+        try
+        {
+            _wake.Set();
+        }
+        catch (ObjectDisposedException)
+        {
+            // Dispose finished between the enqueue and here: its final pass already drained the command.
+        }
         return true;
+    }
+
+    /// <summary>Final pass: no command is accepted after this; returns how many are still queued.</summary>
+    private int CloseCommands()
+    {
+        lock (_commandGate)
+        {
+            _commandsClosed = true;
+            return Volatile.Read(ref _commandCount);
+        }
     }
 
     // ================================================================ control (any thread)
@@ -217,6 +272,10 @@ public sealed class HistoryEngine : IHistoryView, IRaceCommandSink, IDisposable
     /// <summary>
     /// Hands a timeline restored from the journal to the router (06 §14.4; HIST-06 folds the journal, no IO here). It continues
     /// when the same online race appears in Live; see <see cref="TimelineRouter.Restore"/>.
+    /// <para><b>Precondition</b> (HIST-06, INT-08): call it before <see cref="Start"/>, or at least before the first Live
+    /// <c>RaceSessionStarted</c> reaches the history thread. Requests queued before the channel is read are applied first
+    /// (each round handles control requests before the channel). A restore that comes after a timeline already follows the
+    /// same race is refused and counted in <see cref="RouterCounters.RestoresRefused"/>; the two are never merged.</para>
     /// </summary>
     public void RestoreTimeline(RaceHistoryState restored)
     {
@@ -241,7 +300,7 @@ public sealed class HistoryEngine : IHistoryView, IRaceCommandSink, IDisposable
         {
             IsBackground = true,
             Name = "ApexHUD-History",
-            Priority = ThreadPriority.BelowNormal,
+            Priority = _options.Priority,
         };
         _thread.Start();
     }
@@ -361,6 +420,7 @@ public sealed class HistoryEngine : IHistoryView, IRaceCommandSink, IDisposable
         {
             control(_router);
             worked = true;
+            _dirty = true; // a refused request changes only a counter
         }
         if (worked) Publish();
 
@@ -371,6 +431,8 @@ public sealed class HistoryEngine : IHistoryView, IRaceCommandSink, IDisposable
             worked = true;
         }
 
+        // Final pass: close the queue first (under the TryEnqueue lock), then drain — every accepted command is applied.
+        if (final) CloseCommands();
         while (_commands.TryDequeue(out var command))
         {
             Interlocked.Decrement(ref _commandCount);
@@ -381,9 +443,11 @@ public sealed class HistoryEngine : IHistoryView, IRaceCommandSink, IDisposable
         if (!_completionSeen && _channel.State.IsCompleted)
         {
             // 05 §7.5: everything written before Complete comes first, then the final gaps, oldest first, until false.
-            _completionSeen = true;
+            // Marked seen only when all of it is done: a fault in here repeats the block after the restart (or in the final
+            // pass), and a gap already taken from the channel is counted in the HistoryRestart gap (HandleFault).
             while (DrainBatch()) { }
             while (_channel.TryTakeFinalGap(out var gap)) ApplyFinalGap(in gap);
+            _completionSeen = true;
             worked = true;
         }
         else if (final && !_completionSeen && !_pendingGapApplied)
@@ -392,6 +456,17 @@ public sealed class HistoryEngine : IHistoryView, IRaceCommandSink, IDisposable
             _pendingGapApplied = true;
             var pending = _channel.State.PendingGap;
             if (!pending.IsEmpty) ApplyFinalGap(in pending);
+        }
+
+        if (_completionSeen || final)
+        {
+            // No next event will come: gaps waiting for one are applied now with an unknown end (05 §7.4).
+            int closed = _router.FlushOpenGapsAtEnd();
+            if (closed > 0)
+            {
+                _openGapsClosedAtEnd += closed;
+                worked = true;
+            }
         }
 
         _router.TryAutoAssignOwnEntry(_options.LiveSample?.Current);
@@ -415,6 +490,7 @@ public sealed class HistoryEngine : IHistoryView, IRaceCommandSink, IDisposable
         _batchIndex = -1;
         Array.Clear(_buffer, 0, n); // release attachments
         _batches++;
+        _dirty = true; // counters moved even when every draft only waits for its race
         Publish();
         return true;
     }
@@ -427,22 +503,44 @@ public sealed class HistoryEngine : IHistoryView, IRaceCommandSink, IDisposable
             Volatile.Write(ref _recordingRequested, (int)rec.Mode);
             return;
         }
-        if (!_router.ApplyCommand(command)) _commandsNotApplied++;
+        if (!_router.ApplyCommand(command))
+        {
+            _commandsNotApplied++;
+            _dirty = true;
+        }
     }
 
+    /// <summary>
+    /// Applies a gap handed over past the ring (05 §7.5) in the space of its own generation (05 §9.1): the space of a
+    /// timeline or of a waiting event of that generation, else of the last draft seen from it. A generation that left no
+    /// trace has no space: the gap is counted in <see cref="HistoryEngineDiagnostics.FinalGapsUnplaced"/>, never put into
+    /// another space's queue.
+    /// </summary>
     private void ApplyFinalGap(in AccumulatedGap gap)
     {
         if (gap.IsEmpty) return;
+        _finalGapInFlight = gap;
         if (!_router.TryDescribeGeneration(gap.SourceGeneration, out var space, out int sessionNum))
         {
-            space = HistorySpace.Live;
-            sessionNum = 0;
+            if (gap.SourceGeneration != _lastSeenGeneration || _lastSeenSpace == HistorySpace.Unknown)
+            {
+                _finalGapsUnplaced++;
+                _finalGapsUnplacedDropped = unchecked(_finalGapsUnplacedDropped + gap.Dropped);
+                _dirty = true;
+                _finalGapInFlight = null;
+                return;
+            }
+            space = _lastSeenSpace;
+            sessionNum = _lastSeenSessionNum;
         }
         var marker = gap.ToMarker(sessionNum, new RaceEventSource(gap.SourceGeneration, 0, 0, space, ReplayMode.NotReplay));
         marker.Header = marker.Header with { ExtractorSeq = gap.ToExtractorSeq };
+        BeforeDraft?.Invoke(marker);
         CheckContinuity(in marker);
         _router.Route(in marker);
+        _finalGapInFlight = null;
         _finalGaps++;
+        _dirty = true;
     }
 
     // ================================================================ continuity (05 §7.1)
@@ -450,6 +548,12 @@ public sealed class HistoryEngine : IHistoryView, IRaceCommandSink, IDisposable
     private void CheckContinuity(in RaceEventDraft d)
     {
         _lastGeneration = d.Source.SourceGeneration;
+        if (d.Source.SourceGeneration != _lastSeenGeneration || d.Source.Space != HistorySpace.Unknown)
+        {
+            _lastSeenGeneration = d.Source.SourceGeneration;
+            _lastSeenSpace = d.Source.Space;
+            _lastSeenSessionNum = d.Header.SessionNum;
+        }
         bool marker = IsChannelMarker(in d, out var gap);
         uint first = marker ? gap.FromExtractorSeq : d.Header.ExtractorSeq;
         uint last = marker ? gap.ToExtractorSeq : d.Header.ExtractorSeq;
@@ -533,13 +637,33 @@ public sealed class HistoryEngine : IHistoryView, IRaceCommandSink, IDisposable
             Array.Clear(_buffer, 0, _batchCount);
             _batchIndex = -1;
         }
+        bool finalGap = false;
+        if (_batchIndex < 0 && _finalGapInFlight is { } fg)
+        {
+            // A gap taken from the channel past the ring (05 §7.5) but not applied: it is gone from the channel, so its
+            // lost drafts go into the HistoryRestart gap instead of vanishing.
+            finalGap = true;
+            dropped = fg.Dropped;
+            fromSeq = fg.FromExtractorSeq;
+            toSeq = fg.ToExtractorSeq;
+            gen = fg.SourceGeneration;
+            if (unchecked(toSeq + 1 - _expected) < 0x8000_0000u) _expected = unchecked(toSeq + 1);
+        }
+        _finalGapInFlight = null;
+        int marked = 0;
         try
         {
-            _router.NoteHistoryRestart(gen, dropped, fromSeq, toSeq);
+            marked = _router.NoteHistoryRestart(gen, dropped, fromSeq, toSeq);
         }
         catch
         {
             // the router is consistent per event; the gap is best effort
+        }
+        if (finalGap && marked == 0)
+        {
+            // No open timeline of that generation can carry it: counted with the unplaced final gaps, never silent.
+            _finalGapsUnplaced++;
+            _finalGapsUnplacedDropped = unchecked(_finalGapsUnplacedDropped + dropped);
         }
         _stopped = true;
         try
@@ -564,8 +688,9 @@ public sealed class HistoryEngine : IHistoryView, IRaceCommandSink, IDisposable
     private void Publish(bool force = false)
     {
         long change = _router.ChangeCount;
-        if (!force && change == _publishedChange) return;
+        if (!force && !_dirty && change == _publishedChange) return;
         _publishedChange = change;
+        _dirty = false;
 
         var state = _router.Primary ?? NoTimeline;
         if (_stopped) state = state with { Runtime = state.Runtime with { Stopped = true } };
@@ -576,6 +701,8 @@ public sealed class HistoryEngine : IHistoryView, IRaceCommandSink, IDisposable
             ExtractorSeqJumps = _seqJumps, ExtractorSeqRegressions = _seqRegressions, Batches = _batches,
             CommandsNotApplied = _commandsNotApplied, SubscriberErrors = Interlocked.Read(ref _subscriberErrors),
             Router = _router.Counters, FinalGapsApplied = _finalGaps,
+            FinalGapsUnplaced = _finalGapsUnplaced, FinalGapsUnplacedDropped = _finalGapsUnplacedDropped,
+            OpenGapsClosedAtEnd = _openGapsClosedAtEnd,
         };
 
         long version;
@@ -594,21 +721,53 @@ public sealed class HistoryEngine : IHistoryView, IRaceCommandSink, IDisposable
     /// The final pass did not complete (budget exceeded or it failed): publish the last applied primary state as Incomplete
     /// (05 §7.5). Nothing applied is dropped; later publications of the abandoned thread are ignored.
     /// </summary>
+    /// <remarks>
+    /// Both published views agree afterwards (05 §7.5): <see cref="Current"/> is the newest applied state of the primary
+    /// timeline marked Incomplete, and <see cref="Timelines"/> holds that same object in its place. Every other timeline that
+    /// was still Active there is Incomplete with the same reason too (the final pass finished for none of them); closed and
+    /// restored-but-not-continued ones are left as they are. Runs on the disposing thread (budget exceeded) or on the history
+    /// thread (fault in the final pass); it reads only published or volatile state, never the router's mutable lists.
+    /// </remarks>
     private void MarkIncomplete(IncompleteReason reason)
     {
+        int lostCommands = CloseCommands();
         long version;
         lock (_publishGate)
         {
             if (_abandoned) return;
-            var state = _router.LatestPrimaryVolatile ?? NoTimeline;
-            if (state.Timeline.TimelineId != Guid.Empty)
-                state = state with { Timeline = state.Timeline with { Status = TimelineStatus.Incomplete, IncompleteReason = reason } };
-            Volatile.Write(ref _current, state);
+            var latest = _router.LatestPrimaryVolatile;
+            Guid primaryId = latest?.Timeline.TimelineId ?? Guid.Empty;
+            var primary = latest is null || primaryId == Guid.Empty ? null : WithIncomplete(latest, reason);
+
+            var items = Volatile.Read(ref _timelines).Items;
+            var b = ImmutableArray.CreateBuilder<RaceHistoryState>(items.Length + 1);
+            bool listed = false;
+            foreach (var item in items)
+            {
+                if (primary is not null && item.Timeline.TimelineId == primaryId)
+                {
+                    b.Add(primary);
+                    listed = true;
+                }
+                else
+                {
+                    b.Add(item.Timeline.Status == TimelineStatus.Active ? WithIncomplete(item, reason) : item);
+                }
+            }
+            if (primary is not null && !listed) b.Add(primary);
+            var diagnostics = Volatile.Read(ref _diagnostics) with { CommandsLostAtShutdown = lostCommands };
+
+            Volatile.Write(ref _current, primary ?? NoTimeline);
+            Volatile.Write(ref _timelines, new TimelineSet(b.ToImmutable()));
+            Volatile.Write(ref _diagnostics, diagnostics);
             _abandoned = true;
             version = Interlocked.Increment(ref _version);
         }
         RaiseVersionChanged(version);
     }
+
+    private static RaceHistoryState WithIncomplete(RaceHistoryState s, IncompleteReason reason) =>
+        s with { Timeline = s.Timeline with { Status = TimelineStatus.Incomplete, IncompleteReason = reason } };
 
     private void RaiseVersionChanged(long version)
     {
