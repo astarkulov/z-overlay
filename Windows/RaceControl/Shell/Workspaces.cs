@@ -66,6 +66,9 @@ public sealed record SlotDefinition(
     }
 }
 
+/// <summary>An answer of the Strategist to a question of 04 §2 (UX-01): AutomationId «rc-qN», slot, section, stage.</summary>
+public sealed record AnswerAnchor(string Question, string AutomationId, string SlotKey, SectionId Section, SectionStage Stage, string Element);
+
 /// <summary>A column of a workspace grid: relative width and its slots from top to bottom.</summary>
 public sealed record ColumnDefinitionSpec(double Weight, ImmutableArray<SlotDefinition> Slots);
 
@@ -174,6 +177,32 @@ public static class Workspaces
     ];
 
     public static WorkspaceDefinition Get(WorkspaceId id) => All[(int)id - 1];
+
+    /// <summary>
+    /// Where the Strategist answers the eight questions of 04 §2 (10 §2.2, UX-01): the AutomationId of each answer
+    /// element, its slot and section. Q7 is Advanced and absent from the MVP — no element, no stub (10 §1). Q1 is
+    /// answered by the leader block of S-03 together with the Net table; Q3 by the «Окно ≈» column of the Net table of
+    /// S-03 (the timing columns of the Strategy preset run past the visible width of the table at 1920 × 1080, 10 §4.3);
+    /// Q4 by the last visits with marks of S-05; Q5 by the pace chart S-08.
+    /// </summary>
+    public static readonly ImmutableArray<AnswerAnchor> StrategistAnswers =
+    [
+        new("Q1", "rc-q1", "strategist.strategy", SectionId.Strategy, SectionStage.Mvp, "Лидер с учётом питов · оценка"),
+        new("Q2", "rc-q2", "strategist.strategy", SectionId.Strategy, SectionStage.Mvp, "плитка «Наши остановки»"),
+        new("Q3", "rc-q3", "strategist.strategy", SectionId.Strategy, SectionStage.Mvp, "таблица Net, колонка «Окно ≈»"),
+        new("Q4", "rc-q4", "strategist.team", SectionId.Teams, SectionStage.Mvp, "последние визиты с отметками"),
+        new("Q5", "rc-q5", "strategist.charts", SectionId.PaceAnalysis, SectionStage.Mvp, "график темпа"),
+        new("Q6", "rc-q6", "strategist.strategy", SectionId.Strategy, SectionStage.Mvp, "плитка «Топливо»"),
+        new("Q7", "rc-q7", "strategist.strategy", SectionId.Strategy, SectionStage.Advanced, "плитка «Выезд при пите сейчас» (A)"),
+        new("Q8", "rc-q8", "strategist.strategy", SectionId.Strategy, SectionStage.Mvp, "Почему изменилось"),
+    ];
+
+    /// <summary>
+    /// Secondary panels that fold into their header (10 §12): S-06, S-08, S-10. A slot with one of them is
+    /// <see cref="SlotDefinition.Collapsible"/>; a slot with S-03 never is (10 §2.4, §12).
+    /// </summary>
+    public static readonly ImmutableHashSet<SectionId> SecondarySections =
+        [SectionId.Stints, SectionId.PaceAnalysis, SectionId.RaceEvents];
 
     /// <summary>The slot of a key over all workspaces, with its workspace.</summary>
     public static (WorkspaceDefinition Workspace, SlotDefinition Slot)? FindSlot(string key)

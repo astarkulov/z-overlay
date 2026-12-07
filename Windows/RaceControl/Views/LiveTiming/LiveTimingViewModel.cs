@@ -184,6 +184,7 @@ public sealed class LiveTimingViewModel : INotifyPropertyChanged
         _completedStamp = _frameStamp;
         _frame = frame;
         AppliedFrameSeq = frame.FrameSeq;
+        UpdateOwnEntry(frame);
 
         if (!_classFilterChosen)
         {
@@ -386,18 +387,52 @@ public sealed class LiveTimingViewModel : INotifyPropertyChanged
     // ---------------------------------------------------------------- selection (10 §4.5, §9)
 
     private int? _selectedEntryId;
+    private int? _ownEntryId;
 
-    /// <summary>The selected team, stored as EntryId: independent of the order (10 §4.5).</summary>
+    /// <summary>
+    /// The team the user selected in the table (or that another panel synchronized here), stored as EntryId:
+    /// independent of the order (10 §4.5). Null while the user has not chosen a team — then the focus of the window is
+    /// the own entry (<see cref="FocusedEntryId"/>).
+    /// </summary>
     public int? SelectedEntryId => _selectedEntryId;
+
+    /// <summary>«Наша команда» of the last applied frame (<c>RaceSummary.OwnEntryId</c>, else the row marked own).</summary>
+    public int? OwnEntryId => _ownEntryId;
+
+    /// <summary>
+    /// The focus rule of 05 §3.2 (DL-041, DL-042): the user's selection, else <see cref="OwnEntryId"/> — so until the user
+    /// picks a team the table, like every panel, follows the own entry, also when it is assigned automatically. A new
+    /// own entry never replaces the user's selection; the focus never changes the own entry or the camera.
+    /// </summary>
+    public int? FocusedEntryId => _selectedEntryId ?? _ownEntryId;
+
+    /// <summary><see cref="FocusedEntryId"/> changed (a selection, or a new own entry while nothing is selected).</summary>
+    public event EventHandler? FocusChanged;
 
     public void Select(int? entryId)
     {
         if (_selectedEntryId == entryId) return;
+        int? focus = FocusedEntryId;
         if (_selectedEntryId is { } old && _byId.TryGetValue(old, out var o)) o.SetSelected(false);
         _selectedEntryId = entryId;
         if (entryId is { } id && _byId.TryGetValue(id, out var n)) n.SetSelected(true);
         OnPropertyChanged(nameof(SelectedEntryId));
         SelectionChanged?.Invoke(this, EventArgs.Empty);
+        if (FocusedEntryId != focus) FocusChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    /// <summary>The own entry of a frame; raises <see cref="FocusChanged"/> when the focus follows it to a new team.</summary>
+    private void UpdateOwnEntry(RaceControlFrame frame)
+    {
+        int? own = frame.Summary.OwnEntryId;
+        if (own is null)
+            foreach (var r in frame.Rows.IsDefault ? ImmutableArray<RowModel>.Empty : frame.Rows)
+                if (r is { IsOwn: true }) { own = r.EntryId; break; }
+        if (own == _ownEntryId) return;
+        int? focus = FocusedEntryId;
+        _ownEntryId = own;
+        OnPropertyChanged(nameof(OwnEntryId));
+        if (FocusedEntryId != focus) FocusChanged?.Invoke(this, EventArgs.Empty);
     }
 
     /// <summary>A click on a row: selects it; a click on the selected row clears the selection (10 §9).</summary>

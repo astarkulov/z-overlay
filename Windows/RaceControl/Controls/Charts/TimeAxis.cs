@@ -278,14 +278,35 @@ public static class ChartDecimation
 /// A minimal stand-in for <c>SelectionModel</c> of 10 §11.4, which no task of the backlog creates yet; the host passes
 /// one instance to every chart view (<see cref="ChartWorkspace"/>), so the selection survives maximize and workspace
 /// switches. UI thread only.
+/// <para>Focus rule of 05 §3.2 (DL-041, DL-042): <see cref="SelectedEntryId"/> is the user's choice, and while the user
+/// has not chosen a team it is <see cref="OwnEntryId"/> — including an automatic assignment of the own entry. The own
+/// entry only arrives through <see cref="SetOwnEntry"/> (from frames); a later change of it never replaces the user's
+/// choice, and nothing here changes the own entry or the iRacing camera: the focus is an interface state only.</para>
 /// </summary>
 public sealed class ChartSelection
 {
-    private int? _selected;
+    private int? _user;
+    private int? _own;
     private int? _hover;
+    private long _version;
 
-    /// <summary>Selected team (EntryId), or null.</summary>
-    public int? SelectedEntryId => _selected;
+    /// <summary>
+    /// Focused team (EntryId): the user's choice, else <see cref="OwnEntryId"/> (05 §3.2: by default
+    /// <c>SelectedEntryId = OwnEntryId</c>); null when neither is known.
+    /// </summary>
+    public int? SelectedEntryId => _user ?? _own;
+
+    /// <summary>The team the user chose (a row, a lane, an event, Ctrl+K), or null while the focus follows the own entry.</summary>
+    public int? UserSelectedEntryId => _user;
+
+    /// <summary>«Наша команда» as the frames report it (<c>OwnEntryId</c>); read only for the focus rule.</summary>
+    public int? OwnEntryId => _own;
+
+    /// <summary>True while the focus follows <see cref="OwnEntryId"/> (the user has not chosen a team).</summary>
+    public bool FollowsOwnEntry => _user is null;
+
+    /// <summary>Incremented on every change of <see cref="SelectedEntryId"/>: panels report which version they show (UX-05).</summary>
+    public long Version => _version;
 
     /// <summary>Hovered team (a row of the table, a lane); highlights but does not select.</summary>
     public int? HoverEntryId => _hover;
@@ -296,10 +317,35 @@ public sealed class ChartSelection
     /// <summary>The hovered team changed: panels redraw a highlight only, data is not rebuilt.</summary>
     public event EventHandler? HoverChanged;
 
+    /// <summary>
+    /// The user's choice of a team; null clears it (a second click on the selected row, ✕ of the team card), and the
+    /// focus goes back to the own entry. Raises <see cref="SelectionChanged"/> whenever the user's choice changed — also
+    /// when the focused team stays the same (our own row clicked or cleared), so every table re-syncs its selected row.
+    /// </summary>
     public void Select(int? entryId)
     {
-        if (entryId == _selected) return;
-        _selected = entryId;
+        if (entryId == _user) return;
+        _user = entryId;
+        _version++;
+        SelectionChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    /// <summary>
+    /// The own entry from the latest frame (<c>RaceSummary.OwnEntryId</c> / <c>RaceHistoryState.OwnEntryId</c>,
+    /// automatic or chosen by the user). Moves the focus only while the user has not chosen a team (DL-041).
+    /// </summary>
+    public void SetOwnEntry(int? ownEntryId)
+    {
+        if (ownEntryId == _own) return;
+        int? before = SelectedEntryId;
+        _own = ownEntryId;
+        RaiseIfChanged(before);
+    }
+
+    private void RaiseIfChanged(int? before)
+    {
+        if (SelectedEntryId == before) return;
+        _version++;
         SelectionChanged?.Invoke(this, EventArgs.Empty);
     }
 
