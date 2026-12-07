@@ -19,6 +19,55 @@ public enum JournalFailure : byte
     EventTooLarge = 5,
 }
 
+/// <summary>
+/// Which step of the <see cref="JournalWriter"/> failed (STOR-01-f2, DL-029): together with <see cref="JournalFailure"/>
+/// it is the reason of a Failed range — a write error, no space, the size limit or a failed <c>Flush(true)</c>.
+/// </summary>
+public enum JournalOperation : byte
+{
+    None = 0,
+    /// <summary>Creating the file of a new segment (<see cref="FileMode.CreateNew"/>).</summary>
+    OpenSegment = 1,
+    /// <summary>Writing bytes (segment header or batch).</summary>
+    Write = 2,
+    /// <summary><c>Flush(true)</c> of the written batches, or of the old segment before a new one.</summary>
+    Flush = 3,
+    /// <summary>The timeline limit of 06 §14.3 or the last segment number was reached: nothing was attempted on disk.</summary>
+    SizeCheck = 4,
+    /// <summary>Cutting events into batches: one event does not fit into a batch (<see cref="JournalFailure.EventTooLarge"/>).</summary>
+    BatchBuild = 5,
+}
+
+/// <summary>
+/// Accounting of every event a <see cref="JournalWriter"/> accepted (STOR-01-f2, DL-029). Invariants the writer keeps
+/// after every call, including after <see cref="JournalWriter.Close"/> / <see cref="JournalWriter.Dispose"/>:
+/// <list type="bullet">
+/// <item><c>Accepted = DurableCount + FailedCount + PendingCount</c>; after <c>Close</c> <c>PendingCount = 0</c>.</item>
+/// <item>Durable events are one range starting at <see cref="FirstSeq"/>: <c>Flush(true)</c> of their batches returned (06 §14.2).</item>
+/// <item>Failed events are one range right after the durable ones and run to the last accepted <c>Seq</c>: after the
+/// first failure the writer stops and every later event fails at once. Their reason is <see cref="Failure"/> and
+/// <see cref="FailedOperation"/>.</item>
+/// <item>Pending events are the rest: accepted, not yet written, only while the writer is open.</item>
+/// </list>
+/// Ranges are inclusive; an empty range is (0, 0).
+/// </summary>
+public readonly record struct JournalAccounting(
+    long FirstSeq,
+    long Accepted,
+    long DurableCount,
+    long FailedCount,
+    int PendingCount,
+    long DurableFirstSeq,
+    long DurableLastSeq,
+    long FailedFirstSeq,
+    long FailedLastSeq,
+    JournalFailure Failure,
+    JournalOperation FailedOperation)
+{
+    /// <summary>Every accepted event is durable, failed or pending — nothing is lost.</summary>
+    public bool IsBalanced => Accepted == DurableCount + FailedCount + PendingCount;
+}
+
 /// <summary>State of a <see cref="JournalWriter"/>.</summary>
 public enum JournalWriterState : byte
 {
@@ -133,6 +182,11 @@ internal sealed class FileJournalFile : IJournalFile
 /// Continuing a timeline after a restart (06 §8.2 p.5, 06 §14.4) is <see cref="ContinueInNewSegment"/>: always a new
 /// segment, the next <c>Seq</c> after the last valid one read by <see cref="JournalReader"/>. Nothing here depends on how
 /// long the line was not written (no wall-clock and no maximum absence).
+/// <para>Accounting (STOR-01-f2, DL-029): every accepted event ends up durable or failed with a reason, see
+/// <see cref="Accounting"/>. <see cref="Close"/> returns what the last flush changed, so a failure while closing is not
+/// lost; <see cref="Dispose"/> is <see cref="Close"/>. No member takes a lock or waits for another thread: a slow or
+/// hanging disk holds only the history thread that calls the writer; the telemetry thread (which also reads the SDK)
+/// never calls it.</para>
 /// </summary>
 public sealed class JournalWriter : IDisposable
 {
@@ -157,6 +211,16 @@ public sealed class JournalWriter : IDisposable
     private double _segmentFirstSessionTime = double.NaN;
     private long _lineBytesBeforeSegment;
 
+    // Accounting (STOR-01-f2): durable is one range from _firstSeq, failed is one range right after it.
+    private readonly long _firstSeq;
+    private long _accepted;
+    private long _durableCount;
+    private long _durableFirstSeq;
+    private long _failedCount;
+    private long _failedFirstSeq;
+    private long _failedLastSeq;
+    private JournalOperation _operation; // the step being attempted: the reason when it throws
+
     private JournalWriter(string directory, Guid timelineId, JournalWriterOptions? options, uint segment, long nextSeq, long existingLineBytes)
     {
         _directory = directory;
@@ -165,6 +229,7 @@ public sealed class JournalWriter : IDisposable
         _options.Validate();
         _open = _options.OpenFile ?? (p => new FileJournalFile(p));
         _segment = segment;
+        _firstSeq = nextSeq;
         NextSeq = nextSeq;
         LastDurableSeq = nextSeq - 1;
         _lineBytesBeforeSegment = existingLineBytes;
@@ -207,7 +272,7 @@ public sealed class JournalWriter : IDisposable
         var w = new JournalWriter(lineDirectory, timelineId, options, segment, nextSeq, bytes);
         if (bytes + JournalFormat.SegmentHeaderBytes > w._options.MaxLineBytes)
         {
-            w.Stop(JournalFailure.SizeLimit);
+            w.Stop(JournalFailure.SizeLimit, JournalOperation.SizeCheck);
             return w;
         }
         w.OpenSegment(segment);
@@ -237,8 +302,17 @@ public sealed class JournalWriter : IDisposable
 
     public JournalFailure Failure { get; private set; }
 
+    /// <summary>The step that failed (<see cref="JournalOperation.None"/> while nothing failed).</summary>
+    public JournalOperation FailedOperation { get; private set; }
+
     /// <summary>Automatic events waiting for their batch.</summary>
     public int PendingCount => _pending.Count;
+
+    /// <summary>Where every accepted event is (STOR-01-f2). Readable at any time, also after <see cref="Dispose"/>; no IO.</summary>
+    public JournalAccounting Accounting => new(
+        _firstSeq, _accepted, _durableCount, _failedCount, _pending.Count,
+        _durableCount > 0 ? _durableFirstSeq : 0, _durableCount > 0 ? LastDurableSeq : 0,
+        _failedFirstSeq, _failedLastSeq, Failure, FailedOperation);
 
     /// <summary>
     /// Takes the next event. User input is written in its own batch at once with <c>Flush(true)</c>; automatic events
@@ -256,6 +330,8 @@ public sealed class JournalWriter : IDisposable
         if (State == JournalWriterState.Stopped)
         {
             NextSeq++;
+            _accepted++;
+            MarkFailed(e.Seq, e.Seq);
             return new JournalWriteResult(0, 0, e.Seq, e.Seq, Failure);
         }
         if (_pending.Count == 0)
@@ -266,6 +342,7 @@ public sealed class JournalWriter : IDisposable
         _pending.Add(json);
         _pendingTimes.Add(e.Header.SessionTime);
         NextSeq++;
+        _accepted++;
 
         if (RaceEventCatalog.IsUserInput(e.Kind))
             return WritePending(lastAlone: true);
@@ -291,54 +368,87 @@ public sealed class JournalWriter : IDisposable
         return WritePending(lastAlone: false);
     }
 
-    /// <summary>Flushes what is pending (errors are swallowed and leave the events failed) and closes the file.</summary>
-    public void Dispose()
+    /// <summary>
+    /// Writes and flushes what is pending, closes the file and returns which <c>Seq</c> became durable or failed in
+    /// this last flush (STOR-01-f2: a failure while closing is reported, not lost). IO errors do not escape: the events
+    /// are reported failed. Afterwards nothing is pending and <see cref="Accounting"/> stays readable. A second call
+    /// returns <see cref="JournalWriteResult.Nothing"/>.
+    /// </summary>
+    public JournalWriteResult Close()
     {
-        if (State == JournalWriterState.Disposed) return;
+        if (State == JournalWriterState.Disposed) return JournalWriteResult.Nothing;
         GuardThread();
-        if (State == JournalWriterState.Open && _pending.Count > 0) WritePending(lastAlone: false);
-        CloseFile();
-        State = JournalWriterState.Disposed;
+        var result = JournalWriteResult.Nothing;
+        try
+        {
+            if (State == JournalWriterState.Open && _pending.Count > 0) result = WritePending(lastAlone: false);
+        }
+        finally
+        {
+            State = JournalWriterState.Disposed;
+            CloseFile();
+        }
+        return result;
     }
+
+    /// <summary><see cref="Close"/>: flushes what is pending (errors leave the events failed, see <see cref="Accounting"/>)
+    /// and closes the file.</summary>
+    public void Dispose() => Close();
 
     private bool IsDue() => _options.Time.GetElapsedTime(_pendingSinceTimestamp) >= _options.AutoFlushInterval;
 
     // ------------------------------------------------------------------ writing
 
+    /// <summary>
+    /// Writes all pending events (Seq <c>first…last</c>) and flushes them. Every path accounts for each of them exactly
+    /// once — durable, failed, or (size limit) durable up to the last written batch and failed after it — so the
+    /// accounting holds even when an unexpected exception escapes (STOR-01-f2).
+    /// </summary>
     private JournalWriteResult WritePending(bool lastAlone)
     {
         long first = _pendingFirstSeq;
         long last = first + _pending.Count - 1;
-        var batches = Split(lastAlone);
-        _pending.Clear();
-        _pendingTimes.Clear();
-
-        if (batches is null) return Fail(first, last, JournalFailure.EventTooLarge);
-
         long written = first - 1; // last Seq whose batch was handed to the file
+        bool limited = false;
         try
         {
+            _operation = JournalOperation.BatchBuild;
+            var batches = Split(lastAlone);
+            _pending.Clear();
+            _pendingTimes.Clear();
+            if (batches is null) return Fail(first, last, JournalFailure.EventTooLarge, JournalOperation.BatchBuild);
+
             foreach (var b in batches)
             {
+                _operation = JournalOperation.SizeCheck;
                 if (!EnsureRoom(b.Bytes.Length, b.FirstSessionTime))
                 {
-                    // Size limit: what was written so far is flushed and reported; the rest fails.
-                    _file?.FlushToDisk();
-                    var limited = Durable(first, written);
-                    Stop(JournalFailure.SizeLimit);
-                    return limited with { FailedFirstSeq = written + 1, FailedLastSeq = last, Failure = JournalFailure.SizeLimit };
+                    limited = true; // size limit: what was written so far is flushed below; the rest fails
+                    break;
                 }
+                _operation = JournalOperation.Write;
                 _file!.Write(b.Bytes);
                 _segmentBytes += b.Bytes.Length;
                 _segmentHasBatches = true;
                 written = b.LastSeq;
             }
-            _file!.FlushToDisk();
+            _operation = JournalOperation.Flush;
+            _file!.FlushToDisk(); // never null while open: a missing file must not pass as durable
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException or ObjectDisposedException)
+        catch (Exception ex)
         {
             // Nothing of this call is confirmed: report all of it failed (some bytes may be on disk as a torn tail).
-            return Fail(first, last, Classify(ex));
+            _pending.Clear();
+            _pendingTimes.Clear();
+            var failed = Fail(first, last, Classify(ex), _operation);
+            if (ex is IOException or UnauthorizedAccessException or NotSupportedException or ObjectDisposedException) return failed;
+            throw; // not an IO error: a defect; the events are accounted as failed all the same
+        }
+        if (limited)
+        {
+            var durable = Durable(first, written);
+            Fail(written + 1, last, JournalFailure.SizeLimit, JournalOperation.SizeCheck);
+            return durable with { FailedFirstSeq = written + 1, FailedLastSeq = last, Failure = JournalFailure.SizeLimit };
         }
         return Durable(first, last);
     }
@@ -346,28 +456,40 @@ public sealed class JournalWriter : IDisposable
     private JournalWriteResult Durable(long first, long last)
     {
         if (last < first) return JournalWriteResult.Nothing;
+        if (_durableCount == 0) _durableFirstSeq = first;
+        _durableCount += last - first + 1;
         LastDurableSeq = last;
         return new JournalWriteResult(first, last, 0, 0, JournalFailure.None);
     }
 
-    private JournalWriteResult Fail(long first, long last, JournalFailure failure)
+    private JournalWriteResult Fail(long first, long last, JournalFailure failure, JournalOperation operation)
     {
-        Stop(failure);
+        MarkFailed(first, last); // accounted before anything else can throw
+        Stop(failure, operation);
         return new JournalWriteResult(0, 0, first, last, failure);
     }
 
-    private void Stop(JournalFailure failure)
+    private void MarkFailed(long first, long last)
+    {
+        if (_failedCount == 0) _failedFirstSeq = first;
+        _failedLastSeq = last;
+        _failedCount += last - first + 1;
+    }
+
+    private void Stop(JournalFailure failure, JournalOperation operation)
     {
         Failure = failure;
+        FailedOperation = operation;
         State = JournalWriterState.Stopped;
         CloseFile();
     }
 
     private void CloseFile()
     {
-        try { _file?.Dispose(); }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { /* closing a failed file: nothing left to save */ }
+        var file = _file;
         _file = null;
+        try { file?.Dispose(); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { /* closing a failed file: nothing left to save */ }
     }
 
     /// <summary>Maps an IO exception to a failure (disk full: ERROR_DISK_FULL 112, ERROR_HANDLE_DISK_FULL 39).</summary>
@@ -450,6 +572,7 @@ public sealed class JournalWriter : IDisposable
         if (roll)
         {
             if (_segment >= JournalFormat.MaxSegmentNumber) throw new IOException("no segment number left");
+            _operation = JournalOperation.Flush;
             _file!.FlushToDisk();
             CloseFile();
             _lineBytesBeforeSegment += _segmentBytes;
@@ -463,11 +586,13 @@ public sealed class JournalWriter : IDisposable
     private void OpenSegment(uint number)
     {
         string path = Path.Combine(_directory, JournalFormat.SegmentFileName(number));
+        _operation = JournalOperation.OpenSegment;
         var file = _open(path); // CreateNew: an existing segment is never overwritten
         try
         {
             Span<byte> header = stackalloc byte[JournalFormat.SegmentHeaderBytes];
             JournalFormat.WriteSegmentHeader(header, number, _timelineId);
+            _operation = JournalOperation.Write;
             file.Write(header);
         }
         catch
