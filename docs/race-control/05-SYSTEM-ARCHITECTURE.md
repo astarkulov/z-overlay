@@ -153,7 +153,7 @@ public readonly record struct RaceEventHeader(
 | `ManualObservationAdded` | UI → команда | `ObservationId`, визит, отметки PW-01…PW-10, заметка | `ObservationId` | M |
 | `ManualObservationCorrected` | UI | `ObservationId`, новые отметки | (`ObservationId`, `Seq`) | M |
 | `ManualObservationRetracted` / `Reinstated` | UI | `ObservationId` | (`ObservationId`, `Seq`) | M |
-| `OwnEntryAssigned` | роутер / UI | `EntryId`, источник: Auto, User | `Seq` | M |
+| `OwnEntryAssigned` | экстрактор (Auto по `PlayerCarIdx`, один раз на линию, не по камере; TEL-03-f1) / роутер / UI | `EntryId`, источник: Auto, User | `Seq` | M |
 | `WatchlistChanged` | UI | `EntryId`, вкл/выкл | `Seq` | M |
 | `StrategySnapshotRecorded` | стратегия | сжатая сводка прогноза (на каждый наш круг и при значимом изменении) | (`SessionTime`) | A |
 
