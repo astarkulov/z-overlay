@@ -1252,6 +1252,7 @@ Race Control работает внутри ApexHUD: хост потоков, н�
 - **Входы:** [12 §8](12-TEST-PLAN.md), [10 §8](10-UI-UX-SPECIFICATION.md), [01 §3.4](01-PHASE2-INTEGRATION.md), [10 §12](10-UI-UX-SPECIFICATION.md)
 - **Создаёт:** `tests/ApexHUD.Tests/RaceControl/Visual/CaptureChecksTests.cs`
 - **Меняет:** `Core/Diagnostics/ScenarioScreenshots.cs`, `Core/Diagnostics/RaceControlCapture.cs`
+- **Чужие файлы:** `tests/ApexHUD.Tests/RaceControl/UI/WindowStyleTests.cs` (владелец UI-01: DL-055: Sta.Run сериализует тела UI-тестов общей блокировкой — гонка WPF при параллельной загрузке BAML остановила слияние QA-05)
 - **Выходы:** сцены 12 §8, режим замера стоимости снимка оверлеев с окном и без (для PERF-03)
 - **Тесты:** CaptureChecksTests: обрезанный текст, моноширинные цифры, элементы в пределах окна (контраст токенов — ThemeTokenTests в UI-01)
 - **Критерии приёмки:** AC-UX-01, AC-UX-04, AC-UX-05, AC-UX-07, AC-H-06, AC-UX-12
@@ -1264,6 +1265,7 @@ Race Control работает внутри ApexHUD: хост потоков, н�
 - PNG прикладываются к отчёту; «визуально верно» агент не объявляет
 - запуск — только с разрешения пользователя, иначе BLOCKED
 - сцены при 1920×1080, 2560×1440, 3840×2160 в режимах Compact, Comfortable, Large и с масштабом 150 % (12 §8, UX-17)
+- доработка (DL-055, ветка rc/QA-05-f1): слияние QA-05 остановлено гонкой WPF при одновременной загрузке BAML на параллельных STA-потоках (XamlParseException «RowDefinitions» в RecordingStatusTests, KeyNotFoundException в кеше типов WPF); Sta.Run сериализует тела тестов общей блокировкой без вложенного захвата (вложенный Sta.Run не ждёт сам себя), утверждения и таймауты не меняются; причина и проверка — в отчёте
 
 <a id="qa-07m"></a>
 

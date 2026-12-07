@@ -612,11 +612,11 @@
         "create": ["tests/ApexHUD.Tests/RaceControl/Visual/CaptureChecksTests.cs"],
         "modify": ["Core/Diagnostics/ScenarioScreenshots.cs", "Core/Diagnostics/RaceControlCapture.cs"]
       },
-      "sharedEdits": [],
+      "sharedEdits": [{ "path": "tests/ApexHUD.Tests/RaceControl/UI/WindowStyleTests.cs", "owner": "UI-01", "why": "DL-055: Sta.Run сериализует тела UI-тестов общей блокировкой — гонка WPF при параллельной загрузке BAML остановила слияние QA-05" }],
       "outputs": ["сцены 12 §8", "режим замера стоимости снимка оверлеев с окном и без (для PERF-03)"],
       "tests": ["CaptureChecksTests: обрезанный текст, моноширинные цифры, элементы в пределах окна (контраст токенов — ThemeTokenTests в UI-01)"],
       "ac": ["AC-UX-01", "AC-UX-04", "AC-UX-05", "AC-UX-07", "AC-H-06", "AC-UX-12"],
-      "done": ["ключ читается через Environment.GetCommandLineArgs(); App.xaml.cs не меняется", "фиксированное время; подмена DefaultDirectory — данные пользователя не трогаются", "PNG прикладываются к отчёту; «визуально верно» агент не объявляет", "запуск — только с разрешения пользователя, иначе BLOCKED", "сцены при 1920×1080, 2560×1440, 3840×2160 в режимах Compact, Comfortable, Large и с масштабом 150 % (12 §8, UX-17)"],
+      "done": ["ключ читается через Environment.GetCommandLineArgs(); App.xaml.cs не меняется", "фиксированное время; подмена DefaultDirectory — данные пользователя не трогаются", "PNG прикладываются к отчёту; «визуально верно» агент не объявляет", "запуск — только с разрешения пользователя, иначе BLOCKED", "сцены при 1920×1080, 2560×1440, 3840×2160 в режимах Compact, Comfortable, Large и с масштабом 150 % (12 §8, UX-17)", "доработка (DL-055, ветка rc/QA-05-f1): слияние QA-05 остановлено гонкой WPF при одновременной загрузке BAML на параллельных STA-потоках (XamlParseException «RowDefinitions» в RecordingStatusTests, KeyNotFoundException в кеше типов WPF); Sta.Run сериализует тела тестов общей блокировкой без вложенного захвата (вложенный Sta.Run не ждёт сам себя), утверждения и таймауты не меняются; причина и проверка — в отчёте"],
       "risks": ["R-02"], "needsUser": { "question": "Q-04", "what": "запуск харнесса: открывает окна WPF", "default": "харнесс написан и собран; запуск и снимки — BLOCKED" }
     },
     {
