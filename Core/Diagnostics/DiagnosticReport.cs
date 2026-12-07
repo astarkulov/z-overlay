@@ -177,15 +177,21 @@ public sealed record RaceControlDiagnostics
     public bool StrategyStale { get; init; }
 
     /// <summary>
-    /// Duration of a strategy pass, ms, p50 / p99 (11 B-07). NaN = not measured: the strategy thread does not publish its
-    /// pass times in this version.
+    /// Duration of a strategy pass, ms, p50 / p99 of the last published passes (11 B-07,
+    /// <see cref="StrategyEngine.PassTimes"/>). NaN = no data: no strategy, or no pass published yet.
     /// </summary>
     public double StrategyPassMsP50 { get; init; } = double.NaN;
     public double StrategyPassMsP99 { get; init; } = double.NaN;
-    /// <summary>Duration of one composition of the 4 Hz compositor, ms, p50 / p99. NaN = not measured: the host does not
-    /// publish it in this version.</summary>
+    /// <summary>How many passes the percentiles are taken over (0 = no data).</summary>
+    public int StrategyPassSamples { get; init; }
+    /// <summary>
+    /// Duration of one composition of the 4 Hz compositor, ms, p50 / p99 of the last frames
+    /// (<see cref="RaceControlHost.ComposeTimes"/>). NaN = no data: no frame composed yet.
+    /// </summary>
     public double ComposeMsP50 { get; init; } = double.NaN;
     public double ComposeMsP99 { get; init; } = double.NaN;
+    /// <summary>How many frames the percentiles are taken over (0 = no data).</summary>
+    public int ComposeSamples { get; init; }
 
     /// <summary>
     /// Reads what the host and its threads published (UI thread). <paramref name="channel"/> is the host's event channel
@@ -194,6 +200,7 @@ public sealed record RaceControlDiagnostics
     public static RaceControlDiagnostics From(RaceControlHost host, IRaceEventChannel? channel = null)
     {
         ArgumentNullException.ThrowIfNull(host);
+        var compose = host.ComposeTimes; // the percentiles are computed here, on the reader's thread
         var d = new RaceControlDiagnostics
         {
             Collecting = host.IsCollecting,
@@ -203,6 +210,9 @@ public sealed record RaceControlDiagnostics
             SessionsStopped = host.SessionsStopped,
             ComposeFaults = host.ComposeFaults,
             LastFrameSeq = host.LatestFrame?.FrameSeq ?? 0,
+            ComposeMsP50 = compose.P50Ms,
+            ComposeMsP99 = compose.P99Ms,
+            ComposeSamples = compose.Samples,
             Channel = channel?.State,
         };
         return WithViews(d, host.History, host.Strategy);
@@ -220,6 +230,7 @@ public sealed record RaceControlDiagnostics
         else if (historyView is { } view) d = WithHistory(d, null, view.Current, ImmutableArray.Create(view.Current));
         if (strategyView is StrategyEngine strategy)
         {
+            var passes = strategy.PassTimes; // the percentiles are computed here, on the reader's thread
             d = d with
             {
                 HasStrategy = true,
@@ -228,6 +239,9 @@ public sealed record RaceControlDiagnostics
                 StrategyCancelled = strategy.ComputationsCancelled,
                 StrategyFailed = strategy.ComputationsFailed,
                 StrategyStale = strategy.Current?.IsStale ?? false,
+                StrategyPassMsP50 = passes.P50Ms,
+                StrategyPassMsP99 = passes.P99Ms,
+                StrategyPassSamples = passes.Samples,
             };
         }
         else if (strategyView is { } sv)
@@ -579,8 +593,9 @@ public static class DiagnosticReport
             rows.Add(("Стратегия", strategy));
         }
         else rows.Add(("Стратегия", "—"));
-        rows.Add(("Проход стратегии", Percentiles(d.StrategyPassMsP50, d.StrategyPassMsP99)));
-        string compose = Percentiles(d.ComposeMsP50, d.ComposeMsP99)
+        rows.Add(("Проход стратегии", Percentiles(d.StrategyPassMsP50, d.StrategyPassMsP99, d.StrategyPassSamples,
+            "нет данных (опубликованных проходов ещё не было)")));
+        string compose = Percentiles(d.ComposeMsP50, d.ComposeMsP99, d.ComposeSamples, "нет данных (кадров ещё не было)")
             + $" · кадров {Count(d.LastFrameSeq)} · сбоев компоновки {Count(d.ComposeFaults)}";
         rows.Add(("Кадр компоновщика", compose));
 
@@ -590,9 +605,17 @@ public static class DiagnosticReport
         return rows;
     }
 
-    private static string Percentiles(double p50, double p99) => double.IsNaN(p50) || double.IsNaN(p99)
-        ? "не измеряется в этой версии"
-        : $"p50 {Decimal1(p50)} мс · p99 {Decimal1(p99)} мс";
+    /// <summary>
+    /// p50 / p99 of the last measured durations (INT-08-f2, DL-054) and how many they are; <paramref name="noData"/> when
+    /// nothing was measured yet (never a made-up value).
+    /// </summary>
+    private static string Percentiles(double p50, double p99, int samples, string noData) =>
+        samples <= 0 || double.IsNaN(p50) || double.IsNaN(p99)
+            ? noData
+            : $"p50 {Decimal2(p50)} мс · p99 {Decimal2(p99)} мс (последних {Count(samples)})";
+
+    /// <summary>Two decimals for durations in ms (a compositor frame is well under 1 ms), grouped like <see cref="Count"/>.</summary>
+    private static string Decimal2(double value) => value.ToString("#,0.00", Grouped);
 
     /// <summary>One decimal, grouped like <see cref="Count"/>: no number of the Race Control section is a run of 4+ digits.</summary>
     private static string Decimal1(double value) => value.ToString("#,0.0", Grouped);

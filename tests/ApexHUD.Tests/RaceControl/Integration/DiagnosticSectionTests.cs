@@ -19,6 +19,8 @@ namespace ApexHUD.Tests.RaceControl.Integration;
 /// literals written by hand from the formats of the section (no output of the code under test is reused as an oracle);
 /// version numbers are the ones of the documents: event schema v1 and journal / manifest format v1 (06 §10, contracts v1),
 /// settings schema v4 (DL-047). Privacy (AGENTS.md §2, 06 §9): no names, ids or user paths in the section.
+/// INT-08-f2 (DL-054): p50 / p99 of the strategy pass and the compositor frame — exact values on known durations given
+/// to <see cref="DurationWindow"/> (hand-computed nearest ranks), invariants (≥ the time a seam spins) on the real engine.
 /// </summary>
 public class DiagnosticSectionTests
 {
@@ -40,7 +42,7 @@ public class DiagnosticSectionTests
     }
 
     [Fact]
-    public void An_idle_host_shows_its_state_and_says_what_is_not_measured()
+    public void An_idle_host_shows_its_state_and_says_there_is_no_timing_data_yet()
     {
         var s = Section(new DiagnosticContext { RaceControl = new RaceControlDiagnostics() });
 
@@ -54,8 +56,9 @@ public class DiagnosticSectionTests
         Assert.Equal("—", s["Пространство и линия"]);
         Assert.Equal("— (нет данных канала)", s["Потери канала"]);
         Assert.Equal("—", s["Стратегия"]);
-        Assert.Equal("не измеряется в этой версии", s["Проход стратегии"]);
-        Assert.Equal("не измеряется в этой версии · кадров 0 · сбоев компоновки 0", s["Кадр компоновщика"]);
+        // INT-08-f2 (DL-054): measured now; before the first pass / frame an honest «нет данных», never a made-up number
+        Assert.Equal("нет данных (опубликованных проходов ещё не было)", s["Проход стратегии"]);
+        Assert.Equal("нет данных (кадров ещё не было) · кадров 0 · сбоев компоновки 0", s["Кадр компоновщика"]);
         Assert.Equal("схема событий v1 · журнал v1 · манифест v1 · настройки v4", s["Версии"]);
     }
 
@@ -103,8 +106,10 @@ public class DiagnosticSectionTests
             StrategyStale = true,
             StrategyPassMsP50 = 3.24,
             StrategyPassMsP99 = 14.74,
+            StrategyPassSamples = 256,
             ComposeMsP50 = 0.8,
             ComposeMsP99 = 2.06,
+            ComposeSamples = 37,
         };
         var s = Section(new DiagnosticContext { RaceControl = d });
 
@@ -120,9 +125,9 @@ public class DiagnosticSectionTests
         Assert.Equal("работает · сбоев 1 · перезапусков 1 · отброшено при сбое 3 · команд не применено 0", s["Поток истории"]);
         Assert.Equal("не пишется (диск заполнен) · подтверждено на диске до Seq 9" + Nb + "800", s["Журнал истории"]);
         Assert.Equal("проходов начато 410 · опубликовано 400 · отменено 9 · ошибок 1 · снимок устарел", s["Стратегия"]);
-        // "0.0": 3.24 → 3.2, 14.74 → 14.7, 0.8 → 0.8, 2.06 → 2.1 (no midpoints, so no rounding-mode question)
-        Assert.Equal("p50 3.2 мс · p99 14.7 мс", s["Проход стратегии"]);
-        Assert.Equal("p50 0.8 мс · p99 2.1 мс · кадров 14" + Nb + "520 · сбоев компоновки 1", s["Кадр компоновщика"]);
+        // "0.00" (durations, INT-08-f2): 3.24 → 3.24, 14.74 → 14.74, 0.8 → 0.80, 2.06 → 2.06; and how many were measured
+        Assert.Equal("p50 3.24 мс · p99 14.74 мс (последних 256)", s["Проход стратегии"]);
+        Assert.Equal("p50 0.80 мс · p99 2.06 мс (последних 37) · кадров 14" + Nb + "520 · сбоев компоновки 1", s["Кадр компоновщика"]);
     }
 
     [Fact]
@@ -191,6 +196,145 @@ public class DiagnosticSectionTests
         time.Ticks = 15_000;
         next = new RaceControlDiagnostics { Collecting = true, SessionsStarted = 2, EventsTotal = 60 };
         Assert.True(double.IsNaN(sampler.Sample().EventsPerSecond));
+    }
+
+    // ------------------------------------------------------------------ timings: p50 / p99 of the last durations (INT-08-f2)
+
+    // Durations are given in ms with a window of frequency 1 000 ticks/s, so a tick is exactly 1 ms. Percentile =
+    // nearest rank: the ⌈q·n⌉-th of the n ascending values (hand: n = 100 → p50 the 50th, p99 the 99th).
+    private static DurationWindow MsWindow(int capacity = DurationWindow.DefaultCapacity) => new(capacity, 1000);
+
+    [Fact]
+    public void A_duration_window_without_values_has_no_data()
+    {
+        var w = MsWindow();
+        var none = w.Read();
+        Assert.Equal(0, none.Samples);
+        Assert.True(double.IsNaN(none.P50Ms));
+        Assert.True(double.IsNaN(none.P99Ms));
+        Assert.Equal(0, w.Count);
+    }
+
+    [Fact]
+    public void P50_and_p99_of_1_to_100_ms_in_any_order_are_50_and_99_ms()
+    {
+        var w = MsWindow();
+        // 1…100 ms in a fixed scrambled order (37 is coprime to 100: i·37 mod 100 visits every residue once)
+        for (int i = 0; i < 100; i++) w.Add((i * 37) % 100 + 1);
+        var s = w.Read();
+        Assert.Equal(100, s.Samples);
+        Assert.Equal(50.0, s.P50Ms, 12);
+        Assert.Equal(99.0, s.P99Ms, 12);
+    }
+
+    [Theory]
+    // values (ms) → p50, p99 by hand: n = 1: the value; n = 3: ⌈1.5⌉ = 2nd and ⌈2.97⌉ = 3rd; n = 4: 2nd and 4th
+    [InlineData(new long[] { 7 }, 7.0, 7.0)]
+    [InlineData(new long[] { 30, 10, 20 }, 20.0, 30.0)]
+    [InlineData(new long[] { 4, 1, 3, 2 }, 2.0, 4.0)]
+    [InlineData(new long[] { -5, 2 }, 0.0, 2.0)] // a negative duration (clock step) counts as 0
+    public void Small_windows_take_the_nearest_rank(long[] ms, double p50, double p99)
+    {
+        var w = MsWindow();
+        foreach (long v in ms) w.Add(v);
+        var s = w.Read();
+        Assert.Equal(ms.Length, s.Samples);
+        Assert.Equal(p50, s.P50Ms, 12);
+        Assert.Equal(p99, s.P99Ms, 12);
+    }
+
+    [Fact]
+    public void Only_the_last_values_of_a_full_window_count()
+    {
+        var w = MsWindow(capacity: 8);
+        for (int i = 0; i < 20; i++) w.Add(1000);            // old and slow: pushed out
+        foreach (long v in new long[] { 8, 1, 7, 2, 6, 3, 5, 4 }) w.Add(v);
+        var s = w.Read();
+        Assert.Equal(8, s.Samples);
+        Assert.Equal(28, w.Count);                           // 20 + 8 added in all
+        Assert.Equal(4.0, s.P50Ms, 12);                      // ⌈0.5·8⌉ = 4th of 1…8
+        Assert.Equal(8.0, s.P99Ms, 12);                      // ⌈0.99·8⌉ = 8th
+    }
+
+    [Fact]
+    public void Ticks_are_converted_with_the_window_frequency()
+    {
+        var w = new DurationWindow(16, 10_000_000);          // 100 ns ticks (the usual Stopwatch.Frequency)
+        w.Add(25_000);                                       // 25 000 × 100 ns = 2.5 ms
+        Assert.Equal(2.5, w.Read().P50Ms, 12);
+        Assert.Equal(DurationWindow.DefaultCapacity, new DurationWindow().Capacity);
+    }
+
+    [Fact]
+    public void Adding_a_duration_allocates_nothing()
+    {
+        var w = new DurationWindow();
+        w.Add(1);
+        w.AddSince(Stopwatch.GetTimestamp()); // JIT both paths before measuring
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 10_000; i++)
+        {
+            w.Add(i);
+            w.AddSince(Stopwatch.GetTimestamp());
+        }
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        Assert.Equal(0, allocated);
+        Assert.Equal(20_002, w.Count);
+    }
+
+    /// <summary>Busy-waits at least <paramref name="ms"/> on the Stopwatch (Thread.Sleep may wake early on some timers).</summary>
+    internal static void SpinAtLeast(double ms)
+    {
+        long t0 = Stopwatch.GetTimestamp();
+        while (Stopwatch.GetElapsedTime(t0).TotalMilliseconds < ms) Thread.SpinWait(50);
+    }
+
+    [Fact]
+    public void A_strategy_pass_is_timed_only_when_it_is_published_and_the_section_shows_it()
+    {
+        var time = new ApexHUD.Tests.RaceControl.Storage.FakeTime();
+        int call = 0;
+        using var engine = new ApexHUD.Core.RaceControl.Strategy.StrategyEngine(
+            new StaticHistory(SyntheticRace(RaceKey.LiveOnline(SubSession, 2))), new ApexHUD.Tests.RaceControl.Strategy.FakeLiveView(),
+            time: time, logError: (_, _) => { },
+            compute: (_, _, _, _) =>
+            {
+                call++;
+                SpinAtLeast(2.0); // every pass lasts ≥ 2 ms (invariant: the measured time cannot be shorter)
+                if (call == 2) throw new InvalidOperationException("synthetic failure");
+                return new ApexHUD.Core.RaceControl.Strategy.StrategyComputation();
+            });
+
+        // Before the first pass: no data, and the section says so
+        Assert.Equal(0, engine.PassTimes.Samples);
+        var before = RaceControlDiagnostics.WithViews(new RaceControlDiagnostics(), null, engine);
+        Assert.Equal(0, before.StrategyPassSamples);
+        Assert.Equal("нет данных (опубликованных проходов ещё не было)", Section(new DiagnosticContext { RaceControl = before })["Проход стратегии"]);
+
+        // Pass 1 (published) after the 250 ms debounce of 05 §8
+        engine.Step();
+        time.Advance(TimeSpan.FromMilliseconds(250));
+        engine.Step();
+        Assert.Equal(1, engine.SnapshotsPublished);
+        var one = engine.PassTimes;
+        Assert.Equal(1, one.Samples);
+        Assert.True(one.P50Ms >= 2.0, $"p50 {one.P50Ms} ms < the 2 ms the pass spun");
+        Assert.Equal(one.P50Ms, one.P99Ms); // one value: both percentiles are it
+
+        // Pass 2 fails: counted as failed, not timed
+        engine.Trigger();
+        engine.Step();
+        time.Advance(TimeSpan.FromSeconds(2));
+        engine.Step();
+        Assert.Equal(2, call);
+        Assert.Equal(1, engine.ComputationsFailed);
+        Assert.Equal(1, engine.PassTimes.Samples);
+
+        var d = RaceControlDiagnostics.WithViews(new RaceControlDiagnostics(), null, engine);
+        Assert.Equal(1, d.StrategyPassSamples);
+        Assert.True(d.StrategyPassMsP50 >= 2.0 && d.StrategyPassMsP99 >= d.StrategyPassMsP50);
+        Assert.Matches(new Regex(@"^p50 [\d ]+\.\d\d мс · p99 [\d ]+\.\d\d мс \(последних 1\)$"),
+            Section(new DiagnosticContext { RaceControl = d })["Проход стратегии"]);
     }
 
     // ------------------------------------------------------------------ privacy and ScrubPaths
@@ -276,13 +420,30 @@ public class DiagnosticSectionTests
         var state = SyntheticRace(key);
         Assert.Equal(SubSession, state.Timeline.RaceKey.SubSessionId); // the key really holds the id
 
+        // The strategy of the same race with a published, timed pass (INT-08-f2): its rows are checked for leaks too
+        var time = new ApexHUD.Tests.RaceControl.Storage.FakeTime();
+        using var strategy = new ApexHUD.Core.RaceControl.Strategy.StrategyEngine(new StaticHistory(state),
+            new ApexHUD.Tests.RaceControl.Strategy.FakeLiveView(), time: time, logError: (_, _) => { },
+            compute: (_, _, _, _) => new ApexHUD.Core.RaceControl.Strategy.StrategyComputation());
+        strategy.Step();
+        time.Advance(TimeSpan.FromMilliseconds(250));
+        strategy.Step();
+        Assert.Equal(1, strategy.PassTimes.Samples);
+
         var d = RaceControlDiagnostics.WithViews(
-            new RaceControlDiagnostics { Collecting = true, WindowOpen = true, SessionsStarted = 1, RecordingRequested = HistoryRecordingMode.LiveRaces },
-            new StaticHistory(state), null);
+            new RaceControlDiagnostics
+            {
+                Collecting = true, WindowOpen = true, SessionsStarted = 1, RecordingRequested = HistoryRecordingMode.LiveRaces,
+                LastFrameSeq = 12, ComposeMsP50 = 0.42, ComposeMsP99 = 1.37, ComposeSamples = 12,
+            },
+            new StaticHistory(state), strategy);
         var ctx = new DiagnosticContext { RaceControl = d };
         var s = Section(ctx);
         // The history did reach the section (hand-written literals)
         Assert.Equal(expectedLine, s["Пространство и линия"]);
+        Assert.Equal("проходов начато 1 · опубликовано 1 · отменено 0 · ошибок 0", s["Стратегия"]);
+        Assert.EndsWith(" мс (последних 1)", s["Проход стратегии"]);
+        Assert.Equal("p50 0.42 мс · p99 1.37 мс (последних 12) · кадров 12 · сбоев компоновки 0", s["Кадр компоновщика"]);
         Assert.Equal("применено 12" + Nb + "345 · повторов пропущено 0 · неизвестных пропущено 0 · последний Seq 12" + Nb + "350", s["События"]);
         Assert.Equal("переполнение канала 1 (потеряно событий 99) · скачков ExtractorSeq 0 · прочих 0", s["Разрывы истории"]);
         Assert.Equal("пишется · подтверждено на диске до Seq 12" + Nb + "000", s["Журнал истории"]);
@@ -326,13 +487,25 @@ public class DiagnosticSectionHostTests
         string dir = Path.Combine(Path.GetTempPath(), "ApexHUD.Tests", "int03-diag-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(dir);
         var channel = new RaceEventChannel();
+        ScenarioSource? source = null;
+        // The unpaced race runs as fast as the telemetry thread reads: while the test waits under load (the full suite) it
+        // could run to its end, leaving no events for the rate. The test pauses it while it waits for other things.
+        void Pause(bool paused)
+        {
+            if (Volatile.Read(ref source) is { } s) s.Paused = paused;
+        }
         var telemetry = new TelemetryService(new TelemetryConfig { Source = SourceChoice.Scenario, ScenarioId = "SC-21" }, new TelemetryServiceOptions
         {
-            SourceFactory = cfg => new ScenarioSource(new ScenarioDefinition
+            SourceFactory = cfg =>
             {
-                Id = cfg.ScenarioId, Title = cfg.ScenarioId, Create = () => EnduranceScenarios.Get(cfg.ScenarioId).Create(),
-            })
-            { Unpaced = true, Speed = 1 },
+                var created = new ScenarioSource(new ScenarioDefinition
+                {
+                    Id = cfg.ScenarioId, Title = cfg.ScenarioId, Create = () => EnduranceScenarios.Get(cfg.ScenarioId).Create(),
+                })
+                { Unpaced = true, Speed = 1 };
+                Volatile.Write(ref source, created);
+                return created;
+            },
             RaceEvents = channel,
             DisableTrackMap = true,
             RefuelRates = new RefuelRateStore(dir),
@@ -355,10 +528,13 @@ public class DiagnosticSectionHostTests
             host.WindowOpened();
             WaitFor(() => host.History is { } h && h.Current.Drivers.Length > 0 && h.Current.Entries.Length > 0
                 && h.Current.Counters.EventsApplied > 50, "a history with entries and drivers", () => host.Tick());
+            Pause(true);
             WaitFor(() => host.LatestFrame != null && host.Strategy?.Current != null, "a frame and a strategy snapshot", () => host.Tick());
             sampler.Sample();
             long applied = host.History!.Current.Counters.EventsApplied;
+            Pause(false);
             WaitFor(() => host.History!.Current.Counters.EventsApplied > applied, "more events", () => host.Tick());
+            Pause(true);
             var d = sampler.Sample();
 
             Assert.True(d.Collecting);
@@ -368,6 +544,11 @@ public class DiagnosticSectionHostTests
             Assert.NotEmpty(d.Lines);
             Assert.True(d.HasStrategy);
             Assert.True(d.LastFrameSeq > 0);
+            // INT-08-f2: the real host and strategy published their timings (the frame and the snapshot exist)
+            Assert.InRange(d.ComposeSamples, 1, DurationWindow.DefaultCapacity);
+            Assert.InRange(d.StrategyPassSamples, 1, DurationWindow.DefaultCapacity);
+            Assert.True(d.ComposeMsP99 >= d.ComposeMsP50 && d.ComposeMsP50 >= 0);
+            Assert.True(d.StrategyPassMsP99 >= d.StrategyPassMsP50 && d.StrategyPassMsP50 >= 0);
 
             var ctx = new DiagnosticContext { RaceControl = d };
             var section = DiagnosticReport.Rows(ctx).Where(r => r.Section == DiagnosticReport.RaceControlSection).ToList();
@@ -455,6 +636,7 @@ public class DiagnosticSectionHostTests
             d.Counters.EventsApplied, d.Counters.DuplicatesSkipped, d.Counters.UnknownSkipped, d.Lines.Count,
             d.OverflowGaps, unchecked((long)d.OverflowDropped), d.SeqJumpGaps, d.OtherGaps,
             d.StrategyStarted, d.StrategyPublished, d.StrategyCancelled, d.StrategyFailed,
+            d.StrategyPassSamples, d.ComposeSamples,
         };
         foreach (var l in d.Lines) { found.Add(l.Events); found.Add(l.Gaps); }
         if (!double.IsNaN(d.EventsPerSecond)) { found.Add((long)Math.Floor(d.EventsPerSecond)); found.Add((long)Math.Round(d.EventsPerSecond)); }

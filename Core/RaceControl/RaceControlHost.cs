@@ -130,6 +130,7 @@ public sealed class RaceControlHost : IDisposable
     private readonly Func<bool> _telemetryStarted;
     private readonly LiveSlot _live;
     private readonly RaceControlComposer _composer = new();
+    private readonly DurationWindow _composeTimes = new(); // the timer thread writes (one tick at a time), diagnostics read
     private readonly object _gate = new();
 
     private TelemetryConfig _config;
@@ -210,6 +211,13 @@ public sealed class RaceControlHost : IDisposable
 
     /// <summary>Compositions that failed (skipped; the previous frame stays).</summary>
     public long ComposeFaults => Interlocked.Read(ref _composeFaults);
+
+    /// <summary>
+    /// Duration of the compositor frame, p50 / p99 of the last <see cref="DurationWindow.DefaultCapacity"/> successful
+    /// compositions (INT-03, INT-08-f2, DL-054): measured on the timer thread around the composition, percentiles computed
+    /// on the reader's thread (diagnostics). <see cref="DurationStats.None"/> before the first frame.
+    /// </summary>
+    public DurationStats ComposeTimes => _composeTimes.Read();
 
     public long SessionsStarted => Interlocked.Read(ref _sessionsStarted);
     public long SessionsStopped => Interlocked.Read(ref _sessionsStopped);
@@ -498,9 +506,11 @@ public sealed class RaceControlHost : IDisposable
         RaceControlFrame frame;
         try
         {
+            long started = Stopwatch.GetTimestamp();
             _opt.BeforeCompose?.Invoke();
             var history = s.History;
             frame = _composer.Compose(_live.Current, history.Current, s.Strategy.Current, history.Version);
+            _composeTimes.AddSince(started); // a failed composition is counted in ComposeFaults, not timed
         }
         catch (Exception ex)
         {
@@ -646,6 +656,81 @@ public sealed class RaceControlHost : IDisposable
             return Volatile.Read(ref host._session)?.History.TryEnqueue(command) ?? false;
         }
     }
+}
+
+/// <summary>
+/// p50 / p99 of the last durations of a <see cref="DurationWindow"/> (INT-03, INT-08-f2, 11 B-07), milliseconds.
+/// <see cref="Samples"/> = 0: nothing measured yet, both NaN.
+/// </summary>
+public readonly record struct DurationStats(int Samples, double P50Ms, double P99Ms)
+{
+    public static DurationStats None => new(0, double.NaN, double.NaN);
+}
+
+/// <summary>
+/// The last <see cref="Capacity"/> durations of one repeated piece of work (INT-08-f2, DL-054): the compositor frame of
+/// <see cref="RaceControlHost"/> and the pass of <see cref="Strategy.StrategyEngine"/>. The worker measures with
+/// <see cref="Stopwatch.GetTimestamp"/> and calls <see cref="Add"/> — one store into a fixed ring and one counter, no
+/// allocation, no lock, no IO; it never runs on the telemetry thread. <see cref="Read"/> (diagnostics, UI thread) copies
+/// the ring and computes the percentiles there. One writer at a time (the host's tick guard, the strategy thread); a
+/// reader may race the writer and then sees a slot's previous or newer value — both real recent durations.
+/// Percentile: nearest rank of the ascending values, the ⌈q·n⌉-th of n.
+/// </summary>
+public sealed class DurationWindow
+{
+    /// <summary>Durations kept: about a minute of compositor frames at 4 Hz, four minutes of strategy passes at 1 Hz.</summary>
+    public const int DefaultCapacity = 256;
+
+    private readonly long[] _ticks;
+    private readonly long _frequency;
+    private long _count;
+
+    public DurationWindow() : this(DefaultCapacity, Stopwatch.Frequency) { }
+
+    /// <param name="frequency">Ticks per second of the values given to <see cref="Add"/> (<see cref="Stopwatch.Frequency"/>).</param>
+    internal DurationWindow(int capacity, long frequency)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(capacity, 1);
+        ArgumentOutOfRangeException.ThrowIfLessThan(frequency, 1);
+        _ticks = new long[capacity];
+        _frequency = frequency;
+    }
+
+    public int Capacity => _ticks.Length;
+
+    /// <summary>Durations added since creation (not only those still kept).</summary>
+    public long Count => Interlocked.Read(ref _count);
+
+    /// <summary>A duration between two <see cref="Stopwatch.GetTimestamp"/> values (the writer's thread; no allocation).</summary>
+    public void AddSince(long startTimestamp) => Add(Stopwatch.GetTimestamp() - startTimestamp);
+
+    /// <summary>One duration in ticks of the window's frequency (the writer's thread; no allocation). Negative counts as 0.</summary>
+    public void Add(long elapsedTicks)
+    {
+        long n = Interlocked.Read(ref _count);
+        Interlocked.Exchange(ref _ticks[n % _ticks.Length], Math.Max(0, elapsedTicks));
+        Interlocked.Exchange(ref _count, n + 1); // published after the slot: a reader never takes an unwritten slot
+    }
+
+    /// <summary>p50 / p99 of the kept durations (any thread; allocates a copy — diagnostics only).</summary>
+    public DurationStats Read()
+    {
+        long n = Interlocked.Read(ref _count);
+        int k = (int)Math.Min(n, _ticks.Length);
+        if (k == 0) return DurationStats.None;
+        var copy = new long[k];
+        for (int i = 0; i < k; i++) copy[i] = Interlocked.Read(ref _ticks[i]);
+        Array.Sort(copy);
+        return new DurationStats(k, Ms(NearestRank(copy, 50)), Ms(NearestRank(copy, 99)));
+    }
+
+    private static long NearestRank(long[] sorted, int percent)
+    {
+        int rank = (int)((percent * (long)sorted.Length + 99) / 100); // ⌈percent·n / 100⌉ in integers
+        return sorted[Math.Clamp(rank, 1, sorted.Length) - 1];
+    }
+
+    private double Ms(long ticks) => ticks * 1000.0 / _frequency;
 }
 
 /// <summary>
