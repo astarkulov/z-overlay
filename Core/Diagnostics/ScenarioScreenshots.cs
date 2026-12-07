@@ -23,6 +23,8 @@ namespace ApexHUD.Core.Diagnostics;
 /// production <see cref="SnapshotBuilder"/>, at fixed points of several scenarios. Unlike the README
 /// showcase this uses no hand-made snapshots, so the images show what the real pipeline produces.
 /// Triggered via: ApexHUD.exe --capture-scenarios "path\to\dir" (exit code 1 when a check of the Hub pages failed).
+/// With the key <see cref="RaceControlCapture.SectionsFlag"/> (read from <see cref="Environment.GetCommandLineArgs"/>, so
+/// App.xaml.cs is unchanged) it draws the Race Control sections instead (<see cref="RaceControlCapture"/>, QA-13).
 /// The simulator has no XY geometry, so the track map panel uses a fixed test outline (<see cref="FixtureOutline"/>)
 /// written to a temporary map store and loaded through the production store → learner → builder path. The cars on
 /// it are the simulator's cars placed by the builder; the outline itself is a rendering fixture, not a learned map.
@@ -34,6 +36,10 @@ public static class ScenarioScreenshots
 
     public static int CaptureAll(string outputDir)
     {
+        // --capture-scenarios <dir> --racecontrol-sections: the Race Control sections only (QA-13, 12 §8)
+        if (RaceControlCapture.IsRequested(Environment.GetCommandLineArgs()))
+            return RaceControlCapture.CaptureSections(outputDir);
+
         Directory.CreateDirectory(outputDir);
         Log.FilePath = null;
 
