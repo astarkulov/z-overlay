@@ -267,6 +267,102 @@ public class LiveRaceSampleTests
         Assert.Equal(0, ch.State.Count);
     }
 
+    // ------------------------------------------------------------------ 05 §3.2 (DL-041): CameraCar ≠ PlayerCar ≠ OwnTeam
+
+    /// <summary>
+    /// SC-21 / SC-20 through the production pipeline: builder → drafts → <see cref="ApexHUD.Core.RaceControl.History.TimelineRouter"/>
+    /// (HIST-03, public API), with the router's own Auto from the sample (<c>TryAutoAssignOwnEntry</c>) on every heavy tick.
+    /// <paramref name="onTick"/> sees each sample, the simulator's CamCarIdx of that frame and the live history state.
+    /// </summary>
+    private static void RunWithRouter(string scenario, double seconds, ApexHUD.Core.RaceControl.History.TimelineRouter router,
+        Action<LiveRaceSample, int, RaceHistoryState?> onTick, List<RaceEventDraft>? drafts = null)
+    {
+        var h = Harness(scenario);
+        h.Builder.EventSource = new RaceEventSource(1, 1, 0, HistorySpace.Live, ReplayMode.NotReplay);
+        h.Run(seconds, _ =>
+        {
+            foreach (var d in h.Builder.Events.Items)
+            {
+                drafts?.Add(d);
+                router.Route(in d);
+            }
+            var s = h.Builder.LiveSample!;
+            router.TryAutoAssignOwnEntry(s);
+            onTick(s, h.Sim.Frame.ReadInt("CamCarIdx", -999), router.CurrentOf(HistorySpace.Live));
+        });
+    }
+
+    [Fact]
+    public void CameraCarIdx_FollowsTheCamera_AndNeverChangesOurTeam()
+    {
+        // SC-21: the player drives car 3; the camera goes to another car every 5 s (1, 2, 4, 5, 6, 7, 8, …)
+        var router = new ApexHUD.Core.RaceControl.History.TimelineRouter();
+        var cameras = new HashSet<int>();
+        var drafts = new List<RaceEventDraft>();
+        int? own = null;
+        int ticksWithOwn = 0;
+        RunWithRouter("SC-21", 120, router, (s, simCamera, st) =>
+        {
+            Assert.Equal(simCamera, s.CameraCarIdx); // the sample shows the simulator's camera as it is
+            Assert.Equal(3, s.PlayerCarIdx);         // the slot of the user does not follow the camera
+            cameras.Add(s.CameraCarIdx);
+            if (st?.OwnEntryId is not int id) return;
+            own ??= id;
+            Assert.Equal(own, id);                   // the camera never moves our team
+            Assert.Equal(st.EntryIdByCarIdx[3], id);
+            Assert.Equal(OwnEntrySource.Auto, st.OwnEntrySource);
+            ticksWithOwn++;
+        }, drafts);
+
+        Assert.True(cameras.Count(c => c != 3) >= 5, $"camera on {string.Join(",", cameras)}");
+        Assert.True(ticksWithOwn > 60 * 100, $"{ticksWithOwn} ticks with our team"); // assigned from the start of the race
+        var auto = Assert.Single(drafts, d => d.Kind == RaceEventKind.OwnEntryAssigned); // the extractor's, once
+        Assert.Equal(3, auto.Header.CarIdx);
+    }
+
+    [Fact]
+    public void UsersChoice_StandsAgainstTheAutomaticOne_WhileTheCameraMoves()
+    {
+        var router = new ApexHUD.Core.RaceControl.History.TimelineRouter();
+        int? chosen = null;
+        int checkedTicks = 0;
+        RunWithRouter("SC-21", 90, router, (s, _, st) =>
+        {
+            if (st is null || st.Entries.IsEmpty) return;
+            if (chosen is null && s.SessionTime >= 30)
+            {
+                chosen = st.EntryIdByCarIdx[5];
+                Assert.True(router.ApplyCommand(new SetOwnEntry(chosen.Value)));
+                st = router.CurrentOf(HistorySpace.Live)!;
+            }
+            if (chosen is null) return;
+            Assert.Equal(chosen, st.OwnEntryId);
+            Assert.Equal(OwnEntrySource.User, st.OwnEntrySource);
+            checkedTicks++;
+        });
+        Assert.True(checkedTicks > 50 * 60, $"{checkedTicks} ticks after the choice");
+    }
+
+    [Fact]
+    public void Spectator_PlayerCarIsNotOurTeam_AndTheCameraDoesNotMakeOne()
+    {
+        // SC-20: the user is spectator slot 40; the camera cycles the field every 10 s
+        var router = new ApexHUD.Core.RaceControl.History.TimelineRouter();
+        var cameras = new HashSet<int>();
+        int ticks = 0;
+        RunWithRouter("SC-20", 120, router, (s, simCamera, st) =>
+        {
+            Assert.Equal(simCamera, s.CameraCarIdx);
+            Assert.Equal(40, s.PlayerCarIdx);
+            cameras.Add(s.CameraCarIdx);
+            if (st is null) return;
+            Assert.Null(st.OwnEntryId); // the window asks the user instead (05 §3.2)
+            ticks++;
+        });
+        Assert.True(cameras.Count >= 5, $"camera on {string.Join(",", cameras)}");
+        Assert.True(ticks > 100 * 60, $"{ticks} ticks");
+    }
+
     [Fact]
     public void LiveCarSample_PhaseMapping()
     {

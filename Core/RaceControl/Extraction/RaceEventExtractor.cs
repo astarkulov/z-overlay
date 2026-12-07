@@ -55,6 +55,13 @@ public readonly ref struct ExtractionFrame
 /// the checkered flag, <c>RaceFlagChanged</c> on a change of the race-level flags or phase, <c>ResultsSnapshotObserved</c>
 /// after a SessionInfo update but not more often than every <see cref="ResultsMinIntervalSeconds"/> of session time.
 /// A timeline that begins in a running race starts with <c>TelemetryGapDetected{LateJoin}</c> (05 §3.3).</item>
+/// <item><b>Our team</b> (05 §3.2, DL-040, DL-041). <c>OwnEntryAssigned{Auto}</c> at most once per timeline, for the slot
+/// <c>PlayerCarIdx</c> = SessionInfo <c>DriverInfo.DriverCarIdx</c>, once that slot is registered in the timeline and only
+/// when it is a real participant (not a spectator, not the pace car); written in a live (not replay) frame so that it
+/// reaches the live timeline. The draft carries the slot (<c>CarIdx</c>), <c>EntryId</c> −1: the history resolves the
+/// entry. The camera (<c>CamCarIdx</c>) is not part of <see cref="ExtractionFrame"/>: what the broadcast shows never
+/// decides our team, and nothing here writes to the simulator. The user's choice (<c>OwnEntryAssigned{User}</c>) wins
+/// over Auto by the rule of the history reducer (HIST-01).</item>
 /// </list>
 /// Allocation: none per frame; only on a new SessionInfo (identity objects, results copy, 11 §3.1 / B-02).
 /// </summary>
@@ -122,6 +129,9 @@ public sealed class RaceEventExtractor
 
     private RaceKey _raceKey;
 
+    // Our team (05 §3.2): OwnEntryAssigned{Auto} written for this timeline
+    private bool _ownAutoWritten;
+
     public RaceEventExtractor(RaceTimingTracker timing, PitStateTracker pits)
     {
         _timing = timing ?? throw new ArgumentNullException(nameof(timing));
@@ -169,6 +179,7 @@ public sealed class RaceEventExtractor
         _resultsPending = false;
         _lastResultsTime = double.NaN;
         _raceKey = default;
+        _ownAutoWritten = false;
         PitScratch.Clear();
     }
 
@@ -286,6 +297,10 @@ public sealed class RaceEventExtractor
             }
             _identityQueue.Clear();
             _handOverCount = 0;
+
+            // After the registrations: the history resolves the slot of PlayerCarIdx to its entry
+            if (!_ownAutoWritten && metaValid && source.Replay == ReplayMode.NotReplay)
+                WriteOwnEntryAuto(meta, t, f.SessionNum, events, in source);
 
             WriteFlags(in f, events, in source);
 
@@ -424,6 +439,25 @@ public sealed class RaceEventExtractor
         _resultsPending = true;
         _lastResultsTime = double.NaN;
         _identityQueue.Clear();
+        _ownAutoWritten = false;
+    }
+
+    // ------------------------------------------------------------------ our team (05 §3.2)
+
+    /// <summary>
+    /// <c>OwnEntryAssigned{Auto}</c> for the slot <c>DriverInfo.DriverCarIdx</c> (PlayerCarIdx), once per timeline. Not
+    /// written while the slot is unknown or not yet registered in this timeline (tried again on later frames), nor for a
+    /// spectator or the pace car (05 §3.2, SC-20: the window asks the user instead). No allocation.
+    /// </summary>
+    private void WriteOwnEntryAuto(YamlSessionMeta meta, double t, int sessionNum, RaceEventBuffer events, in RaceEventSource source)
+    {
+        int i = meta.DriverCarIdx;
+        if ((uint)i >= MaxCars || _regIdentity[i] == 0) return;
+        if (!meta.DriversByIdx.TryGetValue(i, out var d) || d.CarIdx != i) return;
+        if (d.IsSpectator == 1 || d.CarIsPaceCar == 1) return;
+        Write(events, in source, RaceEventKind.OwnEntryAssigned, t, sessionNum, i, ValueOrigin.Computed, EventQuality.Inferred,
+            new OwnEntryAssignedPayload { Source = OwnEntrySource.Auto });
+        _ownAutoWritten = true;
     }
 
     // ------------------------------------------------------------------ flags
