@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using System.Diagnostics;
 using System.IO;
 using System.Text.RegularExpressions;
@@ -207,6 +208,105 @@ public class DiagnosticSectionTests
         Assert.Contains("## Race Control", report);
         Assert.Contains("Пространство и линия: запись ApexHUD · активна", report);
     }
+
+    // ------------------------------------------------------------------ privacy: race keys that hold a SubSessionId
+
+    // Synthetic values only (AGENTS.md §2): 8- and 9-digit ids no counter of the test reaches, made-up names.
+    private const long SubSession = 87_654_321;
+    private const long UserA = 712_345_678, UserB = 712_345_679;
+    private const long Team = 723_456_789;
+    private const int TrackId = 4_321;
+    private static readonly Guid RecordingGroup = new("0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0");
+    private static readonly Guid Timeline = new("1a2b3c4d-5e6f-7081-92a3-b4c5d6e7f809");
+
+    private sealed class StaticHistory(RaceHistoryState state) : IHistoryView
+    {
+        public RaceHistoryState Current => state;
+        public long Version => 1;
+        public event Action<long>? VersionChanged { add { } remove { } }
+    }
+
+    private static RaceHistoryState SyntheticRace(RaceKey key)
+    {
+        var driverA = new DriverIdentity(DriverKey.User(UserA), UserA, "Synthetic Pilot Qa", "QXA");
+        var driverB = new DriverIdentity(DriverKey.User(UserB), UserB, "Synthetic Pilot Qb", "QXB");
+        var entry = new EntryHistory(0, new EntryIdentity
+            {
+                Key = new EntryKey { CarIdx = 4 }, CarIdx = 4, TeamId = Team, TeamName = "Synthetic Squad Q", Driver = driverA,
+                CarName = "Synthetic Coupe Q", CarPath = "synthcoupeq", ClassName = "Synthetic Class Q",
+            }, EntryStatus.Running,
+            ImmutableList<LapRecord>.Empty, ImmutableList<PitVisit>.Empty, ImmutableList<StintRecord>.Empty,
+            ImmutableList<DriverSpell>.Empty, TireHistory.Empty, HistoryCoverage.Full);
+        var timeline = new TimelineInfo { TimelineId = Timeline, RaceKey = key, Status = TimelineStatus.Active };
+        return RaceHistoryState.Empty(timeline) with
+        {
+            LastSeq = 12_350,
+            Entries = ImmutableArray.Create(entry),
+            Drivers = ImmutableArray.Create(new DriverRecord(0, driverA, 0), new DriverRecord(1, driverB, 0)),
+            Gaps = ImmutableList.Create(new GapPeriod(GapReason.ChannelOverflow, 100, 101, 5000, 5100, 99, 1, 6000)),
+            Counters = new HistoryCounters(12_345, 0, 0),
+            Session = new RaceSessionRecord
+            {
+                Start = new SessionStartedPayload { SubSessionId = SubSession, TrackId = TrackId, IsTeamRace = true },
+                Names = new SessionDescriptor { TrackName = "Synthetic Ring Q", TrackConfig = "Synthetic Loop Q" },
+            },
+            Runtime = HistoryRuntimeStatus.Initial with { Recording = RecordingState.Recording, DurableSeq = 12_000 },
+        };
+    }
+
+    /// <summary>A number as a person would see it grouped: no-break space, space, comma (independent of the code under test).</summary>
+    internal static IEnumerable<string> GroupedForms(long n)
+    {
+        foreach (string sep in new[] { "\u00A0", " ", "," })
+            yield return n.ToString("#,0", new System.Globalization.NumberFormatInfo { NumberGroupSeparator = sep, NumberGroupSizes = [3] });
+    }
+
+    [Theory]
+    [InlineData(HistorySpace.Live, "live iRacing · активна")]
+    [InlineData(HistorySpace.FilePlayback, "запись ApexHUD · активна")]
+    [InlineData(HistorySpace.IracingReplay, "реплей iRacing · активна")]
+    public void A_race_key_with_a_SubSessionId_leaves_no_id_or_name_in_the_section(HistorySpace space, string expectedLine)
+    {
+        var key = space switch
+        {
+            HistorySpace.Live => RaceKey.LiveOnline(SubSession, 2),
+            HistorySpace.FilePlayback => RaceKey.FilePlayback(RecordingGroup, SubSession, 2),
+            _ => RaceKey.IracingReplay(SubSession, 2),
+        };
+        var state = SyntheticRace(key);
+        Assert.Equal(SubSession, state.Timeline.RaceKey.SubSessionId); // the key really holds the id
+
+        var d = RaceControlDiagnostics.WithViews(
+            new RaceControlDiagnostics { Collecting = true, WindowOpen = true, SessionsStarted = 1, RecordingRequested = HistoryRecordingMode.LiveRaces },
+            new StaticHistory(state), null);
+        var ctx = new DiagnosticContext { RaceControl = d };
+        var s = Section(ctx);
+        // The history did reach the section (hand-written literals)
+        Assert.Equal(expectedLine, s["Пространство и линия"]);
+        Assert.Equal("применено 12" + Nb + "345 · повторов пропущено 0 · неизвестных пропущено 0 · последний Seq 12" + Nb + "350", s["События"]);
+        Assert.Equal("переполнение канала 1 (потеряно событий 99) · скачков ExtractorSeq 0 · прочих 0", s["Разрывы истории"]);
+        Assert.Equal("пишется · подтверждено на диске до Seq 12" + Nb + "000", s["Журнал истории"]);
+
+        string report = DiagnosticReport.Build(ctx);
+        int start = report.IndexOf("## Race Control", StringComparison.Ordinal);
+        Assert.True(start >= 0);
+        int end = report.IndexOf("\n## ", start + 3, StringComparison.Ordinal);
+        string text = string.Join("\n", s.Select(r => r.Key + ": " + r.Value)) + "\n" + (end < 0 ? report[start..] : report[start..end]);
+
+        var secrets = new List<string>
+        {
+            "Synthetic", "QXA", "QXB", "synthcoupeq",
+            Timeline.ToString(), Timeline.ToString("N"), RecordingGroup.ToString(), RecordingGroup.ToString("N"),
+        };
+        foreach (long n in new long[] { SubSession, UserA, UserB, Team, TrackId })
+        {
+            secrets.Add(n.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            secrets.AddRange(GroupedForms(n));
+        }
+        foreach (string secret in secrets.Distinct())
+            Assert.DoesNotContain(secret, text, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotMatch(new Regex(@"\d{4,}"), text); // every number of the section is grouped: 4+ digits in a row = a raw id
+    }
 }
 
 /// <summary>
@@ -295,13 +395,34 @@ public class DiagnosticSectionHostTests
             }
             Assert.Contains(secrets, x => x.StartsWith("Sim Driver", StringComparison.Ordinal)); // the check has something to find
             Assert.Contains(secrets, x => x.StartsWith("Sim Team", StringComparison.Ordinal));
-            if (state.Timeline.RaceKey.SubSessionId > 0)
-                secrets.Add(state.Timeline.RaceKey.SubSessionId.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            // The race: its SubSessionId whatever the space of the key (the Simulation key holds none, the session record
+            // does: SC-21 reads "SubSessionID: 9001" from the simulator's SessionInfo, RaceSimulator.BuildYaml), the
+            // track, the scenario and the timeline id.
+            var session = state.Session;
+            Assert.NotNull(session);
+            Assert.Equal(9001, session!.Start.SubSessionId); // the check below has something to find
+            var numbers = new List<long> { 9001, session.Start.SubSessionId, state.Timeline.RaceKey.SubSessionId };
+            numbers.AddRange(state.Drivers.Select(dr => dr.Identity.UserId));
+            numbers.AddRange(state.Entries.Select(e => e.Identity.TeamId));
+            if (session.Names is { } names)
+            {
+                if (names.TrackName.Length >= 3) secrets.Add(names.TrackName);
+                if (names.TrackConfig.Length >= 3) secrets.Add(names.TrackConfig);
+            }
             if (state.Timeline.RaceKey.ScenarioId is { Length: > 0 } scenario) secrets.Add(scenario);
             secrets.Add(state.Timeline.TimelineId.ToString());
             secrets.Add(state.Timeline.TimelineId.ToString("N"));
+            var counters = CountersOf(d);
+            foreach (long n in numbers.Where(n => n >= 1000).Distinct())
+            {
+                secrets.Add(n.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                // Grouped forms ("9 001"): only when no counter of the section happens to have the same value
+                if (!counters.Contains(n)) secrets.AddRange(DiagnosticSectionTests.GroupedForms(n));
+            }
             foreach (string secret in secrets.Where(x => !string.IsNullOrWhiteSpace(x)).Distinct())
                 Assert.DoesNotContain(secret, text, StringComparison.OrdinalIgnoreCase);
+            // Every number of the section is grouped: a run of 4+ digits can only be a raw id
+            Assert.DoesNotMatch(new Regex(@"\d{4,}"), text);
             // Grouped digits of a 9-digit id would read "500 000 001"; no number that large appears in the section
             Assert.DoesNotMatch(new Regex(@"\b5[01]\d(?:[  ]?\d{3}){2}\b"), text);
 
@@ -319,6 +440,36 @@ public class DiagnosticSectionHostTests
             host.Dispose();
             try { Directory.Delete(dir, true); } catch (IOException) { }
         }
+    }
+
+    /// <summary>
+    /// The numbers the section prints by design (the rows of 01 §3.4, listed here by hand, not read from the record — a
+    /// field a mutation adds to the record must not land here): a counter may by chance equal an id, and then only the
+    /// raw form of that id is checked.
+    /// </summary>
+    private static HashSet<long> CountersOf(RaceControlDiagnostics d)
+    {
+        var found = new HashSet<long>
+        {
+            d.SessionsStarted, d.SessionsStopped, d.ComposeFaults, d.LastFrameSeq, d.DurableSeq, d.LastSeq, d.EventsTotal,
+            d.Counters.EventsApplied, d.Counters.DuplicatesSkipped, d.Counters.UnknownSkipped, d.Lines.Count,
+            d.OverflowGaps, unchecked((long)d.OverflowDropped), d.SeqJumpGaps, d.OtherGaps,
+            d.StrategyStarted, d.StrategyPublished, d.StrategyCancelled, d.StrategyFailed,
+        };
+        foreach (var l in d.Lines) { found.Add(l.Events); found.Add(l.Gaps); }
+        if (!double.IsNaN(d.EventsPerSecond)) { found.Add((long)Math.Floor(d.EventsPerSecond)); found.Add((long)Math.Round(d.EventsPerSecond)); }
+        if (d.Channel is { } ch)
+        {
+            found.Add(ch.Count); found.Add(ch.Capacity);
+            found.Add(unchecked((long)ch.DroppedTotal)); found.Add(unchecked((long)ch.PendingGap.Dropped));
+        }
+        if (d.Engine is { } e)
+        {
+            found.Add(e.Faults); found.Add(e.Restarts); found.Add(e.DiscardedOnFault); found.Add(e.CommandsNotApplied);
+            found.Add(e.FinalGapsUnplaced);
+            found.Add(e.Journal.LinesCreated); found.Add(e.Journal.LinesRestored); found.Add(e.Journal.WriteFailures);
+        }
+        return found;
     }
 
     private static void WaitFor(Func<bool> condition, string what, Action? step = null, double seconds = 30)

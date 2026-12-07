@@ -205,9 +205,20 @@ public sealed record RaceControlDiagnostics
             LastFrameSeq = host.LatestFrame?.FrameSeq ?? 0,
             Channel = channel?.State,
         };
-        if (host.History is HistoryEngine history) d = WithHistory(d, history, history.Current, history.Timelines);
-        else if (host.History is { } view) d = WithHistory(d, null, view.Current, ImmutableArray.Create(view.Current));
-        if (host.Strategy is StrategyEngine strategy)
+        return WithViews(d, host.History, host.Strategy);
+    }
+
+    /// <summary>
+    /// Adds what the published history and strategy views hold (the part of <see cref="From"/> after the host's own
+    /// counters). Only spaces, statuses, reasons and counters are copied: the race key (SubSessionId, RecordingGroupId,
+    /// ScenarioId), the session record, the identities and the timeline id are never read into the result. Tests drive it
+    /// with views of any space (a Live key with a SubSessionId) without a running host.
+    /// </summary>
+    internal static RaceControlDiagnostics WithViews(RaceControlDiagnostics d, IHistoryView? historyView, IStrategyView? strategyView)
+    {
+        if (historyView is HistoryEngine history) d = WithHistory(d, history, history.Current, history.Timelines);
+        else if (historyView is { } view) d = WithHistory(d, null, view.Current, ImmutableArray.Create(view.Current));
+        if (strategyView is StrategyEngine strategy)
         {
             d = d with
             {
@@ -219,7 +230,7 @@ public sealed record RaceControlDiagnostics
                 StrategyStale = strategy.Current?.IsStale ?? false,
             };
         }
-        else if (host.Strategy is { } sv)
+        else if (strategyView is { } sv)
             d = d with { HasStrategy = true, StrategyStale = sv.Current?.IsStale ?? false };
         return d;
     }
@@ -486,7 +497,8 @@ public static class DiagnosticReport
     /// The Race Control rows (01 §3.4): host, space and line, lines, events, events per second, channel losses, gaps,
     /// history thread, disk recording, strategy and its pass time, compositor, versions. Built from numbers and enums
     /// only — nothing here comes from SessionInfo or the user (no names, ids, keys or paths); <see cref="Rows"/> still
-    /// passes every value through <see cref="ScrubPaths"/>.
+    /// passes every value through <see cref="ScrubPaths"/>. Every number of 1 000 and more is grouped (<see cref="Count"/>,
+    /// <see cref="Decimal1"/>), so the section never holds a run of 4+ digits and a raw id would stand out (the tests check it).
     /// </summary>
     internal static List<(string Label, string Value)> RaceControlRows(RaceControlDiagnostics d)
     {
@@ -523,7 +535,7 @@ public static class DiagnosticReport
                 + $" · неизвестных пропущено {Count(d.Counters.UnknownSkipped)} · последний Seq {Count(d.LastSeq)}"));
             rows.Add(("Событий в секунду", double.IsNaN(d.EventsPerSecond)
                 ? "— (нужен второй замер)"
-                : d.EventsPerSecond.ToString("0.0", Inv) + $" (за {d.RateWindowSeconds.ToString("0.0", Inv)} с)"));
+                : Decimal1(d.EventsPerSecond) + $" (за {Decimal1(d.RateWindowSeconds)} с)"));
         }
 
         if (d.Channel is { } ch)
@@ -580,7 +592,10 @@ public static class DiagnosticReport
 
     private static string Percentiles(double p50, double p99) => double.IsNaN(p50) || double.IsNaN(p99)
         ? "не измеряется в этой версии"
-        : $"p50 {p50.ToString("0.0", Inv)} мс · p99 {p99.ToString("0.0", Inv)} мс";
+        : $"p50 {Decimal1(p50)} мс · p99 {Decimal1(p99)} мс";
+
+    /// <summary>One decimal, grouped like <see cref="Count"/>: no number of the Race Control section is a run of 4+ digits.</summary>
+    private static string Decimal1(double value) => value.ToString("#,0.0", Grouped);
 
     private static string CountU(ulong value) => value.ToString("#,0", Grouped);
 
