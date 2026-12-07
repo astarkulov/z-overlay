@@ -81,11 +81,26 @@ internal sealed class FakeSignal : ISdkDataSignal
     public bool IsDisposed;
     public int LastError => 6; // ERROR_INVALID_HANDLE
 
+    // Used only by the cancellation test (PERF-06-f1, DL-036). Left null, the blocking wait is exactly the old one.
+    /// <summary>Set just before a <see cref="BlockUntilCancelled"/> wait blocks: the reader is now in the long wait.</summary>
+    public ManualResetEventSlim? EnteredBlockingWait;
+    /// <summary>Ends a blocking wait from outside (test cleanup); that wait then reports Timeout unless the token is cancelled too.</summary>
+    public ManualResetEventSlim? ReleaseBlockingWait;
+    /// <summary>What the last blocking wait returned.</summary>
+    public SignalWaitResult? LastBlockingResult;
+
     public SignalWaitResult Wait(int timeoutMs, CancellationToken cancel)
     {
         Waits++;
         if (BlockUntilCancelled)
-            return cancel.WaitHandle.WaitOne(timeoutMs) ? SignalWaitResult.Cancelled : SignalWaitResult.Timeout;
+        {
+            EnteredBlockingWait?.Set();
+            bool cancelled = ReleaseBlockingWait == null
+                ? cancel.WaitHandle.WaitOne(timeoutMs)
+                : WaitHandle.WaitAny(new[] { cancel.WaitHandle, ReleaseBlockingWait.WaitHandle }, timeoutMs) == 0;
+            LastBlockingResult = cancelled ? SignalWaitResult.Cancelled : SignalWaitResult.Timeout;
+            return LastBlockingResult.Value;
+        }
         return Result;
     }
 
@@ -264,21 +279,82 @@ public class SdkReaderTests
         Assert.True(r.SignalOpens >= opensAfterConnect + 2, "event handle not reopened after repeated failures");
     }
 
+    /// <summary>
+    /// The token handed to ReadNext reaches the data wait, and cancelling it ends a 10 s wait at once.
+    /// Measured interval: from cts.Cancel() to the return of ReadNext on the reader thread, including the OS waking that
+    /// thread — not thread start-up and not thread-pool scheduling (PERF-06-f1, DL-036;
+    /// docs/race-control/results/sdk-reader-timing-investigation.md §9). The wait is the fake signal's: the real
+    /// WaitForMultipleObjects path and end-to-end frame read latency are not covered here.
+    /// </summary>
     [Fact]
-    public async Task Cancellation_ends_a_long_wait_immediately()
+    public void Cancellation_ends_a_long_wait_immediately()
     {
+        // Liveness only: the reader thread must reach the long wait. Under full CPU load a new thread was seen to need
+        // up to 2.6 s to get there (report §9), so the limit is well above that; it is not part of the measured interval.
+        const int ReadyLimitMs = 10_000;
+        const int EndLimitMs = 2000;   // liveness only: how long to wait for ReadNext after Cancel
+        const int JoinLimitMs = 10_000; // cleanup only; a thread exit can be starved like a thread start
         var r = new Rig();
         Assert.True(r.Reader.TryConnect());
-        r.Signal.BlockUntilCancelled = true;
-        using var cts = new CancellationTokenSource();
-        var sw = Stopwatch.StartNew();
-        var t = Task.Run(() => r.Reader.ReadNext(10_000, out _, cts.Token));
-        await Task.Delay(50);
-        cts.Cancel();
-        var done = await Task.WhenAny(t, Task.Delay(2000));
-        Assert.Same(t, done);
-        Assert.Equal(FrameReadResult.NoNewData, await t);
-        Assert.True(sw.ElapsedMilliseconds < 1500, $"took {sw.ElapsedMilliseconds} ms");
+        var sig = r.Signal;
+        var entered = new ManualResetEventSlim(false);
+        var release = new ManualResetEventSlim(false);
+        var finished = new ManualResetEventSlim(false);
+        var cts = new CancellationTokenSource();
+        sig.BlockUntilCancelled = true;
+        sig.EnteredBlockingWait = entered;
+        sig.ReleaseBlockingWait = release;
+
+        FrameReadResult result = FrameReadResult.NewFrame;
+        Exception? readerError = null;
+        long returnedAt = 0;
+        var reader = new Thread(() =>
+        {
+            try
+            {
+                result = r.Reader.ReadNext(10_000, out _, cts.Token);
+                returnedAt = Stopwatch.GetTimestamp();
+            }
+            catch (Exception ex) { readerError = ex; }
+            finally { finished.Set(); }
+        }) { IsBackground = true, Name = "SdkReaderTests cancellation reader" };
+
+        bool joined = false;
+        reader.Start();
+        try
+        {
+            // Ready = the fake wait has been entered; a ReadNext that returns without waiting fails here at once
+            int ready = WaitHandle.WaitAny(new[] { entered.WaitHandle, finished.WaitHandle }, ReadyLimitMs);
+            Assert.True(ready != WaitHandle.WaitTimeout, $"the reader did not enter the long wait within {ReadyLimitMs} ms");
+            Assert.True(entered.IsSet, $"ReadNext ended ({readerError?.Message ?? result.ToString()}) without entering the long wait");
+
+            long cancelAt = Stopwatch.GetTimestamp();
+            cts.Cancel();
+            bool ended = finished.Wait(EndLimitMs);
+            Assert.True(ended, $"ReadNext did not return within {EndLimitMs} ms of Cancel (limit 1500 ms); " +
+                               $"fake wait still blocked: {sig.LastBlockingResult == null} (true: the token did not reach the wait)");
+            Assert.Null(readerError);
+            Assert.Equal(FrameReadResult.NoNewData, result);
+            Assert.Equal(SignalWaitResult.Cancelled, sig.LastBlockingResult);
+            double ms = Stopwatch.GetElapsedTime(cancelAt, returnedAt).TotalMilliseconds;
+            Assert.True(ms < 1500, $"took {ms:0.0} ms from Cancel to the return of ReadNext");
+        }
+        finally
+        {
+            release.Set(); // ends the fake wait even if the token never reached it
+            cts.Cancel();
+            joined = reader.Join(JoinLimitMs);
+            if (joined)
+            {
+                // Only once the reader thread is gone: it uses all of these
+                r.Reader.Dispose();
+                entered.Dispose();
+                release.Dispose();
+                finished.Dispose();
+                cts.Dispose();
+            }
+        }
+        Assert.True(joined, $"the reader thread did not end within {JoinLimitMs} ms of cleanup");
     }
 
     [Fact]
