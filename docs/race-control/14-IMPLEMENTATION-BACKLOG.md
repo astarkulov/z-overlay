@@ -40,11 +40,12 @@
 | [MATH-02](#math-02) | Чистая позиция, алерты, поток стратегии | MATH | M3 | L | MATH-01, PIT-03, HIST-01, MATH-06, MATH-07, MATH-08 | — |
 | [UI-04](#ui-04) | Overview, Strategy, Teams, Events и Strategist | UI | M3 | L | UI-02, UI-03, VIZ-01 | — |
 | [HIST-06](#hist-06) | Журнал в потоке истории (MVP) | HIST | M3 | M | HIST-03, STOR-05 | — |
+| [QA-13](#qa-13) | Ранние снимки разделов UI-02, UI-03, VIZ-01 | QA | M3 | M | UI-02, UI-03, VIZ-01, TEL-03, HIST-03, INT-02 | — |
 | [INT-01](#int-01) | Хост, настройки, App, горячая клавиша | INT | M4 | L | TEL-03, TEL-04, HIST-02, HIST-03, MATH-02, INT-02, UI-01 | — |
 | [QA-04](#qa-04) | Сценарии MVP сквозь конвейер | QA | M4 | L | TEL-03, TEL-04, HIST-02, HIST-03, MATH-02, PIT-03, INT-02, QA-03 | — |
 | [UI-05](#ui-05) | Hub: вход в Race Control и оговорка | UI | M5 | S | INT-01, COMP-03 | — |
 | [INT-03](#int-03) | Диагностика Race Control | INT | M5 | S | INT-01 | — |
-| [QA-05](#qa-05) | Харнесс снимков Race Control | QA | M5 | M | INT-01, UI-04 | Q-04 |
+| [QA-05](#qa-05) | Харнесс снимков Race Control | QA | M5 | M | INT-01, UI-04, QA-13 | Q-04 |
 | [QA-07M](#qa-07m) | Мутации MVP | QA | M5 | M | TEL-03, TEL-04, HIST-02, HIST-03, MATH-02, PIT-03, INT-02, QA-04 | — |
 | [PERF-01](#perf-01) | Бюджеты MVP (класс A) | PERF | M5 | M | QA-04 | — |
 | [INT-08](#int-08) | Хост: явная запись и восстановление (MVP) | INT | M5 | M | INT-01, HIST-06 | — |
@@ -140,6 +141,7 @@ flowchart LR
     MATH_02["MATH-02 · L"]
     UI_04["UI-04 · L"]
     HIST_06["HIST-06 · M"]
+    QA_13["QA-13 · M"]
   end
   subgraph M4["M4"]
     INT_01["INT-01 · L"]
@@ -221,8 +223,15 @@ flowchart LR
   INT_01 --> UI_05
   COMP_03 --> UI_05
   INT_01 --> INT_03
+  UI_02 --> QA_13
+  UI_03 --> QA_13
+  VIZ_01 --> QA_13
+  TEL_03 --> QA_13
+  HIST_03 --> QA_13
+  INT_02 --> QA_13
   INT_01 --> QA_05
   UI_04 --> QA_05
+  QA_13 --> QA_05
   TEL_03 --> QA_07M
   TEL_04 --> QA_07M
   HIST_02 --> QA_07M
@@ -588,6 +597,7 @@ PitStateTracker пишет переходы визита в буфер кадр�
 - поправка E (10 §12): режимы плотности Compact/Comfortable/Large как наборы токенов размера; масштаб 80…200 % через LayoutTransform корня (Ctrl+= / Ctrl+− / Ctrl+0); UX-07 в каждом режиме; механизм сворачивания панелей и разворота панели на всю область в оболочке
 - доработка (DL-024, ветка rc/UI-01-f1): тесты окна не зависят от физических мониторов машины — отдельно чистые тесты геометрии (WindowPlacement и расчёт границ, литералы), тесты с подставными параметрами дисплеев (без реального окна или с проверкой только того, что не ограничивает Windows), и интеграционные тесты WPF/Windows на реальной конфигурации, ожидания которых выводятся из независимо прочитанных параметров дисплея, а не подгоняются под монитор разработчика; ни одно ожидание не ослаблено; окна не показываются
 - доработка 2 (DL-025, ветка rc/UI-01-f2): тест, который на любой машине ловит откат CurrentBounds() к чтению размеров HWND (подставной монитор больше виртуального экрана, сохранённые границы больше ограничения, F11 и Esc → TargetBounds равны сохранённым)
+- доработка 3 (DL-033, ветка rc/UI-01-f3, решение пользователя): Ctrl+Z и Ctrl+Y в любом месте окна Race Control направляются в стек отмены Pit Wall (UI-03), пока общего сервиса отмены нет; фокус в поле ввода текста — штатная отмена поля; тест на маршрутизацию без открытия окна поверх экрана
 
 <a id="int-02"></a>
 
@@ -706,7 +716,7 @@ PitStateTracker пишет переходы визита в буфер кадр�
 
 - **Входы:** [05 §5](05-SYSTEM-ARCHITECTURE.md), [01 §3.1](01-PHASE2-INTEGRATION.md), [01 §3.2](01-PHASE2-INTEGRATION.md), [07 §2.3](07-STRATEGY-MATHEMATICS.md), [07 §4.3](07-STRATEGY-MATHEMATICS.md)
 - **Создаёт:** `Core/RaceControl/Extraction/RaceEventExtractor.cs`, `Core/RaceControl/Extraction/LiveRaceSampleBuilder.cs`, `tests/ApexHUD.Tests/RaceControl/Extraction/ExtractionTests.cs`, `tests/ApexHUD.Tests/RaceControl/Extraction/LiveRaceSampleTests.cs`
-- **Меняет:** `Core/Telemetry/SnapshotBuilder.cs`
+- **Меняет:** `Core/Telemetry/SnapshotBuilder.cs`, `Core/Telemetry/TelemetryService.cs`
 - **Чужие файлы:** `tests/ApexHUD.Tests/RaceControl/Channel/RaceEventChannelTests.cs` (владелец TEL-01: DL-028, решение пользователя: одно утверждение Events_ClearedAtStartOfEveryBuild_IncludingDuplicateTick («0 событий после первого Build») противоречит цели TEL-03; инвариант «устаревшие черновики удаляются в начале каждого Build» сохраняется)
 - **Выходы:** события 05 §4.2 в SnapshotBuilder.Events, LiveRaceSample на тяжёлом такте
 - **Тесты:** T-EXT-01, T-EXT-05, T-EXT-06, T-EXT-07, T-EXT-08, SC-05, SC-07, SC-09, SC-11 (PipelineHarness)
@@ -722,7 +732,7 @@ PitStateTracker пишет переходы визита в буфер кадр�
 - HeavyIntervalFrames = 4 не меняется
 - переполнение буфера кадра → счётчик и TelemetryGapDetected{ChannelOverflow}
 - при EmitRaceEvents = false — поведение и аллокации как в v1.4.0
-- доработка r2 (DL-028, ветка rc/TEL-03-r2 от d67f6e7, решение пользователя): в Events_ClearedAtStartOfEveryBuild_IncludingDuplicateTick меняется только утверждение после первого Build — подложенный устаревший черновик (WatchlistChanged) отсутствует, а события TEL-03 этого кадра есть (RaceSessionStarted первым); утверждения дубликата тика и выключенного флага (Count == 0, OverflowCount == 0) не меняются; тест по-прежнему падает, если очистку в начале Build убрать (мутация обязательна); RaceSessionStarted несёт SubSessionId, TrackId и тип сессии в полезной нагрузке и SessionNum в заголовке — из журнала онлайн-ключ гонки и признаки достоверного совпадения 06 §14.5 восстанавливаются без RosterHash (тест); SC-11 — по уточнённому тексту 12 §4; полная независимая проверка TEL-03
+- доработка r2 (DL-028, ветка rc/TEL-03-r2 от d67f6e7, решение пользователя): в Events_ClearedAtStartOfEveryBuild_IncludingDuplicateTick меняется только утверждение после первого Build — подложенный устаревший черновик (WatchlistChanged) отсутствует, а события TEL-03 этого кадра есть (RaceSessionStarted первым); утверждения дубликата тика и выключенного флага (Count == 0, OverflowCount == 0) не меняются; тест по-прежнему падает, если очистку в начале Build убрать (мутация обязательна); RaceSessionStarted несёт SubSessionId, TrackId и тип сессии в полезной нагрузке и SessionNum в заголовке — из журнала онлайн-ключ гонки и признаки достоверного совпадения 06 §14.5 восстанавливаются без RosterHash (тест); SC-11 — по уточнённому тексту 12 §4; полная независимая проверка TEL-03; после слияния TEL-04 (DL-033, подтверждено пользователем): TelemetryService.BuilderLiveSample возвращает builder.LiveSample (до этого слот LiveSample в рабочем конвейере пуст), источник события проставляется до Build; тест через TelemetryService с симулятором, что LiveSample не пуст при EmitRaceEvents и пуст без него
 
 <a id="hist-02"></a>
 
@@ -981,7 +991,7 @@ PitStateTracker пишет переходы визита в буфер кадр�
 
 #### TEL-04. Интеграция TelemetryService
 
-`TEL` · размер M · зависит от: TEL-01 · параллельно с: MATH-02, UI-04, HIST-06
+`TEL` · размер M · зависит от: TEL-01 · параллельно с: MATH-02, UI-04, HIST-06, QA-13
 
 Сервис телеметрии передаёт события в канал и сам порождает события разрывов.
 
@@ -1004,7 +1014,7 @@ PitStateTracker пишет переходы визита в буфер кадр�
 
 #### MATH-02. Чистая позиция, алерты, поток стратегии
 
-`MATH` · размер L · зависит от: MATH-01, PIT-03, HIST-01, MATH-06, MATH-07, MATH-08 · параллельно с: TEL-04, UI-04, HIST-06
+`MATH` · размер L · зависит от: MATH-01, PIT-03, HIST-01, MATH-06, MATH-07, MATH-08 · параллельно с: TEL-04, UI-04, HIST-06, QA-13
 
 Базовая чистая позиция, алерты и поток ApexHUD-Strategy с ограниченной частотой.
 
@@ -1029,7 +1039,7 @@ PitStateTracker пишет переходы визита в буфер кадр�
 
 #### UI-04. Overview, Strategy, Teams, Events и Strategist
 
-`UI` · размер L · зависит от: UI-02, UI-03, VIZ-01 · параллельно с: TEL-04, MATH-02, HIST-06
+`UI` · размер L · зависит от: UI-02, UI-03, VIZ-01 · параллельно с: TEL-04, MATH-02, HIST-06, QA-13
 
 Разделы S-01, S-03 (база), S-05, S-10 и рабочее пространство Strategist из всех M-разделов.
 
@@ -1052,7 +1062,7 @@ PitStateTracker пишет переходы визита в буфер кадр�
 
 #### HIST-06. Журнал в потоке истории (MVP)
 
-`HIST` · размер M · зависит от: HIST-03, STOR-05 · параллельно с: TEL-04, MATH-02, UI-04
+`HIST` · размер M · зависит от: HIST-03, STOR-05 · параллельно с: TEL-04, MATH-02, UI-04, QA-13
 
 Поток истории пишет журнал при включённой записи и восстанавливает линию после перезапуска свёрткой журнала (поправка A).
 
@@ -1076,6 +1086,32 @@ PitStateTracker пишет переходы визита в буфер кадр�
 - без ошибочного объединения (DL-028): ключ онлайн-гонки при восстановлении собирается из журнала (SubSessionId и TrackId из RaceSessionStarted, SessionNum из заголовка), RosterHash для онлайн-гонки не нужен; тесты на необъединение: разные SubSessionId при одной трассе и одном времени; та же SubSessionId, другой SessionNum (квалификация и гонка); та же SubSessionId, другой тип сессии; рестарт сессии администратором (SessionTime назад); офлайн-сессия с тем же составом и трассой после перезапуска ApexHUD; офлайн внутри одного процесса — по полному ключу экстрактора (TrackId, RosterHash, время первого кадра); в каждом — сохранённая линия не изменена, события не попали в чужую линию
 - полнота журнала (DL-029, решение пользователя): манифест Closed — только после успешного финального Flush без диапазонов Failed; ошибка записи, нехватка места, сбой финального Flush или незавершённый Dispose → Incomplete с причиной (05 §7.5), не Closed; аварийное завершение (процесс убит) оставляет Active и при следующем старте идёт восстановление, а не чтение как полной; тесты на каждый случай с подставным журналом; корректное завершение журнала и полнота наблюдения независимы (DL-030): Closed может содержать явно записанные разрывы наблюдения, а Incomplete говорит только о журнале; если статус Incomplete не удалось записать из-за отказа диска, манифест остаётся прежним (Active), и следующий старт определяет состояние консервативно — по самому журналу (STOR-05-f1), восстанавливая доступные целые пакеты
 - согласование маршрутизатора HIST-03 с 06 §14.5 и DL-028 (DL-031; HIST-03 сделан от базы до этих решений): (а) закрытая линия Live — по другой гонке, по смене поколения источника, по сроку или пользователем — снова принимает события при достоверном совпадении идентичности, в том числе без перезапуска (A → B → A, Live → запись → Live), с разрывом SourceChanged; сейчас маршрутизатор принимает только восстановленную при старте линию; (б) офлайн (SubSessionId = 0): без RosterHash в событиях совпадение SessionNum + TrackId + неубывающий SessionTime недостаточно — продолжение только внутри одного поколения источника без промежуточного RaceSessionEnded или нового RaceSessionStarted, иначе новая линия; (в) ProcessRestart при принятии восстановленной линии пишет маршрутизатор (HIST-03), HIST-06 его только записывает в журнал — без второго события; (г) восстановление — до Start или до первого RaceSessionStarted Live (условие HIST-03), иначе отказ без слияния; тесты: A → B → A без перезапуска и через смену поколения, два офлайн-заезда на одной трассе подряд и через переподключение — без слияния
+
+<a id="qa-13"></a>
+
+#### QA-13. Ранние снимки разделов UI-02, UI-03, VIZ-01
+
+`QA` · размер M · зависит от: UI-02, UI-03, VIZ-01, TEL-03, HIST-03, INT-02 · параллельно с: TEL-04, MATH-02, UI-04, HIST-06
+
+Часть QA-05 раньше срока по решению пользователя (DL-033): --capture-scenarios <dir> --racecontrol-sections рисует настоящие WPF-разделы Live Timing, Pit Wall, стинты, карту и темп на данных симулятора через конвейер фазы 3 и сохраняет PNG для приёмки.
+
+- **Входы:** [12 §8](12-TEST-PLAN.md), [10 §8](10-UI-UX-SPECIFICATION.md), [10 §5](10-UI-UX-SPECIFICATION.md), [09 §5](09-DESIGN-SYSTEM.md), [01 §3.4](01-PHASE2-INTEGRATION.md)
+- **Создаёт:** `Core/Diagnostics/RaceControlCapture.cs`, `tests/ApexHUD.Tests/RaceControl/Visual/SectionCaptureTests.cs`
+- **Меняет:** `Core/Diagnostics/ScenarioScreenshots.cs`
+- **Выходы:** PNG разделов UI-02, UI-03, VIZ-01 по сценам 12 §8, список сцен и проверок
+- **Тесты:** SectionCaptureTests: сцены строятся без окна поверх экрана, обрезанный текст и выход за пределы раздела ловятся автоматически
+- **Критерии приёмки:** AC-UX-01, AC-UX-04, AC-UX-05, AC-UX-07
+- **Риски:** R-02
+
+Готово, когда:
+- ключ читается через Environment.GetCommandLineArgs(); App.xaml.cs не меняется
+- данные — только симулятор фазы 3 или локальные синтетические записи; поток кадров через SnapshotBuilder (EmitRaceEvents), канал, HistoryEngine и компоновщик INT-02, без подмены значений в видах; фиксированное время; данные пользователя и %AppData% не трогаются
+- разделы регистрируются в RaceControlWindow тем же API, что даст хост (SetSectionView, PitWallView.Register, RaceChartViews.Register); проводка хоста остаётся INT-01
+- разрешения 1920×1080, 2560×1440, 3840×2160 и плотности Compact, Comfortable, Large (09 §5); снимок рендерится в заданный размер без зависимости от монитора разработчика (окно Windows не растягивается сверх экрана, DL-024); масштаб 150 % — только если это возможно без смены системного DPI и без новых системных вызовов, иначе NOT RUN с причиной
+- состояния: данные есть, данных нет («—»/«?»), разрыв наблюдения, отметка Pending/Failed, развёрнутый график
+- автоматические проверки вёрстки — признаки, а не приёмка: «визуально верно» решает пользователь (AGENTS.md §5)
+- запуск харнесса — только когда iRacing не запущен (проверка процесса перед стартом, иначе отказ)
+- PNG не коммитятся
 
 ### Волна M4 — Хост и сквозные сценарии
 
@@ -1175,13 +1211,13 @@ Race Control работает внутри ApexHUD: хост потоков, н�
 
 #### QA-05. Харнесс снимков Race Control
 
-`QA` · размер M · зависит от: INT-01, UI-04 · параллельно с: UI-05, INT-03, QA-07M, PERF-01, INT-08, UI-09
+`QA` · размер M · зависит от: INT-01, UI-04, QA-13 · параллельно с: UI-05, INT-03, QA-07M, PERF-01, INT-08, UI-09
 
 --capture-scenarios <dir> --racecontrol рисует настоящее окно на данных симулятора и проверяет вёрстку автоматически.
 
 - **Входы:** [12 §8](12-TEST-PLAN.md), [10 §8](10-UI-UX-SPECIFICATION.md), [01 §3.4](01-PHASE2-INTEGRATION.md), [10 §12](10-UI-UX-SPECIFICATION.md)
-- **Создаёт:** `Core/Diagnostics/RaceControlCapture.cs`, `tests/ApexHUD.Tests/RaceControl/Visual/CaptureChecksTests.cs`
-- **Меняет:** `Core/Diagnostics/ScenarioScreenshots.cs`
+- **Создаёт:** `tests/ApexHUD.Tests/RaceControl/Visual/CaptureChecksTests.cs`
+- **Меняет:** `Core/Diagnostics/ScenarioScreenshots.cs`, `Core/Diagnostics/RaceControlCapture.cs`
 - **Выходы:** сцены 12 §8, режим замера стоимости снимка оверлеев с окном и без (для PERF-03)
 - **Тесты:** CaptureChecksTests: обрезанный текст, моноширинные цифры, элементы в пределах окна (контраст токенов — ThemeTokenTests в UI-01)
 - **Критерии приёмки:** AC-UX-01, AC-UX-04, AC-UX-05, AC-UX-07, AC-H-06, AC-UX-12
