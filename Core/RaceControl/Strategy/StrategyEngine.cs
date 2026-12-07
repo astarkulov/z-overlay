@@ -24,11 +24,12 @@ public sealed record StrategySettings
     /// </summary>
     public bool TimedRaceExtraLap { get; init; }
     /// <summary>
-    /// The reserve m of 07 §5.1, laps: the existing fuel margin setting (<c>FuelSafetyMarginLaps</c>, the
-    /// <see cref="FuelOptions.MarginLaps"/> FuelTracker uses for n_own). Default — that of <see cref="FuelOptions"/>.
-    /// Used by the fuel-save alert (DL-044); not a second reserve model.
+    /// The reserve m of 07 §5.1, laps: the existing fuel margin setting (<c>AppSettings.FuelSafetyMarginLaps</c>, the
+    /// <see cref="FuelOptions.MarginLaps"/> FuelTracker uses for n_own). The host passes that setting (INT-01); the default
+    /// is the one the telemetry pipeline gives FuelTracker (<see cref="BuildOptions.FuelMarginLaps"/>, the AppSettings
+    /// default). Used by the fuel-save alert (DL-044); not a second reserve model.
     /// </summary>
-    public double FuelMarginLaps { get; init; } = new FuelOptions().MarginLaps;
+    public double FuelMarginLaps { get; init; } = new BuildOptions().FuelMarginLaps;
     /// <summary>Debounce after a trigger (05 §8): 250 ms.</summary>
     public TimeSpan Debounce { get; init; } = TimeSpan.FromMilliseconds(250);
     /// <summary>A burst of triggers postpones the computation by at most this much (no starvation by a busy history).</summary>
@@ -49,11 +50,12 @@ public sealed record StrategyComputation
         new Dictionary<(int, int), StationaryVerdict>();
     public double SessionTime { get; init; } = double.NaN;
     /// <summary>
-    /// K_next of 07 §5.1 (DL-044): the first planned stop lap of the own car from the stop model (<see cref="StopsModel.ForRival"/>
-    /// over its own representative stints, П11 и); −1 when there is no reliable plan — no own representative stints
-    /// (a plan from other cars is not ours), the current stint start unobserved, the car on pit road or finished.
+    /// The next planned stop of the own car for 07 §5.1 (DL-044): K_next and its mark from the stop model
+    /// (<see cref="StopsModel.ForRival"/> over its own representative stints, П11 и, <see cref="PlannedStop.Of"/>);
+    /// <see cref="PlannedStop.None"/> when there is no reliable plan — no own representative stints (a plan from other
+    /// cars is not ours), the current stint start unobserved, the car on pit road or finished.
     /// </summary>
-    public int OwnPlannedStopLap { get; init; } = -1;
+    public PlannedStop OwnPlannedStop { get; init; } = PlannedStop.None;
     /// <summary>Progress of the own car the plan was made from; NaN unknown.</summary>
     public double OwnProgress { get; init; } = double.NaN;
     /// <summary>The own car is on pit road (open visit or the live pit-road flag).</summary>
@@ -231,7 +233,7 @@ public static class StrategyCalculator
         var stopsOf = new Dictionary<int, StopsEstimate>();
         var lossOf = new Dictionary<int, RangeCell>();
         var rhoOf = new Dictionary<int, RangeCell>();
-        int ownPlannedStop = -1;
+        var ownPlannedStop = PlannedStop.None;
         double ownProgress = double.NaN;
         bool ownOnPitRoad = false;
         foreach (var (classId, cd) in classes)
@@ -277,7 +279,7 @@ public static class StrategyCalculator
                         if (ownFuel && !ownOnPitRoad && !c.StartUnobserved)
                         {
                             var plan = StopsModel.ForRival(input, settings.Stops);
-                            if (plan.Basis == StopsBasis.OwnStints && plan.PlannedStopLaps.Count > 0) ownPlannedStop = plan.PlannedStopLaps[0];
+                            ownPlannedStop = PlannedStop.Of(plan, stopsProgress);
                         }
                     }
                     if (!ownFuel && c.StartUnobserved)
@@ -346,7 +348,7 @@ public static class StrategyCalculator
         return new StrategyComputation
         {
             Entries = entries.ToImmutableArray(), Verdicts = verdicts, SessionTime = live.SessionTime,
-            OwnPlannedStopLap = ownPlannedStop, OwnProgress = ownProgress, OwnOnPitRoad = ownOnPitRoad,
+            OwnPlannedStop = ownPlannedStop, OwnProgress = ownProgress, OwnOnPitRoad = ownOnPitRoad,
         };
     }
 
@@ -801,7 +803,7 @@ public sealed class StrategyEngine : IStrategyView, IDisposable
             PreviousOwn = prev is not null && own >= 0 ? prev.EntryAt(own) : null,
             Verdict = (entry, visit) => verdicts.TryGetValue((entry, visit), out var v) ? v : null,
             NetChangeRelatedSeq = related,
-            OwnPlannedStopLap = computation.OwnPlannedStopLap,
+            OwnPlannedStop = computation.OwnPlannedStop,
             OwnProgress = computation.OwnProgress,
             OwnOnPitRoad = computation.OwnOnPitRoad,
             FuelMarginLaps = settings.FuelMarginLaps,

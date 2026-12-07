@@ -40,16 +40,48 @@ public sealed record AlertContext
     /// <summary>Event behind the net-position change (the largest contribution of 07 §10), 0 when none.</summary>
     public long NetChangeRelatedSeq { get; init; }
     /// <summary>
-    /// K_next of 07 §5.1 (DL-044): the first lap of <see cref="StopsEstimate.PlannedStopLaps"/> of the own car from the
-    /// stop model, ≤ 0 when there is no reliable plan (<see cref="StrategyComputation.OwnPlannedStopLap"/>).
+    /// The next planned stop of the own car (07 §5.1, DL-044): K_next and its mark from the stop model,
+    /// <see cref="PlannedStop.None"/> when there is no reliable plan (<see cref="StrategyComputation.OwnPlannedStop"/>).
     /// </summary>
-    public int OwnPlannedStopLap { get; init; } = -1;
+    public PlannedStop OwnPlannedStop { get; init; } = PlannedStop.None;
     /// <summary>Progress_own (07 §2.1) the plan was made from; NaN unknown.</summary>
     public double OwnProgress { get; init; } = double.NaN;
     /// <summary>The own car is on pit road: the stop being made is the planned one, its fuel is changing (no alert).</summary>
     public bool OwnOnPitRoad { get; init; }
     /// <summary>The reserve m of 07 §5.1, laps: the existing fuel margin setting (<see cref="StrategySettings.FuelMarginLaps"/>).</summary>
     public double FuelMarginLaps { get; init; } = StrategySettings.Default.FuelMarginLaps;
+}
+
+/// <summary>
+/// The next planned stop of the own car for the fuel-save alert (07 §5.1, DL-044), from the existing stop model (П11 и)
+/// over the own representative stints:
+/// <list type="bullet">
+/// <item><see cref="Lap"/> — K_next, the first of <see cref="StopsEstimate.PlannedStopLaps"/>: the crossing the stop is
+/// shown at («пит на круге K»);</item>
+/// <item><see cref="Mark"/> — where the centre stint ends on the scale of P (07 §13, «Временная шкала стинта»):
+/// p_exit + Ŝ_mid' = P + f_mid, f_mid = Ŝ_mid' − min(a_hi, Ŝ_mid') — K_next before it is rounded up to a crossing.</item>
+/// </list>
+/// D is measured to <see cref="Mark"/>: fractions of a lap are not rounded (07 §13 П9). Stint lengths are counted in
+/// crossings and the exit is a fraction past the line, so the crossing K_next = ceil(Mark) lies up to one lap past
+/// the stop: D = K_next − P would add up to a lap of fuel the car does not have to carry (MATH-02-f1 review).
+/// </summary>
+public readonly record struct PlannedStop(int Lap, double Mark)
+{
+    public static PlannedStop None { get; } = new(-1, double.NaN);
+    public bool IsKnown => Lap > 0 && double.IsFinite(Mark);
+
+    /// <summary>
+    /// The planned stop of <paramref name="plan"/> at progress <paramref name="progress"/>; <see cref="None"/> unless the
+    /// plan is built from the car's own representative stints (a plan from other cars, П5, is not ours) and has a stop.
+    /// </summary>
+    public static PlannedStop Of(StopsEstimate plan, double progress)
+    {
+        if (plan.Basis != StopsBasis.OwnStints || plan.PlannedStopLaps.Count == 0 || !double.IsFinite(progress)) return None;
+        var cap = plan.StintCapacity;
+        if (!cap.IsKnown || !(cap.Mid > 0) || !double.IsFinite(plan.AgeHi)) return None;
+        double ageMid = Math.Min(plan.AgeHi, cap.Mid);   // П7: the age of the centre, as in n_mid and k_j
+        return new PlannedStop(plan.PlannedStopLaps[0], progress + Math.Max(0, cap.Mid - ageMid));
+    }
 }
 
 /// <summary>What the fuel saving of 07 §5.1 (DL-044) is measured to.</summary>
@@ -151,7 +183,7 @@ public sealed class AlertTracker
                 h.OwnEntryId ?? -1, fuel.LapsOnFuel);
             // 07 §5.1, DL-044: to the next planned stop, on the last stint to the finish; no reliable D → no alert.
             bool onPitRoad = ctx.OwnOnPitRoad || live.CarAt(live.PlayerCarIdx).OnPitRoad;
-            var save = Alerts.FuelSave(fuel, ctx.OwnProgress, ctx.OwnPlannedStopLap, ctx.FuelMarginLaps, onPitRoad);
+            var save = Alerts.FuelSave(fuel, ctx.OwnProgress, ctx.OwnPlannedStop, ctx.FuelMarginLaps, onPitRoad);
             Condition(AlertKind.FuelSaveNeeded, save.IsAlert, AlertSeverity.Warning, now, h.OwnEntryId ?? -1, save.SavePerLap,
                 save.Target == FuelSaveTarget.PlannedStop ? save.StopLap : double.NaN);
         }
@@ -356,7 +388,7 @@ public static class Alerts
     /// <c>FuelTracker</c> (<see cref="OwnFuelSample"/>), the reserve m of the fuel settings and K_next from the stop model
     /// (<see cref="StopsEstimate.PlannedStopLaps"/>): no second burn or reserve model.
     /// <code>
-    /// D = K_next − Progress_own   if n_own ≥ 1
+    /// D = K_next − Progress_own   if n_own ≥ 1   (K_next not rounded up to its crossing: PlannedStop.Mark, П9)
     /// D = L_rem                   if n_own = 0
     /// s = b − F_now / (D + m)
     /// </code>
@@ -364,7 +396,7 @@ public static class Alerts
     /// which also needs a known race end), no F_now or m, no planned stop while n_own ≥ 1, D ≤ 0 or not a number, or the
     /// car on pit road (the stop being made is the planned one: D = 0, and its fuel is changing).
     /// </summary>
-    public static FuelSaveEstimate FuelSave(in OwnFuelSample fuel, double progress, int plannedStopLap, double marginLaps, bool onPitRoad)
+    public static FuelSaveEstimate FuelSave(in OwnFuelSample fuel, double progress, PlannedStop plannedStop, double marginLaps, bool onPitRoad)
     {
         if (onPitRoad || !StopsModel.IsUsable(fuel)) return FuelSaveEstimate.None;
         double f = fuel.FuelLevelLiters;
@@ -374,10 +406,10 @@ public static class Alerts
         int lap = -1;
         if (fuel.PitStopsRemaining >= 1)
         {
-            if (plannedStopLap <= 0 || !double.IsFinite(progress)) return FuelSaveEstimate.None;
+            if (!plannedStop.IsKnown || !double.IsFinite(progress)) return FuelSaveEstimate.None;
             target = FuelSaveTarget.PlannedStop;
-            lap = plannedStopLap;
-            d = plannedStopLap - progress;
+            lap = plannedStop.Lap;
+            d = plannedStop.Mark - progress;
         }
         else
         {

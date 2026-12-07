@@ -439,7 +439,8 @@ public class StrategyEngineTests
     /// <summary>
     /// Calc with 30 laps left for the leader Q: K_fin of A = 50.5 + 0.5 + ceil((2920 − 50)/100) = 80, D = 29.5. A's own
     /// representative stints 20 and 22: Ŝ_mid = 21, age 50.5 − 40.05 = 10.45, n_mid = ceil((29.5 − 10.55)/21) = 1,
-    /// K_next = max(51, ceil(50.5 + 21 − 10.45)) = 62 (П11 и). A's fuel (FuelTracker): 1 stop left, b = 3.1, tank 85.
+    /// the centre stint ends at the mark 50.5 + 21 − 10.45 = 61.05, K_next = max(51, ceil(61.05)) = 62 (П11 и). A's fuel
+    /// (FuelTracker): 1 stop left, b = 3.1, tank 85.
     /// </summary>
     private static LiveRaceSample LongerRace(double fuel) => Calc.Live() with
     {
@@ -456,17 +457,21 @@ public class StrategyEngineTests
     public void Pass_gives_the_own_planned_stop_of_the_stop_model()
     {
         var r = StrategyCalculator.Compute(Calc.History(), LongerRace(40), StrategySettings.Default, default);
-        Assert.Equal(62, r.OwnPlannedStopLap);
+        Assert.Equal(62, r.OwnPlannedStop.Lap);
+        Assert.Equal(61.05, r.OwnPlannedStop.Mark, 9);
         Assert.Equal(50.5, r.OwnProgress, 9);
         Assert.False(r.OwnOnPitRoad);
         AssertExact(r.Entries[Calc.A]!.StopsRemaining, 1);   // n_own of FuelTracker, not the stint model
+        // m until the host passes the setting (INT-01): the default of AppSettings.FuelSafetyMarginLaps, 0.5 laps.
+        Assert.Equal(0.5, StrategySettings.Default.FuelMarginLaps, 9);
     }
 
     [Fact]
     [Trait("Test", "T-MATH-13")]
     public void Engine_alerts_the_saving_needed_to_reach_the_planned_stop()
     {
-        // D = 62 − 50.5 = 11.5, m = 1: with 35 l s = 3.1 − 35/12.5 = 0.3 l/lap — an alert; with 40 l s = −0.1 — none.
+        // D = 61.05 − 50.5 = 10.55, m = 1: with 32.34 l s = 3.1 − 32.34/11.55 = 0.3 l/lap — an alert; with 40 l
+        // s = 3.1 − 40/11.55 = −0.3632 — none.
         var settings = StrategySettings.Default with { FuelMarginLaps = 1 };
         var time = new FakeTime();
         var live = new FakeLiveView { Current = LongerRace(40) };
@@ -476,7 +481,7 @@ public class StrategyEngineTests
         engine.Step();
         Assert.DoesNotContain(engine.Current!.Alerts, a => a.Kind == AlertKind.FuelSaveNeeded);
 
-        live.Current = LongerRace(35) with { SessionTime = 5001 };
+        live.Current = LongerRace(32.34) with { SessionTime = 5001 };
         time.Advance(TimeSpan.FromSeconds(1));
         engine.Step();
         var save = Assert.Single(engine.Current!.Alerts, a => a.Kind == AlertKind.FuelSaveNeeded);
@@ -499,11 +504,11 @@ public class StrategyEngineTests
         };
         h = h with { Entries = h.Entries.SetItem(Calc.A, a) };
         var r = StrategyCalculator.Compute(h, LongerRace(5), StrategySettings.Default, default);
-        Assert.Equal(-1, r.OwnPlannedStopLap);
+        Assert.False(r.OwnPlannedStop.IsKnown);
         var alerts = new AlertTracker().Evaluate(new AlertContext
         {
             History = h, Live = LongerRace(5), Entries = r.Entries,
-            OwnPlannedStopLap = r.OwnPlannedStopLap, OwnProgress = r.OwnProgress, OwnOnPitRoad = r.OwnOnPitRoad, FuelMarginLaps = 1,
+            OwnPlannedStop = r.OwnPlannedStop, OwnProgress = r.OwnProgress, OwnOnPitRoad = r.OwnOnPitRoad, FuelMarginLaps = 1,
         });
         Assert.DoesNotContain(alerts, x => x.Kind == AlertKind.FuelSaveNeeded);
     }
@@ -517,7 +522,7 @@ public class StrategyEngineTests
         var r = StrategyCalculator.Compute(h, Calc.Live(gapB: 70, gapC: 40, cInPit: true) with { OwnFuel = LongerRace(5).OwnFuel },
             StrategySettings.Default, default);
         Assert.True(r.OwnOnPitRoad);
-        Assert.Equal(-1, r.OwnPlannedStopLap);
+        Assert.False(r.OwnPlannedStop.IsKnown);
     }
 
     // ================================================================== T-MATH-14: "почему изменилось" (07 §10)
