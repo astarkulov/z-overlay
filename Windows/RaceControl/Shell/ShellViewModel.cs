@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Runtime.CompilerServices;
 using ApexHUD.Core.RaceControl.Contracts;
 using ApexHUD.Core.Theme;
+using ApexHUD.Windows.RaceControl.Views.Recording;
 
 namespace ApexHUD.Windows.RaceControl.Shell;
 
@@ -21,7 +22,8 @@ public readonly record struct ShellAction(ShellActionKind Kind, WorkspaceId Work
 
 /// <summary>
 /// State of the Race Control shell (10 §2, §9, §12) without WPF elements: active workspace, active tabs, collapsed and
-/// maximized panels, density and UI scale, the latest <see cref="RaceControlFrame"/>. Runs on the UI thread.
+/// maximized panels, density and UI scale, the latest <see cref="RaceControlFrame"/> and the recording status of the
+/// status line (UI-09, <see cref="Recording"/>). Runs on the UI thread.
 /// Layout changes raise <see cref="LayoutChanged"/>; frames raise <see cref="FrameApplied"/> (never per telemetry tick:
 /// the composer publishes at 4 Hz, 05 §8).
 /// </summary>
@@ -40,8 +42,10 @@ public sealed class ShellViewModel : INotifyPropertyChanged
         WorkspaceId workspace = Workspaces.Default,
         DensityMode density = DensityMode.Comfortable,
         int uiScalePercent = UiScaleLimits.DefaultPercent,
-        IEnumerable<string>? collapsedPanels = null)
+        IEnumerable<string>? collapsedPanels = null,
+        HistoryRecordingMode historyRecording = HistoryRecordingMode.Off)
     {
+        Recording = new RecordingStatusViewModel(historyRecording);
         _workspace = Enum.IsDefined(workspace) ? workspace : Workspaces.Default;
         _density = Enum.IsDefined(density) ? density : DensityMode.Comfortable;
         _uiScalePercent = ClampScale(uiScalePercent);
@@ -297,6 +301,12 @@ public sealed class ShellViewModel : INotifyPropertyChanged
 
     public RaceControlFrame Frame => _frame;
 
+    /// <summary>
+    /// UI-09: recording status and switch of the window's status line (04 §10, 06 §14). Follows every applied frame;
+    /// the switch is wired to the command path by <see cref="RecordingStatusView.Install"/>. Off by default.
+    /// </summary>
+    public RecordingStatusViewModel Recording { get; }
+
     /// <summary>A race is known: live sample, history or rows. Otherwise the empty state "Нет гонки" (10 §10), no zeros.</summary>
     public bool HasRace { get; private set; }
 
@@ -328,6 +338,7 @@ public sealed class ShellViewModel : INotifyPropertyChanged
             StatusText = status;
             OnPropertyChanged(nameof(StatusText));
         }
+        Recording.ApplyFrame(_frame);
         OnPropertyChanged(nameof(Frame));
         FrameApplied?.Invoke(this, EventArgs.Empty);
     }
