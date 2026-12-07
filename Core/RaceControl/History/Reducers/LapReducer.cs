@@ -57,9 +57,12 @@ internal static class LapReducer
         if (previous >= 0 && previous != k - 1) flags |= LapFlags.AfterGap;
         if (FlagReducer.CautionDuring(s, lo, hi)) flags |= LapFlags.Caution;
         if (GapReducer.GapDuring(s, lo, hi)) flags |= LapFlags.AfterGap;
-        // Pit flags come only from the part of the window observed after the last gap inside it: a pit transition from
-        // before a gap belongs to a lap that was lost in it (06 §14.4: nothing in a gap is invented).
-        flags |= PitReducer.PitFlags(en, GapReducer.ObservedFrom(s, lo, hi), hi);
+        // Pit flags of the window. When laps were lost before this one, only the part observed after the last gap inside
+        // the window counts: a pit transition from before that gap may belong to a lap lost in it (06 §14.4: nothing in a
+        // gap is invented). When the previous lap was seen, the window is this lap whole and a pit entry seen before a
+        // short gap keeps its PitIn (HIST-01-f2).
+        bool previousLapSeen = previous == k - 1;
+        flags |= PitReducer.PitFlags(en, GapReducer.ObservedFrom(s, lo, hi, previousLapSeen), hi);
 
         bool clean = IsClean(p.Source, p.LapTime, flags);
         if (clean) flags |= LapFlags.Clean;

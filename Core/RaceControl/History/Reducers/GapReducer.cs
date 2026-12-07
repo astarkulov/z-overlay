@@ -3,20 +3,34 @@ using ApexHUD.Core.RaceControl.Contracts;
 namespace ApexHUD.Core.RaceControl.History.Reducers;
 
 /// <summary>
-/// History gaps and coverage (05 §6.1 <c>GapPeriod</c>, <c>HistoryCoverage</c>; 05 §7.4, §7.5).
+/// History gaps and coverage (05 §6.1 <c>GapPeriod</c>, <c>HistoryCoverage</c>; 05 §7.3, §7.4, §7.5).
+/// Three notions are kept apart (05 §7.3, DL-027): the observation gap is a fact (bounds and reason, always kept); the
+/// stint boundary is a decision of the reducers; whether the car was serviced in the gap stays unknown — no rule here
+/// claims that it was or that it was not.
 /// <list type="bullet">
 /// <item>Natural key (reason, from). Every gap is kept with its bounds, ExtractorSeq range and lost-event count.</item>
 /// <item><see cref="GapReason.LateJoin"/> (05 §3.3): the timeline began after the start. Every entry gets
 /// <see cref="CoverageFlags.PartialStart"/> (counts are "≥"), its base lap becomes unknown until
 /// <c>ResultsSnapshotObserved</c>; it is not counted as a coverage gap.</item>
 /// <item>Any other reason: entries present get <see cref="CoverageFlags.Gap"/>, <c>GapCount</c>+1 and the gap length;
-/// the stints it overlaps are marked.</item>
+/// the stints it overlaps are marked; a visit open at the gap start (the car was on pit road or in the box when the
+/// observation stopped) is marked <see cref="EventQuality.AfterGap"/>: what happened to it in the gap is unknown.</item>
 /// <item><see cref="GapReason.ProcessRestart"/> (06 §14.4) in addition splits what was open: visit and stint before the
 /// gap end with "end unknown", a <see cref="CoverageFlags.PartialStart"/> stint begins at the gap end.</item>
+/// <item>Any other reason (DL-025, DL-027), except <see cref="GapReason.SkippedUnknownEvents"/> (journal events this
+/// build cannot read — not a loss of observation): a car on the track at the gap start (open stint, no open visit) has
+/// its stint split the same way when the gap is not shorter than <see cref="MinLaneSeconds"/> — Λ_min, the shortest pit
+/// lane observed in the race, 60 s without one (a signed assumption) — or its length is unknown. The split is only a
+/// heuristic of the stint boundary: it creates no visit and is not a stop. A shorter gap only marks the stint
+/// (<see cref="CoverageFlags.Gap"/>); that is not a claim that there was no service. A car on pit road or in the box
+/// at a gap boundary is split by its visit at any gap length, never by the threshold (<see cref="PitReducer"/>).</item>
 /// </list>
 /// </summary>
 internal static class GapReducer
 {
+    /// <summary>Λ_min without an observed pit lane in the race (DL-025): a signed assumption, not a measurement.</summary>
+    public const double DefaultMinLaneSeconds = 60.0;
+
     public static RaceHistoryState? TelemetryGapDetected(RaceHistoryState s, in RaceEvent e)
     {
         var h = e.Header;
@@ -25,14 +39,19 @@ internal static class GapReducer
         for (int i = gaps.Count - 1; i >= 0; i--)
             if (gaps[i].Reason == p.Reason && ReducerCommon.SameTime(gaps[i].From, p.FromSessionTime)) return null;
 
+        // Λ_min from the visits folded before this gap (the fold order is the order of observation).
+        double minLane = MinLaneSeconds(s);
         s = s with
         {
             Gaps = gaps.Add(new GapPeriod(p.Reason, p.FromSessionTime, p.ToSessionTime, p.FromExtractorSeq, p.ToExtractorSeq,
                 p.Dropped, p.SourceGeneration, h.Seq)),
         };
 
-        // After the race end nothing is open any more: a restart then only marks the gap.
-        bool restart = p.Reason == GapReason.ProcessRestart && (s.Session is null || double.IsNaN(s.Session.EndedSessionTime));
+        // After the race end nothing is open any more: a gap then only marks.
+        bool raceOn = s.Session is null || double.IsNaN(s.Session.EndedSessionTime);
+        bool restart = p.Reason == GapReason.ProcessRestart && raceOn;
+        bool split = !restart && raceOn && p.Reason is not (GapReason.LateJoin or GapReason.SkippedUnknownEvents)
+            && IsLong(p.FromSessionTime, p.ToSessionTime, minLane);
         var entries = s.Entries;
         for (int i = 0; i < entries.Length; i++)
         {
@@ -40,10 +59,40 @@ internal static class GapReducer
             if (en.Status == EntryStatus.Left) continue;
             en = p.Reason == GapReason.LateJoin ? ApplyLateJoin(en) : ApplyGap(en, p.FromSessionTime, p.ToSessionTime);
             if (restart) en = ApplyRestart(en, p.ToSessionTime);
+            else if (split) en = ApplySplit(en, p.ToSessionTime);
             if (!ReferenceEquals(en, entries[i])) entries = entries.SetItem(i, en);
         }
         s = s with { Entries = entries };
         return ReducerCommon.Log(s, in h, -1, 0);
+    }
+
+    /// <summary>
+    /// Λ_min (DL-025, 07 §13 П11 а): the shortest pit lane Λ of a stop observed whole in the race so far — a completed
+    /// <see cref="VisitKind.Stop"/> of any entry whose entry and exit were both seen (no <see cref="EventQuality.AfterGap"/>
+    /// or <see cref="EventQuality.Partial"/>); <see cref="DefaultMinLaneSeconds"/> when there is none.
+    /// </summary>
+    public static double MinLaneSeconds(RaceHistoryState s)
+    {
+        double min = double.NaN;
+        foreach (var en in s.Entries)
+        {
+            foreach (var v in en.Visits)
+            {
+                if (v.Kind != VisitKind.Stop || v.End != VisitEnd.Completed) continue;
+                if ((v.Quality & (EventQuality.AfterGap | EventQuality.Partial)) != 0) continue;
+                double lane = v.LaneSeconds;
+                if (!double.IsFinite(lane) || lane <= 0) continue;
+                if (double.IsNaN(min) || lane < min) min = lane;
+            }
+        }
+        return double.IsNaN(min) ? DefaultMinLaneSeconds : min;
+    }
+
+    /// <summary>A gap not shorter than <paramref name="minLane"/>, or of unknown length (it could hide a stop).</summary>
+    public static bool IsLong(double from, double to, double minLane)
+    {
+        if (!double.IsFinite(from) || !double.IsFinite(to)) return true;
+        return to - from >= minLane;
     }
 
     /// <summary>True when the timeline started after the race start (a LateJoin gap was applied).</summary>
@@ -81,12 +130,35 @@ internal static class GapReducer
     }
 
     /// <summary>
-    /// Start of the observed part of the lap window (<paramref name="lo"/>, <paramref name="hi"/>]: the end of the
-    /// latest gap other than LateJoin that ended inside it, else <paramref name="lo"/>.
+    /// End of the gap (other than LateJoin, with a known end) that a pit transition at <paramref name="t"/> closes: the
+    /// extractor reported it <see cref="EventQuality.AfterGap"/> at the first moment after the gap (from &lt; t ≤ to), so
+    /// it happened somewhere in the gap and was not seen (PitStateTracker: "exit / entry in an update gap"). NaN when the
+    /// transition is not at a gap end.
     /// </summary>
-    public static double ObservedFrom(RaceHistoryState s, double lo, double hi)
+    public static double GapEndAt(RaceHistoryState s, EventQuality quality, double t)
     {
-        if (double.IsNaN(hi)) return lo;
+        if ((quality & EventQuality.AfterGap) == 0 || !double.IsFinite(t)) return double.NaN;
+        var gaps = s.Gaps;
+        for (int i = gaps.Count - 1; i >= 0; i--)
+        {
+            var g = gaps[i];
+            if (g.Reason == GapReason.LateJoin || !double.IsFinite(g.To)) continue;
+            if ((double.IsNaN(g.From) || g.From < t) && t <= g.To) return g.To;
+        }
+        return double.NaN;
+    }
+
+    /// <summary>
+    /// Start of the part of the lap window (<paramref name="lo"/>, <paramref name="hi"/>] whose pit transitions belong to
+    /// this lap. When the lap before this one is known (<paramref name="previousLapSeen"/>: seen, or the coverage base) and
+    /// <paramref name="lo"/> is known, the whole window is this lap, gaps or not: no lap crossing was lost in it, so a pit
+    /// entry seen before a short gap keeps its lap's PitIn (HIST-01-f2).
+    /// Otherwise laps were lost or the base is unknown: a transition before the latest gap other than LateJoin that
+    /// ended inside the window may belong to a lap lost in it (06 §14.4), so only the part after that gap counts.
+    /// </summary>
+    public static double ObservedFrom(RaceHistoryState s, double lo, double hi, bool previousLapSeen)
+    {
+        if (double.IsNaN(hi) || (previousLapSeen && !double.IsNaN(lo))) return lo;
         double from = lo;
         foreach (var g in s.Gaps)
         {
@@ -123,6 +195,7 @@ internal static class GapReducer
                 GapSeconds = cov.GapSeconds + length,
             },
         };
+        en = PitReducer.MarkOpenVisitAfterGap(en);
         return StintReducer.MarkGap(en, from, to);
     }
 
@@ -142,6 +215,21 @@ internal static class GapReducer
         en = PitReducer.CloseOpenVisitUnknown(en);
         en = StintReducer.CloseUnknown(en);
         if (en.Status == EntryStatus.InPit) en = en with { Status = EntryStatus.Unknown };
+        return StintReducer.Open(en, 0, to, -1, CoverageFlags.PartialStart);
+    }
+
+    /// <summary>
+    /// A long gap of another reason (DL-025) with the car on the track at its start: the stint before ends with "end
+    /// unknown" and a <see cref="CoverageFlags.PartialStart"/> stint without a start visit begins at the gap end, as
+    /// after a restart. Nothing else changes: the extractor kept running, so no visit is closed or created and the
+    /// status stays. A car in the pits at the gap start (open visit, no open stint) is not split here: its visit divides
+    /// the stint (05 §7.3).
+    /// </summary>
+    private static EntryHistory ApplySplit(EntryHistory en, double to)
+    {
+        if (double.IsFinite(en.FirstSeenSessionTime) && double.IsFinite(to) && en.FirstSeenSessionTime >= to) return en;
+        if (StintReducer.OpenIndex(en) < 0 || PitReducer.OpenVisitIndex(en) >= 0) return en;
+        en = StintReducer.CloseUnknown(en);
         return StintReducer.Open(en, 0, to, -1, CoverageFlags.PartialStart);
     }
 }

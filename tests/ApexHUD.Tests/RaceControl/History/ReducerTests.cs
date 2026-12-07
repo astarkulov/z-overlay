@@ -637,6 +637,354 @@ public class ReducerTests
         Assert.Equal(2, st.Laps);
     }
 
+    // ================================================================ HIST-01-f2: gap, stint boundary, service (05 §7.3, DL-025, DL-027)
+
+    private const EventQuality EntryMissed = EventQuality.AfterGap | EventQuality.Partial;
+
+    /// <summary>
+    /// Team A (slot 3) laps 1..10 at 100·k, no visit. Team B (slot 5) laps 1..10 at 100·k + 2; with
+    /// <paramref name="observedStop"/> B makes one stop seen whole after lap 5: entry 520, stall 525–535, exit 545, so
+    /// Λ = 545 − 520 = 25 s is the shortest pit lane of the race (Λ_min = 25 s, as in SC-27); without it Λ_min is the
+    /// 60 s assumption.
+    /// </summary>
+    private static Script GapRace(bool observedStop = true)
+    {
+        var s = new Script();
+        s.Register(Script.TeamA, 0);
+        s.Register(Script.TeamB, 0);
+        for (int k = 1; k <= 10; k++)
+        {
+            s.Lap(3, k, 100 * k, 100);
+            s.Lap(5, k, 100 * k + 2, 100);
+            if (!observedStop || k != 5) continue;
+            s.PitIn(5, 1, 520, 6);
+            s.StallIn(5, 1, 525, 6);
+            s.StallOut(5, 1, 535, 6, 10);
+            s.PitOut(5, 1, 545, 6);
+            s.PitDone(5, 1, 520, 525, 535, 545, 6, 6);
+        }
+        return s;
+    }
+
+    /// <summary>Visits counted as stops across the race: never more than the stops observed (B's one).</summary>
+    private static int Stops(RaceHistoryState st) => st.Entries.Sum(e => e.Visits.Count(v => v.Kind == VisitKind.Stop));
+
+    private static void AssertStint(StintRecord st, int number, int startVisit, double startTime, int startLap, int endVisit,
+        double endTime, int endLap, CoverageFlags coverage, int laps)
+    {
+        Assert.Equal((number, startVisit, startTime, startLap), (st.StintNumber, st.StartVisit, st.StartTime, st.StartLap));
+        Assert.Equal((endVisit, endTime, endLap), (st.EndVisit, st.EndTime, st.EndLap));
+        Assert.Equal((coverage, laps), (st.Coverage, st.Laps));
+    }
+
+    [Fact]
+    public void Gap_race_lambda_min_is_the_shortest_observed_lane_or_the_60_s_assumption()
+    {
+        Assert.Equal(25.0, GapReducer.MinLaneSeconds(GapRace().Fold()));
+        Assert.Equal(60.0, GapReducer.MinLaneSeconds(GapRace(observedStop: false).Fold()));
+        Assert.Equal(60.0, GapReducer.DefaultMinLaneSeconds);
+    }
+
+    [Fact]
+    [Trait("Test", "SC-27")]
+    public void F2_1_car_in_the_box_short_gap_then_on_track_is_a_visit_with_unknown_end_that_splits_the_stint()
+    {
+        // A stands in the box when the telemetry is lost for 20 s (< Λ_min = 25 s); after it A is on the track.
+        var s = GapRace();
+        s.PitIn(3, 1, 1020, 11);
+        s.StallIn(3, 1, 1030, 11);
+        s.Gap(GapReason.SourceLost, 1040, 1060);
+        s.StallOut(3, 1, 1040, 11, 10, EventQuality.AfterGap);
+        s.PitOut(3, 1, 1060, 11, EventQuality.AfterGap);   // exit found at the first frame after the gap
+        s.PitDone(3, 1, 1020, 1030, 1040, 1060, 11, 11, VisitKind.Unknown, EventQuality.AfterGap);
+        s.Lap(3, 11, 1100, 100);
+        s.Lap(3, 12, 1200, 100);
+        var st = s.Fold();
+        var a = st.Entries[0];
+
+        var v = Assert.Single(a.Visits);
+        Assert.Equal((1, VisitKind.Unknown, VisitEnd.Completed), (v.VisitNumber, v.Kind, v.End));
+        Assert.Equal(EventQuality.AfterGap | EventQuality.Partial, v.Quality);   // unknown end: the exit is somewhere in 1040–1060
+        Assert.Equal((1020.0, 1060.0), (v.EntryTime, v.ExitTime));
+        Assert.True(double.IsNaN(v.LaneSeconds));                                   // no Λ across a gap
+
+        Assert.Equal(2, a.Stints.Count);                                            // the visit splits the stint, at any gap length
+        AssertStint(a.Stints[0], 1, 0, 0, 0, 1, 1020, 11, CoverageFlags.Full, 10);
+        AssertStint(a.Stints[1], 2, 1, 1060, 11, 0, double.NaN, -1, CoverageFlags.PartialStart, 2);
+        Assert.True(RaceReducer.IsOpen(a.Stints[1]));
+
+        Assert.Equal(Enumerable.Range(1, 12), a.Laps.Select(l => l.LapNumber));   // no lap invented
+        Assert.Equal(LapFlags.PitIn | LapFlags.PitOut | LapFlags.AfterGap, a.Laps[10].Flags);
+        Assert.Equal(1, Stops(st));                                                 // B's only
+        Assert.Equal(EntryStatus.Running, a.Status);
+    }
+
+    [Fact]
+    [Trait("Test", "SC-27")]
+    public void F2_1_car_in_the_box_long_gap_is_split_by_the_visit_not_by_the_gap()
+    {
+        // 150 s ≥ Λ_min, but A is in the box at the gap start: the threshold does not apply (07 П11 з1).
+        var s = GapRace();
+        s.PitIn(3, 1, 1020, 11);
+        s.StallIn(3, 1, 1030, 11);
+        s.Gap(GapReason.SourceLost, 1040, 1190);
+        s.PitOut(3, 1, 1190, 11, EventQuality.AfterGap);
+        s.PitDone(3, 1, 1020, 1030, 1040, 1190, 11, 11, VisitKind.Unknown, EventQuality.AfterGap);
+        s.Lap(3, 11, 1250, 100);
+        s.Lap(5, 12, 1202, 100);                                                    // B: lap 11 (1102) lost in the gap
+        var st = s.Fold();
+        var a = st.Entries[0];
+        var b = st.Entries[1];
+
+        Assert.Single(a.Visits);
+        Assert.Equal(EventQuality.AfterGap | EventQuality.Partial, a.Visits[0].Quality);
+        Assert.Equal(2, a.Stints.Count);
+        AssertStint(a.Stints[0], 1, 0, 0, 0, 1, 1020, 11, CoverageFlags.Full, 10);
+        AssertStint(a.Stints[1], 2, 1, 1190, 11, 0, double.NaN, -1, CoverageFlags.PartialStart, 1);
+
+        // B was on the track at both boundaries: the long gap splits its stint after the stop, without a visit.
+        Assert.Single(b.Visits);
+        Assert.Equal(3, b.Stints.Count);
+        AssertStint(b.Stints[1], 2, 1, 545, 6, 0, double.NaN, -1, CoverageFlags.Gap | CoverageFlags.PartialEnd, 5);
+        AssertStint(b.Stints[2], 3, 0, 1190, 11, 0, double.NaN, -1, CoverageFlags.PartialStart, 1);
+        Assert.Equal(1, Stops(st));
+    }
+
+    [Fact]
+    [Trait("Test", "SC-27")]
+    public void F2_2_pit_entry_seen_short_gap_then_on_track_keeps_the_in_lap_and_ends_the_visit_unknown()
+    {
+        var s = GapRace();
+        s.PitIn(3, 1, 1030, 11);                                                    // entry seen before the gap
+        s.Gap(GapReason.Reconnect, 1035, 1055);
+        s.PitOut(3, 1, 1055, 11, EventQuality.AfterGap);
+        s.PitDone(3, 1, 1030, double.NaN, double.NaN, 1055, 11, 11, VisitKind.Unknown, EventQuality.AfterGap);
+        s.Lap(3, 11, 1100, 100);
+        s.Lap(3, 12, 1200, 100);
+        var st = s.Fold();
+        var a = st.Entries[0];
+
+        var v = Assert.Single(a.Visits);
+        Assert.Equal((VisitKind.Unknown, VisitEnd.Completed), (v.Kind, v.End));
+        Assert.Equal(EventQuality.AfterGap | EventQuality.Partial, v.Quality);
+        Assert.Equal((1030.0, 1055.0), (v.EntryTime, v.ExitTime));
+        Assert.True(double.IsNaN(v.LaneSeconds));
+        Assert.Equal(2, a.Stints.Count);
+        AssertStint(a.Stints[0], 1, 0, 0, 0, 1, 1030, 11, CoverageFlags.Full, 10);
+        AssertStint(a.Stints[1], 2, 1, 1055, 11, 0, double.NaN, -1, CoverageFlags.PartialStart, 2);
+        // Lap 10 was seen, so the window 1000–1100 is lap 11 whole: the entry at 1030 before the gap keeps its PitIn.
+        Assert.Equal(LapFlags.PitIn | LapFlags.PitOut | LapFlags.AfterGap, a.Laps[10].Flags);
+        Assert.Equal(Enumerable.Range(1, 12), a.Laps.Select(l => l.LapNumber));
+        Assert.Equal(1, Stops(st));
+    }
+
+    [Fact]
+    public void Pit_lane_on_both_sides_of_a_short_gap_keeps_the_seen_exit_and_drops_only_the_lane_time()
+    {
+        var s = GapRace();
+        s.PitIn(3, 1, 1030, 11);
+        s.Gap(GapReason.SourceStale, 1035, 1045);
+        s.PitOut(3, 1, 1060, 11, EventQuality.AfterGap);                           // still in the lane after the gap, exit seen
+        s.PitDone(3, 1, 1030, double.NaN, double.NaN, 1060, 11, 11, VisitKind.DriveThrough, EventQuality.AfterGap);
+        s.Lap(3, 11, 1100, 100);
+        var st = s.Fold();
+        var a = st.Entries[0];
+
+        var v = Assert.Single(a.Visits);
+        Assert.Equal(EventQuality.AfterGap, v.Quality);                             // a gap inside, entry and exit seen
+        Assert.Equal((1030.0, 1060.0), (v.EntryTime, v.ExitTime));
+        Assert.True(double.IsNaN(v.LaneSeconds));
+        AssertStint(a.Stints[1], 2, 1, 1060, 11, 0, double.NaN, -1, CoverageFlags.Full, 1);
+        Assert.Equal(LapFlags.PitIn | LapFlags.PitOut | LapFlags.AfterGap, a.Laps[10].Flags);
+        Assert.Equal(25.0, GapReducer.MinLaneSeconds(st));                         // 30 s across a gap is not a Λ
+    }
+
+    [Fact]
+    [Trait("Test", "SC-27")]
+    public void F2_3_on_track_short_gap_then_on_pit_road_is_a_visit_with_unknown_start_that_splits_the_stint()
+    {
+        var s = GapRace();
+        s.Gap(GapReason.SourceLost, 1040, 1060);
+        s.PitIn(3, 1, 1060, 11, EntryMissed);                                       // found on pit road after the gap
+        s.StallIn(3, 1, 1070, 11, EntryMissed);
+        s.StallOut(3, 1, 1085, 11, 15, EntryMissed);
+        s.PitOut(3, 1, 1095, 11, EntryMissed);
+        s.PitDone(3, 1, 1060, 1070, 1085, 1095, 11, 11, VisitKind.Unknown, EntryMissed);
+        s.Lap(3, 11, 1100, 100);
+        s.Lap(3, 12, 1200, 100);
+        var st = s.Fold();
+        var a = st.Entries[0];
+
+        var v = Assert.Single(a.Visits);
+        Assert.Equal((VisitKind.Unknown, VisitEnd.Completed), (v.Kind, v.End));
+        Assert.Equal(EventQuality.AfterGap | EventQuality.Partial, v.Quality);   // unknown start: the entry is in 1040–1060
+        Assert.Equal((1060.0, 1095.0), (v.EntryTime, v.ExitTime));                  // first seen in the pits, exit seen
+        Assert.True(double.IsNaN(v.LaneSeconds));
+        Assert.Equal(2, a.Stints.Count);
+        AssertStint(a.Stints[0], 1, 0, 0, 0, 1, double.NaN, -1, CoverageFlags.Gap | CoverageFlags.PartialEnd, 10);
+        AssertStint(a.Stints[1], 2, 1, 1095, 11, 0, double.NaN, -1, CoverageFlags.Full, 2);
+        Assert.Equal(LapFlags.PitIn | LapFlags.PitOut | LapFlags.AfterGap, a.Laps[10].Flags);
+        Assert.Equal(Enumerable.Range(1, 12), a.Laps.Select(l => l.LapNumber));
+        Assert.Equal(1, Stops(st));
+    }
+
+    [Fact]
+    [Trait("Test", "SC-27")]
+    public void F2_3_on_track_long_gap_then_on_pit_road_is_split_by_the_visit_only()
+    {
+        // 50 s ≥ Λ_min splits A's stint at the gap end; then A turns out to be on pit road there: the visit is the
+        // boundary, the empty stint the gap opened is dropped (no stint without laps between the gap and the visit).
+        var s = GapRace();
+        s.Gap(GapReason.SourceLost, 1010, 1060);
+        s.PitIn(3, 1, 1060, 11, EntryMissed);
+        s.PitOut(3, 1, 1095, 11, EntryMissed);
+        s.PitDone(3, 1, 1060, double.NaN, double.NaN, 1095, 11, 11, VisitKind.Unknown, EntryMissed);
+        s.Lap(3, 11, 1100, 100);
+        s.Lap(5, 11, 1102, 100);
+        var st = s.Fold();
+        var a = st.Entries[0];
+        var b = st.Entries[1];
+
+        Assert.Single(a.Visits);
+        Assert.Equal(2, a.Stints.Count);
+        AssertStint(a.Stints[0], 1, 0, 0, 0, 1, double.NaN, -1, CoverageFlags.Gap | CoverageFlags.PartialEnd, 10);
+        AssertStint(a.Stints[1], 2, 1, 1095, 11, 0, double.NaN, -1, CoverageFlags.Full, 1);
+        // B on the track at both boundaries: split by the gap.
+        Assert.Equal(3, b.Stints.Count);
+        AssertStint(b.Stints[2], 3, 0, 1060, 10, 0, double.NaN, -1, CoverageFlags.PartialStart, 1);
+        Assert.Equal(1, Stops(st));
+    }
+
+    [Fact]
+    [Trait("Test", "SC-27")]
+    public void F2_4_short_gap_on_track_on_both_sides_marks_the_stint_and_creates_nothing()
+    {
+        var s = GapRace();
+        s.Gap(GapReason.SourceLost, 1040, 1060);                                    // 20 s < Λ_min = 25 s
+        s.Lap(3, 11, 1100, 100);
+        s.Lap(3, 12, 1200, 100);
+        var st = s.Fold();
+        var a = st.Entries[0];
+
+        Assert.Empty(a.Visits);
+        var stint = Assert.Single(a.Stints);
+        AssertStint(stint, 1, 0, 0, 0, 0, double.NaN, -1, CoverageFlags.Gap, 12);
+        Assert.True(RaceReducer.IsOpen(stint));
+        Assert.Equal(LapFlags.AfterGap, a.Laps[10].Flags);                         // not an in-lap, not clean
+        Assert.Equal((CoverageFlags.Gap, 1, 20.0), (a.Coverage.Flags, a.Coverage.GapCount, a.Coverage.GapSeconds));
+        Assert.Equal(1, Stops(st));
+    }
+
+    [Fact]
+    [Trait("Test", "SC-27")]
+    public void F2_5_long_gap_on_track_on_both_sides_splits_the_stint_without_a_visit()
+    {
+        var s = GapRace();
+        s.Gap(GapReason.SourceLost, 1040, 1190);                                    // 150 s ≥ Λ_min = 25 s (SC-27 Z)
+        s.Lap(3, 12, 1200, 100);                                                    // lap 11 (1100) lost in the gap
+        var st = s.Fold();
+        var a = st.Entries[0];
+
+        Assert.Empty(a.Visits);
+        Assert.Equal(2, a.Stints.Count);
+        AssertStint(a.Stints[0], 1, 0, 0, 0, 0, double.NaN, -1, CoverageFlags.Gap | CoverageFlags.PartialEnd, 10);
+        AssertStint(a.Stints[1], 2, 0, 1190, 11, 0, double.NaN, -1, CoverageFlags.PartialStart, 1);
+        Assert.False(RaceReducer.IsOpen(a.Stints[0]));
+        Assert.True(RaceReducer.IsOpen(a.Stints[1]));
+        Assert.Equal(new[] { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12 }, a.Laps.Select(l => l.LapNumber));
+        Assert.Equal(LapFlags.AfterGap, a.Laps[^1].Flags);
+        Assert.Equal(2, a.Laps[^1].StintNumber);
+        Assert.Equal(EntryStatus.Running, a.Status);
+        Assert.Equal(1, Stops(st));                                                 // the split is not a stop
+        Assert.Single(st.Entries[1].Visits);
+    }
+
+    [Fact]
+    [Trait("Test", "SC-27")]
+    public void F2_6_the_boundary_is_the_observed_lambda_min_not_the_60_s_assumption()
+    {
+        // The same 40 s gap on the track: shorter than the 60 s assumption, not shorter than the observed 25 s.
+        var assumed = GapRace(observedStop: false);
+        assumed.Gap(GapReason.Reconnect, 1040, 1080);
+        assumed.Lap(3, 11, 1100, 100);
+        var observed = GapRace();
+        observed.Gap(GapReason.Reconnect, 1040, 1080);
+        observed.Lap(3, 11, 1100, 100);
+
+        var notSplit = assumed.Fold();
+        var split = observed.Fold();
+        AssertStint(Assert.Single(notSplit.Entries[0].Stints), 1, 0, 0, 0, 0, double.NaN, -1, CoverageFlags.Gap, 11);
+        Assert.Equal(2, split.Entries[0].Stints.Count);
+        AssertStint(split.Entries[0].Stints[1], 2, 0, 1080, 10, 0, double.NaN, -1, CoverageFlags.PartialStart, 1);
+        Assert.Equal((0, 1), (Stops(notSplit), Stops(split)));
+        Assert.Empty(split.Entries[0].Visits);
+    }
+
+    [Theory]
+    [InlineData(1065.0, 2)]    // 25 s = Λ_min: "not shorter" splits
+    [InlineData(1064.5, 1)]    // 24.5 s: shorter, only marked
+    public void F2_6_a_gap_exactly_lambda_min_long_splits(double to, int stints)
+    {
+        var s = GapRace();
+        s.Gap(GapReason.SourceLost, 1040, to);
+        s.Lap(3, 11, 1100, 100);
+        Assert.Equal(stints, s.Fold().Entries[0].Stints.Count);
+    }
+
+    [Fact]
+    public void Gap_of_unknown_length_splits_and_skipped_unknown_events_only_mark()
+    {
+        var unknown = GapRace();
+        unknown.Gap(GapReason.SourceChanged, 1040, double.NaN);                     // could hide a stop
+        var a = unknown.Fold().Entries[0];
+        Assert.Equal(2, a.Stints.Count);
+        Assert.Equal((0, CoverageFlags.PartialStart), (a.Stints[1].StartVisit, a.Stints[1].Coverage));
+        Assert.True(double.IsNaN(a.Stints[1].StartTime));
+
+        var skipped = GapRace();
+        skipped.Gap(GapReason.SkippedUnknownEvents, 1040, 1190);                  // not a loss of observation
+        var b = skipped.Fold().Entries[0];
+        Assert.Equal(CoverageFlags.Gap, Assert.Single(b.Stints).Coverage);
+    }
+
+    [Fact]
+    public void Gap_split_after_the_race_end_changes_no_stint()
+    {
+        var s = GapRace();
+        s.SessionEnd(1010, SessionEndReason.Checkered);
+        var ended = s.Fold();
+        s.Gap(GapReason.SourceLost, 1040, 1190);
+        var after = s.Fold();
+        var stint = Assert.Single(after.Entries[0].Stints);
+        AssertStint(stint, 1, 0, 0, 0, 0, 1010, 10, CoverageFlags.Full, 10);
+        Assert.Equal(ended.Entries[1].Stints.Count, after.Entries[1].Stints.Count);
+    }
+
+    [Fact]
+    public void Gap_scenarios_re_extracted_events_are_duplicates()
+    {
+        var s = GapRace();
+        s.PitIn(3, 1, 1020, 11);
+        s.Gap(GapReason.SourceLost, 1040, 1060);
+        s.PitOut(3, 1, 1060, 11, EventQuality.AfterGap);
+        s.PitDone(3, 1, 1020, double.NaN, double.NaN, 1060, 11, 11, VisitKind.Unknown, EventQuality.AfterGap);
+        s.Gap(GapReason.SourceLost, 1110, 1160);
+        s.PitIn(5, 2, 1160, 12, EntryMissed);
+        s.PitOut(5, 2, 1180, 12, EntryMissed);
+        s.PitDone(5, 2, 1160, double.NaN, double.NaN, 1180, 12, 12, VisitKind.Unknown, EntryMissed);
+        s.Lap(3, 12, 1200, 100);
+        s.Lap(5, 12, 1202, 100);
+        var st = s.Fold();
+        Assert.Equal(0, st.Counters.DuplicatesSkipped);
+        Assert.Equal(3, st.Entries[1].Stints.Count);   // B: stop 1, visit 2 (the gap split was dropped)
+
+        foreach (var e in s.Events)
+        {
+            var again = Script.WithSeq(e, st.LastSeq + 1);
+            AssertOnlyDuplicateCounted(st, RaceReducer.Apply(st, in again), e.Kind + " seq " + e.Seq);
+        }
+    }
+
     // ================================================================ flags and caution
 
     [Fact]
@@ -700,11 +1048,20 @@ public class ReducerTests
         s.SessionEnd(210, SessionEndReason.Checkered);
         var final = s.Fold();
 
+        // HIST-01-f2 (DL-025): the 60 s gap is not shorter than Λ_min (no pit lane observed: 60 s), so it splits both
+        // stints at 180; the race end closes the stint running after it. Before f2 the gap did not split and the literals
+        // below were on stint 1 (index 0).
         Assert.False(final.Entries[0].Coverage.Flags.HasFlag(CoverageFlags.PartialEnd));
-        Assert.Equal(210.0, final.Entries[0].Stints[0].EndTime);
+        Assert.Equal(2, final.Entries[0].Stints.Count);
+        Assert.Equal(CoverageFlags.Gap | CoverageFlags.PartialEnd, final.Entries[0].Stints[0].Coverage);
+        Assert.Equal(210.0, final.Entries[0].Stints[1].EndTime);
+        Assert.Equal(CoverageFlags.PartialStart, final.Entries[0].Stints[1].Coverage);
         Assert.True(final.Entries[1].Coverage.Flags.HasFlag(CoverageFlags.PartialEnd));
+        Assert.Equal(2, final.Entries[1].Stints.Count);
         Assert.True(final.Entries[1].Stints[0].Coverage.HasFlag(CoverageFlags.PartialEnd));
         Assert.True(double.IsNaN(final.Entries[1].Stints[0].EndTime));
+        Assert.True(final.Entries[1].Stints[1].Coverage.HasFlag(CoverageFlags.PartialEnd));   // nothing seen after the gap
+        Assert.True(double.IsNaN(final.Entries[1].Stints[1].EndTime));
         Assert.Equal(17UL, final.Gaps[0].Dropped);
     }
 
@@ -915,31 +1272,38 @@ internal sealed class Script
         new LapCompletedPayload { LapNumber = lap, CrossingTime = crossing, LapTime = lapTime, Source = source, Position = 1, ClassPosition = 1 },
         null, quality, ValueOrigin.Measured);
 
-    public RaceEvent PitIn(int carIdx, int visit, double t, int lap) =>
-        Add(RaceEventKind.PitEntered, t, -1, carIdx, new PitTransitionPayload { VisitNumber = visit, Lap = lap, LapDistPct = 0.95 });
+    // Pit transitions; <c>quality</c> as PitStateTracker writes it (PIT-01): AfterGap after an update gap of the visit,
+    // AfterGap | Partial for a visit whose entry was missed in a gap.
+    public RaceEvent PitIn(int carIdx, int visit, double t, int lap, EventQuality quality = EventQuality.None) =>
+        Add(RaceEventKind.PitEntered, t, -1, carIdx, new PitTransitionPayload { VisitNumber = visit, Lap = lap, LapDistPct = 0.95 }, null, quality);
 
-    public RaceEvent StallIn(int carIdx, int visit, double t, int lap) =>
-        Add(RaceEventKind.PitStallReached, t, -1, carIdx, new PitTransitionPayload { VisitNumber = visit, Lap = lap, Stall = StallDetection.StationaryInferred });
+    public RaceEvent StallIn(int carIdx, int visit, double t, int lap, EventQuality quality = EventQuality.None) =>
+        Add(RaceEventKind.PitStallReached, t, -1, carIdx, new PitTransitionPayload { VisitNumber = visit, Lap = lap, Stall = StallDetection.StationaryInferred }, null, quality);
 
-    public RaceEvent StallOut(int carIdx, int visit, double t, int lap, double stationary) =>
-        Add(RaceEventKind.PitStallLeft, t, -1, carIdx, new PitTransitionPayload { VisitNumber = visit, Lap = lap, StationarySeconds = stationary });
+    public RaceEvent StallOut(int carIdx, int visit, double t, int lap, double stationary, EventQuality quality = EventQuality.None) =>
+        Add(RaceEventKind.PitStallLeft, t, -1, carIdx, new PitTransitionPayload { VisitNumber = visit, Lap = lap, StationarySeconds = stationary }, null, quality);
 
-    public RaceEvent PitOut(int carIdx, int visit, double t, int lap) =>
-        Add(RaceEventKind.PitExited, t, -1, carIdx, new PitTransitionPayload { VisitNumber = visit, Lap = lap, LapDistPct = 0.05 });
+    public RaceEvent PitOut(int carIdx, int visit, double t, int lap, EventQuality quality = EventQuality.None) =>
+        Add(RaceEventKind.PitExited, t, -1, carIdx, new PitTransitionPayload { VisitNumber = visit, Lap = lap, LapDistPct = 0.05 }, null, quality);
 
+    /// <summary>The visit summary; like PitStateTracker, Λ only when neither AfterGap nor Partial (entry and exit both seen).</summary>
     public RaceEvent PitDone(int carIdx, int visit, double entry, double stallStart, double stallEnd, double exit, int entryLap, int exitLap,
-        VisitKind kind = VisitKind.Stop) => Add(RaceEventKind.PitVisitCompleted, double.IsNaN(exit) ? entry : exit + 0.5, -1, carIdx,
+        VisitKind kind = VisitKind.Stop, EventQuality quality = EventQuality.None) => Add(RaceEventKind.PitVisitCompleted,
+        double.IsNaN(exit) ? entry : exit + 0.5, -1, carIdx,
         new PitVisitCompletedPayload
         {
             VisitNumber = visit, EntryTime = entry, StallStart = stallStart, StallEnd = stallEnd, ExitTime = exit,
-            LaneSeconds = exit - entry, StationarySeconds = stallEnd - stallStart, EntryLap = entryLap, ExitLap = exitLap, Kind = kind,
-        });
+            LaneSeconds = (quality & (EventQuality.AfterGap | EventQuality.Partial)) == 0 ? exit - entry : double.NaN,
+            StationarySeconds = stallEnd - stallStart, EntryLap = entryLap, ExitLap = exitLap, Kind = kind,
+        }, null, quality);
 
     public RaceEvent Flag(double t, RacePhase phase, uint flags) =>
         Add(RaceEventKind.RaceFlagChanged, t, -1, -1, new RaceFlagChangedPayload { NewFlags = flags, NewPhase = phase });
 
+    /// <summary>The gap, timed at its end (its start when the end is unknown).</summary>
     public RaceEvent Gap(GapReason reason, double from, double to, ulong dropped = 0) =>
-        Add(RaceEventKind.TelemetryGapDetected, to, -1, -1, new TelemetryGapPayload { Reason = reason, FromSessionTime = from, ToSessionTime = to, Dropped = dropped });
+        Add(RaceEventKind.TelemetryGapDetected, double.IsNaN(to) ? from : to, -1, -1,
+            new TelemetryGapPayload { Reason = reason, FromSessionTime = from, ToSessionTime = to, Dropped = dropped });
 
     public RaceEvent Results(int version, params (int CarIdx, int Laps)[] rows) => Add(RaceEventKind.ResultsSnapshotObserved,
         Events.Count == 0 ? 0 : Events[^1].Header.SessionTime, -1, -1,
