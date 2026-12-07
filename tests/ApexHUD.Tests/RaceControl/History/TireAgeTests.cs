@@ -419,12 +419,16 @@ public class TireAgeTests
     [Fact]
     public void Short_gap_that_does_not_split_the_stint_keeps_the_exact_age()
     {
-        // A 40 s reconnect hides no stop (HIST-01: the stint is not split); the visit list is the truth.
+        // A 40 s reconnect, shorter than Λ_min = 50 s (the stop at lap 100: exit 10 070 − entry 10 020), does not split the
+        // stint (HIST-01-f2) and invents nothing. That is no proof that nothing happened in it (DL-027): the age
+        // continues, labelled «в разрыве не наблюдалось».
         var s = TyreRace.Build(105, 100);
         PitWall.Add(s, ObservationTests.M1, 0, 1, PitWall.Four, 10080);
         s.Gap(GapReason.Reconnect, 10320, 10360);
-        var tires = s.Fold().Entries[0].Tires;
+        var st = s.Fold();
+        var tires = st.Entries[0].Tires;
         AssertAllWheels(tires, new WheelAgeBasis(100, -1, 0));
+        Assert.Equal(new TireAgeRange(TireAgeKind.Exact, 5, 5) { UnobservedGap = true }, TireReducer.Age(st, st.Entries[0], 105));
     }
 
     [Fact]
@@ -438,6 +442,306 @@ public class TireAgeTests
         s.Lap(3, 306, 30600, 100);
         var tires = s.Fold().Entries[0].Tires;
         AssertAllWheels(tires, new WheelAgeBasis(100, 305, 0));
+    }
+
+    // ================================================================ HIST-02-f1: tyres and gaps by the three notions (05 §7.3, DL-027)
+    //
+    // Race: laps 1–10 at 100·k; stop 1 after lap 5 (entry 520, stall 530–555, exit 570) with "4 шины" → v_known = 5 laps;
+    // Λ_min = 570 − 520 = 50 s. Scenarios (1)–(5) of HIST-01-f2 then happen around lap 11; laps go on to lap 20. Literals by
+    // hand: the change of visit 2 is at its stall (or first moment seen in the pits) with 10 laps done → at lap 20 the age
+    // is [20 − 10; 20 − 5] = [10; 15].
+
+    private const EventQuality EntryMissed = EventQuality.AfterGap | EventQuality.Partial;
+
+    private static Script GapTyreRace(bool knownChange = true)
+    {
+        var s = TyreRace.Build(10, 5);
+        if (knownChange) PitWall.Add(s, ObservationTests.M1, 0, 1, PitWall.Four, 580);
+        return s;
+    }
+
+    private static void Laps(Script s, int from, int to, double offset = 0)
+    {
+        for (int k = from; k <= to; k++) s.Lap(3, k, 100 * k + offset, 100);
+    }
+
+    /// <summary>No tyre change, visit or set is invented: one outcome per history visit, sets only from marked changes.</summary>
+    private static void AssertNothingInvented(EntryHistory en, int visits, int sets)
+    {
+        Assert.Equal(visits, en.Visits.Count);
+        Assert.Equal(en.Visits.Select(v => v.VisitNumber), en.Tires.Visits.Select(o => o.VisitNumber));
+        Assert.Equal(sets, en.Tires.Sets.Count);
+    }
+
+    private static void AssertUnobservedVisit(TireVisitOutcome o, int visit, int lap) =>
+        Assert.Equal(new TireVisitOutcome(visit, lap, TyreChangeOutcome.Unknown, TyreChangeOutcome.Unknown,
+            TyreChangeOutcome.Unknown, TyreChangeOutcome.Unknown, ValueOrigin.Unknown), o);
+
+    [Fact]
+    public void F1_gap_race_lambda_min_is_the_observed_50_s()
+    {
+        Assert.Equal(50.0, GapReducer.MinLaneSeconds(GapTyreRace().Fold()));
+    }
+
+    [Fact]
+    [Trait("Test", "SC-27")]
+    public void F1_car_in_the_box_short_gap_then_on_track_unknown_change_and_a_range()
+    {
+        // (1): in the box when the telemetry is lost for 20 s (< Λ_min); on the track after it. The visit has an unknown end.
+        var s = GapTyreRace();
+        s.PitIn(3, 2, 1020, 11);
+        s.StallIn(3, 2, 1030, 11);
+        s.Gap(GapReason.SourceLost, 1040, 1060);
+        s.StallOut(3, 2, 1040, 11, 10, EventQuality.AfterGap);
+        s.PitOut(3, 2, 1060, 11, EventQuality.AfterGap);
+        s.PitDone(3, 2, 1020, 1030, 1040, 1060, 11, 11, VisitKind.Unknown, EventQuality.AfterGap);
+        Laps(s, 11, 20);
+        var st = s.Fold();
+        var en = st.Entries[0];
+
+        Assert.Equal(EntryMissed, en.Visits[1].Quality);                   // unknown end (HIST-01-f2)
+        AssertNothingInvented(en, 2, 2);
+        AssertUnobservedVisit(en.Tires.Visits[1], 2, 10);
+        Assert.Equal(new[] { 0, 1, 2 }, en.Stints.Select(x => x.StartVisit)); // split by the visit, not by the threshold
+        Assert.Equal(TyreChangeOutcome.Unknown, en.Stints[2].TyresAtStart);
+        AssertAllWheels(en.Tires, new WheelAgeBasis(5, 10, 0));
+        Assert.Equal(new TireAgeRange(TireAgeKind.Range, 10, 15), TireReducer.Age(st, en, 20));
+
+        // What the Pit Wall saw at that stop is a mark like on any visit: "4 шины" → exact 20 − 10 = 10.
+        PitWall.Add(s, ObservationTests.M2, 0, 2, PitWall.Four, 2050);
+        var marked = s.Fold();
+        AssertAllWheels(marked.Entries[0].Tires, new WheelAgeBasis(10, -1, 0));
+        Assert.Equal(new TireAgeRange(TireAgeKind.Exact, 10, 10), TireReducer.Age(marked, marked.Entries[0], 20));
+    }
+
+    [Fact]
+    [Trait("Test", "SC-27")]
+    public void F1_car_in_the_box_long_gap_is_one_unobserved_visit_not_also_a_break()
+    {
+        // (1) with 150 s ≥ Λ_min: the car was in the box at the gap start, so the visit (not the gap) is the boundary.
+        // Lap 11 crosses at 1250, after the exit at 1190: the change at the stall (1030) is with 10 laps done.
+        var s = GapTyreRace();
+        s.PitIn(3, 2, 1020, 11);
+        s.StallIn(3, 2, 1030, 11);
+        s.Gap(GapReason.SourceLost, 1040, 1190);
+        s.PitOut(3, 2, 1190, 11, EventQuality.AfterGap);
+        s.PitDone(3, 2, 1020, 1030, 1040, 1190, 11, 11, VisitKind.Unknown, EventQuality.AfterGap);
+        Laps(s, 11, 20, 150);
+        var st = s.Fold();
+        var en = st.Entries[0];
+
+        AssertNothingInvented(en, 2, 2);
+        AssertUnobservedVisit(en.Tires.Visits[1], 2, 10);
+        Assert.Equal(new[] { 0, 1, 2 }, en.Stints.Select(x => x.StartVisit));
+        AssertAllWheels(en.Tires, new WheelAgeBasis(5, 10, 0));
+        Assert.Equal(new TireAgeRange(TireAgeKind.Range, 10, 15), TireReducer.Age(st, en, 20));
+    }
+
+    [Fact]
+    [Trait("Test", "SC-27")]
+    public void F2_pit_entry_seen_short_gap_then_on_track_unknown_change_and_a_range()
+    {
+        // (2): entry at 1030 seen, 20 s gap, exit found at its end (1055). No stall seen: the change moment is the entry.
+        var s = GapTyreRace();
+        s.PitIn(3, 2, 1030, 11);
+        s.Gap(GapReason.Reconnect, 1035, 1055);
+        s.PitOut(3, 2, 1055, 11, EventQuality.AfterGap);
+        s.PitDone(3, 2, 1030, double.NaN, double.NaN, 1055, 11, 11, VisitKind.Unknown, EventQuality.AfterGap);
+        Laps(s, 11, 20);
+        var st = s.Fold();
+        var en = st.Entries[0];
+
+        Assert.Equal(EntryMissed, en.Visits[1].Quality);
+        AssertNothingInvented(en, 2, 2);
+        AssertUnobservedVisit(en.Tires.Visits[1], 2, 10);
+        Assert.Equal(new[] { 0, 1, 2 }, en.Stints.Select(x => x.StartVisit));
+        Assert.Equal(TyreChangeOutcome.Unknown, en.Stints[2].TyresAtStart);
+        AssertAllWheels(en.Tires, new WheelAgeBasis(5, 10, 0));
+        Assert.Equal(new TireAgeRange(TireAgeKind.Range, 10, 15), TireReducer.Age(st, en, 20));
+    }
+
+    [Fact]
+    [Trait("Test", "SC-27")]
+    public void F3_on_track_short_gap_then_on_pit_road_unknown_change_and_a_range()
+    {
+        // (3): on the track at 1040, found on pit road at 1060 (unknown start); stall 1070–1085 and exit 1095 seen.
+        var s = GapTyreRace();
+        s.Gap(GapReason.SourceLost, 1040, 1060);
+        s.PitIn(3, 2, 1060, 11, EntryMissed);
+        s.StallIn(3, 2, 1070, 11, EntryMissed);
+        s.StallOut(3, 2, 1085, 11, 15, EntryMissed);
+        s.PitOut(3, 2, 1095, 11, EntryMissed);
+        s.PitDone(3, 2, 1060, 1070, 1085, 1095, 11, 11, VisitKind.Unknown, EntryMissed);
+        Laps(s, 11, 20);
+        var st = s.Fold();
+        var en = st.Entries[0];
+
+        Assert.Equal(EntryMissed, en.Visits[1].Quality);
+        AssertNothingInvented(en, 2, 2);
+        AssertUnobservedVisit(en.Tires.Visits[1], 2, 10);
+        Assert.Equal(new[] { 0, 1, 2 }, en.Stints.Select(x => x.StartVisit));
+        AssertAllWheels(en.Tires, new WheelAgeBasis(5, 10, 0));
+        Assert.Equal(new TireAgeRange(TireAgeKind.Range, 10, 15), TireReducer.Age(st, en, 20));
+    }
+
+    [Fact]
+    [Trait("Test", "SC-27")]
+    public void F3_on_track_long_gap_then_on_pit_road_is_the_visit_only_without_an_extra_break()
+    {
+        // (3) with 50 s = Λ_min: the gap first splits the stint at 1060, then the car turns out to be on pit road there —
+        // the visit is the boundary (HIST-01-f2 drops the empty stint), so there is one uncertain point, not two.
+        var s = GapTyreRace();
+        s.Gap(GapReason.SourceLost, 1010, 1060);
+        s.PitIn(3, 2, 1060, 11, EntryMissed);
+        s.PitOut(3, 2, 1095, 11, EntryMissed);
+        s.PitDone(3, 2, 1060, double.NaN, double.NaN, 1095, 11, 11, VisitKind.Unknown, EntryMissed);
+        Laps(s, 11, 20);
+        var st = s.Fold();
+        var en = st.Entries[0];
+
+        AssertNothingInvented(en, 2, 2);
+        AssertUnobservedVisit(en.Tires.Visits[1], 2, 10);
+        Assert.Equal(new[] { 0, 1, 2 }, en.Stints.Select(x => x.StartVisit));
+        AssertAllWheels(en.Tires, new WheelAgeBasis(5, 10, 0));
+        Assert.Equal(new TireAgeRange(TireAgeKind.Range, 10, 15), TireReducer.Age(st, en, 20));
+    }
+
+    [Fact]
+    [Trait("Test", "SC-27")]
+    public void F4_short_gap_on_track_on_both_sides_continues_the_age_labelled_and_raises_nothing()
+    {
+        // (4): 20 s on the track (< Λ_min): no visit, no split, no tyre change invented, knowledge not raised. The exact
+        // age 20 − 5 = 15 continues, labelled «в разрыве не наблюдалось» — not "не меняли".
+        var s = GapTyreRace();
+        s.Gap(GapReason.SourceLost, 1040, 1060);
+        Laps(s, 11, 20);
+        var st = s.Fold();
+        var en = st.Entries[0];
+
+        AssertNothingInvented(en, 1, 2);
+        Assert.Equal(new[] { 0, 1 }, en.Stints.Select(x => x.StartVisit));
+        AssertAllWheels(en.Tires, new WheelAgeBasis(5, -1, 0));
+        var age = TireReducer.Age(st, en, 20);
+        Assert.Equal(new TireAgeRange(TireAgeKind.Exact, 15, 15) { UnobservedGap = true }, age);
+        Assert.Equal(new TireAgeRange(TireAgeKind.Exact, 15, 15), TireReducer.Age(en.Tires, 20));   // same numbers
+        Assert.True(TireReducer.UnobservedGap(st, en, WheelSet.FrontLeft));
+
+        // Without a known change: "≥ 15" since the unobserved stop, still labelled, not upgraded.
+        var u = GapTyreRace(knownChange: false);
+        u.Gap(GapReason.SourceLost, 1040, 1060);
+        Laps(u, 11, 20);
+        var ust = u.Fold();
+        AssertAllWheels(ust.Entries[0].Tires, new WheelAgeBasis(-1, 5, 0));
+        Assert.Equal(new TireAgeRange(TireAgeKind.AtLeast, 15, double.PositiveInfinity) { UnobservedGap = true },
+            TireReducer.Age(ust, ust.Entries[0], 20));
+    }
+
+    [Theory]
+    [Trait("Test", "SC-27")]
+    [InlineData(0)]   // "не меняли" at a later stop: the gap is before it — basis 5, exact 15, still labelled
+    [InlineData(1)]   // "4 шины" at a later stop: exact 20 − 15 = 5, the gap is before the change — no label
+    [InlineData(2)]   // an unobserved later stop: [20 − 15; 20 − 5] = [5; 15] already covers the gap — no label
+    public void F4_the_label_stays_until_a_change_point_after_the_gap(int variant)
+    {
+        var s = GapTyreRace();
+        s.Gap(GapReason.SourceLost, 1040, 1060);
+        TyreRace.Continue(s, 11, 20, (sc, visit, lap) =>
+        {
+            if (variant == 0) PitWall.Add(sc, ObservationTests.M2, 0, visit, PitWall.NotChanged, 100 * lap + 75);
+            if (variant == 1) PitWall.Add(sc, ObservationTests.M2, 0, visit, PitWall.Four, 100 * lap + 75);
+        }, 1, 15);
+        var st = s.Fold();
+        var en = st.Entries[0];
+
+        var expected = variant switch
+        {
+            0 => (new WheelAgeBasis(5, -1, 0), new TireAgeRange(TireAgeKind.Exact, 15, 15) { UnobservedGap = true }),
+            1 => (new WheelAgeBasis(15, -1, 0), new TireAgeRange(TireAgeKind.Exact, 5, 5)),
+            _ => (new WheelAgeBasis(5, 15, 0), new TireAgeRange(TireAgeKind.Range, 5, 15)),
+        };
+        AssertAllWheels(en.Tires, expected.Item1);
+        Assert.Equal(expected.Item2, TireReducer.Age(st, en, 20));
+        AssertNothingInvented(en, 2, variant == 1 ? 3 : 2);
+    }
+
+    [Fact]
+    public void A_short_gap_before_the_known_change_does_not_label_the_age()
+    {
+        // Gap 240–260 (between laps 2 and 3), then "4 шины" at the stop after lap 5: nothing unobserved since the change.
+        var s = new Script();
+        s.Register(Script.TeamA, 0);
+        Laps(s, 1, 2);
+        s.Gap(GapReason.SourceLost, 240, 260);
+        TyreRace.Continue(s, 3, 20, (sc, visit, lap) => PitWall.Add(sc, ObservationTests.M1, 0, visit, PitWall.Four, 100 * lap + 75), 0, 5);
+        var st = s.Fold();
+        AssertAllWheels(st.Entries[0].Tires, new WheelAgeBasis(5, -1, 0));
+        Assert.Equal(new TireAgeRange(TireAgeKind.Exact, 15, 15), TireReducer.Age(st, st.Entries[0], 20));
+    }
+
+    [Fact]
+    [Trait("Test", "SC-27")]
+    public void F5_long_gap_on_track_on_both_sides_is_like_an_unobserved_visit()
+    {
+        // (5): 150 s ≥ Λ_min on the track; lap 11 (1100) lost in the gap, lap 12 at 1200 → 11 laps were done when the
+        // observation resumed: [20 − 11; 20 − 5] = [9; 15]. No visit, no tyre outcome, no set for the gap.
+        var s = GapTyreRace();
+        s.Gap(GapReason.SourceLost, 1040, 1190);
+        Laps(s, 12, 20);
+        var st = s.Fold();
+        var en = st.Entries[0];
+
+        AssertNothingInvented(en, 1, 2);
+        Assert.Equal(new[] { 0, 1, 0 }, en.Stints.Select(x => x.StartVisit));   // split by the gap, without a visit
+        Assert.Equal(11, en.Stints[2].StartLap);
+        Assert.Equal(TyreChangeOutcome.Unknown, en.Stints[2].TyresAtStart);
+        AssertAllWheels(en.Tires, new WheelAgeBasis(5, 11, 0));
+        Assert.Equal(new TireAgeRange(TireAgeKind.Range, 9, 15), TireReducer.Age(st, en, 20));   // the break, not a label
+    }
+
+    [Theory]
+    [Trait("Test", "SC-27")]
+    [InlineData(1090.0, true)]    // 50 s = Λ_min: split → break at lap 10 → [10; 15]
+    [InlineData(1089.5, false)]   // 49.5 s: not split → exact 15, labelled
+    public void F5_at_the_threshold_the_gap_is_either_a_break_or_a_label(double to, bool split)
+    {
+        var s = GapTyreRace();
+        s.Gap(GapReason.Reconnect, 1040, to);
+        Laps(s, 11, 20);
+        var st = s.Fold();
+        var en = st.Entries[0];
+
+        AssertNothingInvented(en, 1, 2);
+        if (split)
+        {
+            AssertAllWheels(en.Tires, new WheelAgeBasis(5, 10, 0));
+            Assert.Equal(new TireAgeRange(TireAgeKind.Range, 10, 15), TireReducer.Age(st, en, 20));
+        }
+        else
+        {
+            AssertAllWheels(en.Tires, new WheelAgeBasis(5, -1, 0));
+            Assert.Equal(new TireAgeRange(TireAgeKind.Exact, 15, 15) { UnobservedGap = true }, TireReducer.Age(st, en, 20));
+        }
+    }
+
+    [Fact]
+    public void Late_join_and_skipped_unknown_events_are_not_unobserved_gaps()
+    {
+        var s = GapTyreRace();
+        s.Gap(GapReason.SkippedUnknownEvents, 1040, 1190);   // journal events this build cannot read: not a loss of observation
+        Laps(s, 11, 20);
+        var st = s.Fold();
+        Assert.Equal(new TireAgeRange(TireAgeKind.Exact, 15, 15), TireReducer.Age(st, st.Entries[0], 20));
+    }
+
+    [Fact]
+    public void Unknown_age_carries_no_label()
+    {
+        // A gap with no lap after it yet: the age is "?" — the label is only on a known age.
+        var s = TyreRace.Build(105, 100);
+        PitWall.Add(s, ObservationTests.M1, 0, 1, PitWall.Four, 10080);
+        s.Gap(GapReason.ProcessRestart, 10550, 30550);
+        var st = s.Fold();
+        Assert.Equal(TireAgeRange.Unknown, TireReducer.Age(st, st.Entries[0], 306));
     }
 
     // ================================================================ derived, not path-dependent
