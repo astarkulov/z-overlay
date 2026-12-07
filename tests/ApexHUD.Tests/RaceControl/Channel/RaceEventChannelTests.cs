@@ -740,6 +740,15 @@ public class SnapshotBuilderEventSurfaceTests
         Assert.Equal(0, builder.Events.OverflowCount);
     }
 
+    /// <summary>
+    /// Allocation budget of the no-GC region around one measured window (DL-035, PERF-06 §3.5 and §7.3).
+    /// One window (N = 1800 frames of "multiclass") allocates 10 714 144 bytes on this thread (measured on .NET 10.0.15,
+    /// Release, workstation GC); 64 MiB leaves about 6× that for the window plus any runtime threads. The default GC
+    /// (regions) accepted up to 1 GiB; the segments GC (DOTNET_GCName=clrgc.dll) refuses more than 240 MiB
+    /// ("totalSize is too large", ephemeral segment limit), so 64 MiB is valid in both.
+    /// </summary>
+    private const long NoGcRegionBytes = 64L * 1024 * 1024;
+
     [Fact]
     public void EmitRaceEventsOff_AddsNoAllocationPerFrame()
     {
@@ -752,21 +761,48 @@ public class SnapshotBuilderEventSurfaceTests
         string yaml = sim.Yaml;
         int ver = sim.SessionInfoVersion;
 
-        long Measure(SnapshotBuilder b, BuildOptions o)
+        // Each window itself allocates ~10.7 MB, so without a no-GC region a collection can fall inside A or B and
+        // charge GC-dependent allocations (PERF-06 §3.1, §3.2) to one window only. The region starts after the warm-up
+        // (TryStartNoGCRegion collects first) and must hold to the end of the window; if it does not, the test fails
+        // with that reason. There is no retry.
+        long Measure(SnapshotBuilder b, BuildOptions o, string window)
         {
             for (int i = 0; i < Warm; i++) { b.UpdateSessionInfo(ver, () => yaml); b.Build(frames[i], o); }
-            long before = GC.GetAllocatedBytesForCurrentThread();
-            for (int i = Warm; i < Warm + N; i++) { b.UpdateSessionInfo(ver, () => yaml); b.Build(frames[i], o); }
-            return GC.GetAllocatedBytesForCurrentThread() - before;
+            if (!GC.TryStartNoGCRegion(NoGcRegionBytes))
+                Assert.Fail($"Window {window}: область без сборки мусора не удержалась (no-GC region did not hold): " +
+                            $"GC.TryStartNoGCRegion({NoGcRegionBytes}) returned false.");
+            long alloc;
+            int collections;
+            System.Runtime.GCLatencyMode mode;
+            string? endError = null;
+            try
+            {
+                int gen0 = GC.CollectionCount(0);
+                long before = GC.GetAllocatedBytesForCurrentThread();
+                for (int i = Warm; i < Warm + N; i++) { b.UpdateSessionInfo(ver, () => yaml); b.Build(frames[i], o); }
+                alloc = GC.GetAllocatedBytesForCurrentThread() - before;
+                mode = System.Runtime.GCSettings.LatencyMode;
+                collections = GC.CollectionCount(0) - gen0;
+            }
+            finally
+            {
+                try { GC.EndNoGCRegion(); }
+                catch (InvalidOperationException e) { endError = e.Message; }
+            }
+            if (mode != System.Runtime.GCLatencyMode.NoGCRegion || collections != 0 || endError != null)
+                Assert.Fail($"Window {window}: область без сборки мусора не удержалась (no-GC region did not hold): " +
+                            $"LatencyMode at end = {mode}, gen0 collections in window = {collections}, " +
+                            $"EndNoGCRegion: {endError ?? "ok"}; window allocated {alloc} bytes, region {NoGcRegionBytes}.");
+            return alloc;
         }
 
         // A throwaway builder first runs every frame, so one-time static/JIT work is not charged to A or B.
-        Measure(new SnapshotBuilder(), new BuildOptions { EmitRaceEvents = false });
+        Measure(new SnapshotBuilder(), new BuildOptions { EmitRaceEvents = false }, "warm-up");
         var a = new SnapshotBuilder();
         var b = new SnapshotBuilder();
         _ = b.Events;
-        long allocA = Measure(a, new BuildOptions { EmitRaceEvents = false });
-        long allocB = Measure(b, new BuildOptions { EmitRaceEvents = false });
+        long allocA = Measure(a, new BuildOptions { EmitRaceEvents = false }, "A");
+        long allocB = Measure(b, new BuildOptions { EmitRaceEvents = false }, "B");
         Assert.Equal(allocA, allocB);
         Assert.Equal(0, b.Events.Count);
     }
