@@ -677,118 +677,120 @@
             </DockPanel>
         </Border>
 
-        <!-- ================= Right: pit-lane monitor (10 §5.5) and visit history (10 §5.1, §5.4) ================= -->
-        <Grid x:Name="RightRoot" Grid.Column="2" Background="{x:Static theme:LabWorkspace.Panel}">
-            <Grid.RowDefinitions>
-                <RowDefinition Height="Auto"/>
-                <RowDefinition Height="Auto"/>
-                <RowDefinition Height="Auto"/>
-                <RowDefinition Height="Auto"/>
-                <RowDefinition Height="Auto"/>
-                <RowDefinition Height="*"/>
-                <RowDefinition Height="Auto"/>
-            </Grid.RowDefinitions>
+        <!-- ================= Right: pit-lane monitor (10 §5.5) and visit history (10 §5.1, §5.4) =================
+             DL-040 (UI-03-f1): the part fits its slot. MonitorPartPanel gives the monitor rows what the slot leaves (their
+             own scroll past that), the history the rest; when even the minimums do not fit, the whole part scrolls here. -->
+        <ScrollViewer x:Name="RightRoot" Grid.Column="2" Background="{x:Static theme:LabWorkspace.Panel}" Focusable="False"
+                      VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                      AutomationProperties.AutomationId="rc-pitwall-monitor-part">
+            <local:MonitorPartPanel x:Name="RightPanel" ViewportHeight="{Binding ViewportHeight, ElementName=RightRoot}"
+                                    ShareMinHeight="{x:Static local:MonitorPartPanel.MonitorRowsMinHeight}"
+                                    FillMinHeight="{x:Static local:MonitorPartPanel.HistoryMinHeight}">
 
-            <DockPanel Grid.Row="0" Margin="10,6,10,0">
-                <TextBlock Text="МОНИТОР ПИТ-ЛЕЙНА" Style="{StaticResource Caption}" FontWeight="Bold" Margin="0,0,10,0"/>
-                <TextBlock Text="{Binding MonitorCaption}" Style="{StaticResource Caption}" TextTrimming="CharacterEllipsis"
-                           AutomationProperties.AutomationId="rc-pitwall-monitor-caption"/>
-            </DockPanel>
-            <local:PitLaneSchematic x:Name="Schematic" Grid.Row="1" Margin="10,4,10,4" AutomationProperties.AutomationId="rc-pitwall-schematic"/>
+                <DockPanel Margin="10,6,10,0">
+                    <TextBlock Text="МОНИТОР ПИТ-ЛЕЙНА" Style="{StaticResource Caption}" FontWeight="Bold" Margin="0,0,10,0"/>
+                    <TextBlock Text="{Binding MonitorCaption}" Style="{StaticResource Caption}" TextTrimming="CharacterEllipsis"
+                               AutomationProperties.AutomationId="rc-pitwall-monitor-caption"/>
+                </DockPanel>
+                <local:PitLaneSchematic x:Name="Schematic" Margin="10,4,10,4" AutomationProperties.AutomationId="rc-pitwall-schematic"/>
 
-            <StackPanel Grid.Row="2" Margin="10,0,10,6">
-                <Grid Margin="6,0,0,2">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="48"/><ColumnDefinition Width="2*"/><ColumnDefinition Width="60"/><ColumnDefinition Width="64"/>
-                        <ColumnDefinition Width="70"/><ColumnDefinition Width="80"/><ColumnDefinition Width="70"/><ColumnDefinition Width="70"/>
-                        <ColumnDefinition Width="52"/><ColumnDefinition Width="3*"/>
-                    </Grid.ColumnDefinitions>
-                    <TextBlock Grid.Column="0" Text="№" Style="{StaticResource HeaderCell}"/>
-                    <TextBlock Grid.Column="1" Text="КОМАНДА" Style="{StaticResource HeaderCell}"/>
-                    <TextBlock Grid.Column="2" Text="КЛАСС" Style="{StaticResource HeaderCell}"/>
-                    <TextBlock Grid.Column="3" Text="ФАЗА" Style="{StaticResource HeaderCell}"/>
-                    <TextBlock Grid.Column="4" Text="ВЪЕЗД" Style="{StaticResource HeaderCell}"/>
-                    <TextBlock Grid.Column="5" Text="В ПИТ-ЛЕЙНЕ" Style="{StaticResource HeaderCell}"/>
-                    <TextBlock Grid.Column="6" Text="СТОЯНКА" Style="{StaticResource HeaderCell}"/>
-                    <TextBlock Grid.Column="7" Text="ОБЫЧНО ○" Style="{StaticResource HeaderCell}"/>
-                    <TextBlock Grid.Column="8" Text="Δ" Style="{StaticResource HeaderCell}"/>
-                    <TextBlock Grid.Column="9" Text="НАБЛЮДЕНИЕ" Style="{StaticResource HeaderCell}"/>
-                </Grid>
-                <TextBlock Text="Машин на пит-лейне нет" Style="{StaticResource Secondary}" Margin="6,2,0,2"
-                           Visibility="{Binding HasMonitorRows, Converter={x:Static local:PitWallConverters.CollapsedWhenTrue}}"/>
-                <ItemsControl ItemsSource="{Binding MonitorRows}" Focusable="False" AutomationProperties.AutomationId="rc-pitwall-monitor">
-                    <ItemsControl.ItemTemplate>
-                        <DataTemplate DataType="{x:Type local:MonitorRow}">
-                            <Border x:Name="MonRow" Padding="6,0" Height="24" BorderThickness="2,0,0,0" BorderBrush="Transparent">
-                                <Grid>
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="48"/><ColumnDefinition Width="2*"/><ColumnDefinition Width="60"/><ColumnDefinition Width="64"/>
-                                        <ColumnDefinition Width="70"/><ColumnDefinition Width="80"/><ColumnDefinition Width="70"/><ColumnDefinition Width="70"/>
-                                        <ColumnDefinition Width="52"/><ColumnDefinition Width="3*"/>
-                                    </Grid.ColumnDefinitions>
-                                    <TextBlock Grid.Column="0" Text="{Binding CarText}" FontWeight="Bold" Style="{StaticResource Cell}"/>
-                                    <TextBlock Grid.Column="1" Text="{Binding TeamText}" FontWeight="SemiBold" Style="{StaticResource Cell}"/>
-                                    <TextBlock Grid.Column="2" Text="{Binding ClassText}" Style="{StaticResource Cell}"/>
-                                    <Border Grid.Column="3" Style="{StaticResource PhaseTag}">
-                                        <TextBlock x:Name="PhaseText" Text="{Binding PhaseText}" FontSize="10" FontWeight="Bold" VerticalAlignment="Center"/>
-                                    </Border>
-                                    <TextBlock Grid.Column="4" Text="{Binding EntryText}" Style="{StaticResource Cell}"/>
-                                    <TextBlock Grid.Column="5" Text="{Binding LaneText}" Style="{StaticResource Cell}"/>
-                                    <TextBlock Grid.Column="6" Text="{Binding StallText}" Style="{StaticResource Cell}"/>
-                                    <TextBlock Grid.Column="7" Text="{Binding TypicalText}" Style="{StaticResource Cell}"/>
-                                    <TextBlock Grid.Column="8" Text="{Binding DeltaText}" Style="{StaticResource Cell}"/>
-                                    <TextBlock Grid.Column="9" Text="{Binding ObservationText}" Style="{StaticResource Cell}" Foreground="{x:Static theme:LabWorkspace.ManualText}"/>
-                                </Grid>
-                            </Border>
-                            <DataTemplate.Triggers>
-                                <DataTrigger Binding="{Binding IsOwn}" Value="True">
-                                    <Setter TargetName="MonRow" Property="Background" Value="{x:Static theme:LabWorkspace.OwnRow}"/>
-                                </DataTrigger>
-                                <DataTrigger Binding="{Binding IsFocused}" Value="True">
-                                    <Setter TargetName="MonRow" Property="BorderBrush" Value="{x:Static theme:LabTheme.Gold}"/>
-                                </DataTrigger>
-                                <DataTrigger Binding="{Binding Phase}" Value="InStall">
-                                    <Setter TargetName="PhaseText" Property="Foreground" Value="{x:Static theme:LabTheme.PlayerCellText}"/>
-                                </DataTrigger>
-                                <DataTrigger Binding="{Binding Phase}" Value="PitExit">
-                                    <Setter TargetName="PhaseText" Property="Foreground" Value="{x:Static theme:LabTheme.BlueText}"/>
-                                </DataTrigger>
-                            </DataTemplate.Triggers>
-                        </DataTemplate>
-                    </ItemsControl.ItemTemplate>
-                </ItemsControl>
-            </StackPanel>
-
-            <!-- Visit history header: filters and undo / redo (10 §5.1, §5.4) -->
-            <Border Grid.Row="3" Background="{x:Static theme:LabWorkspace.PanelHeader}" BorderBrush="{x:Static theme:LabWorkspace.Line}" BorderThickness="0,1,0,1" Padding="10,4">
-                <StackPanel>
-                    <DockPanel Margin="0,0,0,4">
-                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
-                            <Button Style="{StaticResource Link}" Content="Отменить Ctrl Z" Command="{Binding UndoCommand}" IsEnabled="{Binding CanUndo}"/>
-                            <Button Style="{StaticResource Link}" Content="Повторить Ctrl Y" Command="{Binding RedoCommand}" IsEnabled="{Binding CanRedo}"/>
-                        </StackPanel>
-                        <TextBlock Text="ИСТОРИЯ ВИЗИТОВ · новые сверху · правка — «Изменить» в строке или Enter" Style="{StaticResource Caption}" FontWeight="Bold"/>
-                    </DockPanel>
-                    <WrapPanel>
-                        <local:MarkButton Style="{StaticResource FilterChip}" Content="{Binding FilterAllText}" Command="{Binding FilterCommand}" CommandParameter="All"
-                                          IsOn="{Binding Filter, Mode=OneWay, Converter={x:Static local:PitWallConverters.EqualsParameter}, ConverterParameter=All}"/>
-                        <local:MarkButton Style="{StaticResource FilterChip}" Content="{Binding FilterUnobservedText}" Command="{Binding FilterCommand}" CommandParameter="Unobserved"
-                                          IsOn="{Binding Filter, Mode=OneWay, Converter={x:Static local:PitWallConverters.EqualsParameter}, ConverterParameter=Unobserved}"/>
-                        <local:MarkButton Style="{StaticResource FilterChip}" Content="{Binding FilterPartialText}" Command="{Binding FilterCommand}" CommandParameter="Partial"
-                                          IsOn="{Binding Filter, Mode=OneWay, Converter={x:Static local:PitWallConverters.EqualsParameter}, ConverterParameter=Partial}"/>
-                        <local:MarkButton Style="{StaticResource FilterChip}" Content="{Binding FilterEditedText}" Command="{Binding FilterCommand}" CommandParameter="Edited"
-                                          IsOn="{Binding Filter, Mode=OneWay, Converter={x:Static local:PitWallConverters.EqualsParameter}, ConverterParameter=Edited}"/>
-                        <local:MarkButton Style="{StaticResource FilterChip}" Content="{Binding FilterWatchText}" Command="{Binding FilterCommand}" CommandParameter="Watchlist"
-                                          IsOn="{Binding Filter, Mode=OneWay, Converter={x:Static local:PitWallConverters.EqualsParameter}, ConverterParameter=Watchlist}"/>
-                    </WrapPanel>
+                <StackPanel Margin="10,0,10,0">
+                    <Grid x:Name="MonitorHeader" Margin="6,0,0,2">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="48"/><ColumnDefinition Width="2*"/><ColumnDefinition Width="60"/><ColumnDefinition Width="64"/>
+                            <ColumnDefinition Width="70"/><ColumnDefinition Width="80"/><ColumnDefinition Width="70"/><ColumnDefinition Width="70"/>
+                            <ColumnDefinition Width="52"/><ColumnDefinition Width="3*"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Grid.Column="0" Text="№" Style="{StaticResource HeaderCell}"/>
+                        <TextBlock Grid.Column="1" Text="КОМАНДА" Style="{StaticResource HeaderCell}"/>
+                        <TextBlock Grid.Column="2" Text="КЛАСС" Style="{StaticResource HeaderCell}"/>
+                        <TextBlock Grid.Column="3" Text="ФАЗА" Style="{StaticResource HeaderCell}"/>
+                        <TextBlock Grid.Column="4" Text="ВЪЕЗД" Style="{StaticResource HeaderCell}"/>
+                        <TextBlock Grid.Column="5" Text="В ПИТ-ЛЕЙНЕ" Style="{StaticResource HeaderCell}"/>
+                        <TextBlock Grid.Column="6" Text="СТОЯНКА" Style="{StaticResource HeaderCell}"/>
+                        <TextBlock Grid.Column="7" Text="ОБЫЧНО ○" Style="{StaticResource HeaderCell}"/>
+                        <TextBlock Grid.Column="8" Text="Δ" Style="{StaticResource HeaderCell}"/>
+                        <TextBlock Grid.Column="9" Text="НАБЛЮДЕНИЕ" Style="{StaticResource HeaderCell}"/>
+                    </Grid>
+                    <TextBlock Text="Машин на пит-лейне нет" Style="{StaticResource Secondary}" Margin="6,2,0,2"
+                               Visibility="{Binding HasMonitorRows, Converter={x:Static local:PitWallConverters.CollapsedWhenTrue}}"/>
                 </StackPanel>
-            </Border>
+                <!-- Rows past the room of the slot scroll here (DL-040); the header above keeps its columns over them -->
+                <ScrollViewer x:Name="MonitorScroll" local:MonitorPartPanel.Role="Share" Margin="10,0,10,0" Focusable="False"
+                              VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                              ScrollChanged="MonitorScroll_ScrollChanged" AutomationProperties.AutomationId="rc-pitwall-monitor-rows">
+                    <ItemsControl x:Name="MonitorList" ItemsSource="{Binding MonitorRows}" Focusable="False" AutomationProperties.AutomationId="rc-pitwall-monitor">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate DataType="{x:Type local:MonitorRow}">
+                                <Border x:Name="MonRow" Padding="6,0" Height="24" BorderThickness="2,0,0,0" BorderBrush="Transparent">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="48"/><ColumnDefinition Width="2*"/><ColumnDefinition Width="60"/><ColumnDefinition Width="64"/>
+                                            <ColumnDefinition Width="70"/><ColumnDefinition Width="80"/><ColumnDefinition Width="70"/><ColumnDefinition Width="70"/>
+                                            <ColumnDefinition Width="52"/><ColumnDefinition Width="3*"/>
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Grid.Column="0" Text="{Binding CarText}" FontWeight="Bold" Style="{StaticResource Cell}"/>
+                                        <TextBlock Grid.Column="1" Text="{Binding TeamText}" FontWeight="SemiBold" Style="{StaticResource Cell}"/>
+                                        <TextBlock Grid.Column="2" Text="{Binding ClassText}" Style="{StaticResource Cell}"/>
+                                        <Border Grid.Column="3" Style="{StaticResource PhaseTag}">
+                                            <TextBlock x:Name="PhaseText" Text="{Binding PhaseText}" FontSize="10" FontWeight="Bold" VerticalAlignment="Center"/>
+                                        </Border>
+                                        <TextBlock Grid.Column="4" Text="{Binding EntryText}" Style="{StaticResource Cell}"/>
+                                        <TextBlock Grid.Column="5" Text="{Binding LaneText}" Style="{StaticResource Cell}"/>
+                                        <TextBlock Grid.Column="6" Text="{Binding StallText}" Style="{StaticResource Cell}"/>
+                                        <TextBlock Grid.Column="7" Text="{Binding TypicalText}" Style="{StaticResource Cell}"/>
+                                        <TextBlock Grid.Column="8" Text="{Binding DeltaText}" Style="{StaticResource Cell}"/>
+                                        <TextBlock Grid.Column="9" Text="{Binding ObservationText}" Style="{StaticResource Cell}" Foreground="{x:Static theme:LabWorkspace.ManualText}"/>
+                                    </Grid>
+                                </Border>
+                                <DataTemplate.Triggers>
+                                    <DataTrigger Binding="{Binding IsOwn}" Value="True">
+                                        <Setter TargetName="MonRow" Property="Background" Value="{x:Static theme:LabWorkspace.OwnRow}"/>
+                                    </DataTrigger>
+                                    <DataTrigger Binding="{Binding IsFocused}" Value="True">
+                                        <Setter TargetName="MonRow" Property="BorderBrush" Value="{x:Static theme:LabTheme.Gold}"/>
+                                    </DataTrigger>
+                                    <DataTrigger Binding="{Binding Phase}" Value="InStall">
+                                        <Setter TargetName="PhaseText" Property="Foreground" Value="{x:Static theme:LabTheme.PlayerCellText}"/>
+                                    </DataTrigger>
+                                    <DataTrigger Binding="{Binding Phase}" Value="PitExit">
+                                        <Setter TargetName="PhaseText" Property="Foreground" Value="{x:Static theme:LabTheme.BlueText}"/>
+                                    </DataTrigger>
+                                </DataTemplate.Triggers>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+                </ScrollViewer>
 
-            <ContentControl x:Name="PastEditorRight" Grid.Row="4" Margin="10,0,10,0" Content="{Binding}" ContentTemplate="{StaticResource PastEditor}"
-                            Focusable="False" Visibility="Collapsed"/>
+                <!-- Visit history header: filters and undo / redo (10 §5.1, §5.4) -->
+                <Border Margin="0,6,0,0" Background="{x:Static theme:LabWorkspace.PanelHeader}" BorderBrush="{x:Static theme:LabWorkspace.Line}" BorderThickness="0,1,0,1" Padding="10,4">
+                    <StackPanel>
+                        <DockPanel Margin="0,0,0,4">
+                            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                                <Button Style="{StaticResource Link}" Content="Отменить Ctrl Z" Command="{Binding UndoCommand}" IsEnabled="{Binding CanUndo}"/>
+                                <Button Style="{StaticResource Link}" Content="Повторить Ctrl Y" Command="{Binding RedoCommand}" IsEnabled="{Binding CanRedo}"/>
+                            </StackPanel>
+                            <TextBlock Text="ИСТОРИЯ ВИЗИТОВ · новые сверху · правка — «Изменить» в строке или Enter" Style="{StaticResource Caption}" FontWeight="Bold"/>
+                        </DockPanel>
+                        <WrapPanel>
+                            <local:MarkButton Style="{StaticResource FilterChip}" Content="{Binding FilterAllText}" Command="{Binding FilterCommand}" CommandParameter="All"
+                                              IsOn="{Binding Filter, Mode=OneWay, Converter={x:Static local:PitWallConverters.EqualsParameter}, ConverterParameter=All}"/>
+                            <local:MarkButton Style="{StaticResource FilterChip}" Content="{Binding FilterUnobservedText}" Command="{Binding FilterCommand}" CommandParameter="Unobserved"
+                                              IsOn="{Binding Filter, Mode=OneWay, Converter={x:Static local:PitWallConverters.EqualsParameter}, ConverterParameter=Unobserved}"/>
+                            <local:MarkButton Style="{StaticResource FilterChip}" Content="{Binding FilterPartialText}" Command="{Binding FilterCommand}" CommandParameter="Partial"
+                                              IsOn="{Binding Filter, Mode=OneWay, Converter={x:Static local:PitWallConverters.EqualsParameter}, ConverterParameter=Partial}"/>
+                            <local:MarkButton Style="{StaticResource FilterChip}" Content="{Binding FilterEditedText}" Command="{Binding FilterCommand}" CommandParameter="Edited"
+                                              IsOn="{Binding Filter, Mode=OneWay, Converter={x:Static local:PitWallConverters.EqualsParameter}, ConverterParameter=Edited}"/>
+                            <local:MarkButton Style="{StaticResource FilterChip}" Content="{Binding FilterWatchText}" Command="{Binding FilterCommand}" CommandParameter="Watchlist"
+                                              IsOn="{Binding Filter, Mode=OneWay, Converter={x:Static local:PitWallConverters.EqualsParameter}, ConverterParameter=Watchlist}"/>
+                        </WrapPanel>
+                    </StackPanel>
+                </Border>
 
-            <DockPanel Grid.Row="5" LastChildFill="True">
-                <Grid DockPanel.Dock="Top" Margin="18,4,22,2">
+                <ContentControl x:Name="PastEditorRight" Margin="10,0,10,0" Content="{Binding}" ContentTemplate="{StaticResource PastEditor}"
+                                Focusable="False" Visibility="Collapsed"/>
+
+                <Grid Margin="18,4,22,2">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="70"/><ColumnDefinition Width="2*"/><ColumnDefinition Width="40"/><ColumnDefinition Width="48"/>
                         <ColumnDefinition Width="64"/><ColumnDefinition Width="64"/><ColumnDefinition Width="60"/><ColumnDefinition Width="3*"/>
@@ -803,7 +805,7 @@
                     <TextBlock Grid.Column="6" Text="ПОТЕРЯ" Style="{StaticResource HeaderCell}"/>
                     <TextBlock Grid.Column="7" Text="ОТМЕТКИ" Style="{StaticResource HeaderCell}"/>
                 </Grid>
-                <ListBox x:Name="HistoryList" ItemsSource="{Binding History}" Background="Transparent" BorderThickness="0"
+                <ListBox x:Name="HistoryList" local:MonitorPartPanel.Role="Fill" ItemsSource="{Binding History}" Background="Transparent" BorderThickness="0"
                          Foreground="{x:Static theme:LabTheme.Text}" ItemContainerStyle="{StaticResource RowItem}"
                          VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling"
                          ScrollViewer.CanContentScroll="True" ScrollViewer.HorizontalScrollBarVisibility="Disabled"
@@ -834,10 +836,10 @@
                         </DataTemplate>
                     </ListBox.ItemTemplate>
                 </ListBox>
-            </DockPanel>
 
-            <!-- Toast over the bottom edge of the history panel (09 §6.10) -->
-            <ContentControl Grid.Row="6" Content="{Binding}" ContentTemplate="{StaticResource Toast}" Focusable="False"/>
-        </Grid>
+                <!-- Toast over the bottom edge of the history panel (09 §6.10) -->
+                <ContentControl Content="{Binding}" ContentTemplate="{StaticResource Toast}" Focusable="False"/>
+            </local:MonitorPartPanel>
+        </ScrollViewer>
     </Grid>
 </UserControl>
