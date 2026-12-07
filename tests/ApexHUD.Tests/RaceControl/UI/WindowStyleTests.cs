@@ -19,14 +19,48 @@ using Forms = System.Windows.Forms;
 
 namespace ApexHUD.Tests.RaceControl.UI;
 
-/// <summary>Runs WPF code on a fresh STA thread with its own dispatcher (as the other WPF tests do).</summary>
+/// <summary>
+/// Runs WPF code on a fresh STA thread with its own dispatcher (as the other WPF tests do), one body at a time.
+/// </summary>
+/// <remarks>
+/// DL-055: WPF keeps one process-wide BAML schema context (<c>XamlReader.BamlSharedSchemaContext</c>) whose known types
+/// fill their member caches lazily and without a lock: <c>WpfXamlType.Members</c> creates its dictionary with a plain
+/// check-then-store, and <c>CacheAndReturnXamlMember</c> reads it twice (<c>TryAdd</c>, then the indexer). When several
+/// STA threads load BAML for the first time at once, one of them can replace the dictionary between the two reads and the
+/// indexer throws <c>KeyNotFoundException</c> (seen as «The given key 'RowDefinitions' was not present» in
+/// <c>InitializeComponent</c>). The application has one UI thread and never meets it; parallel test classes do. So the
+/// bodies run under one process-wide lock.
+/// <para>A <see cref="Run"/> called from inside a body (directly, or from a thread or task the body started) must not wait
+/// for the lock its own caller holds — that would wait for itself forever. The lock is taken only by a caller outside every
+/// body: the body's thread sets <see cref="InBody"/>, and an <see cref="AsyncLocal{T}"/> flows with the execution context
+/// into the threads and tasks the body starts, while the caller's own context never sees it. A nested body runs while the
+/// outer one waits for it in <c>Join</c>, so bodies still never overlap. Phase-2 tests with their own STA threads
+/// (<c>InputGraphTests</c>, <c>TrackMapCanvasTests</c>, <c>WindowEventTests</c>) do not take the lock.</para>
+/// </remarks>
 internal static class Sta
 {
+    private static readonly object Gate = new();
+    private static readonly AsyncLocal<bool> InBody = new();
+
+    /// <summary>Whether the current code runs inside a body of <see cref="Run"/> (or a thread or task it started).</summary>
+    internal static bool IsInBody => InBody.Value;
+
     public static void Run(Action action)
+    {
+        if (InBody.Value)
+        {
+            RunOnSta(action);
+            return;
+        }
+        lock (Gate) RunOnSta(action);
+    }
+
+    private static void RunOnSta(Action action)
     {
         Exception? error = null;
         var t = new Thread(() =>
         {
+            InBody.Value = true;
             try { action(); }
             catch (Exception ex) { error = ex; }
             finally { Dispatcher.CurrentDispatcher.InvokeShutdown(); }
@@ -35,6 +69,161 @@ internal static class Sta
         t.Start();
         t.Join();
         if (error != null) ExceptionDispatchInfo.Capture(error).Throw();
+    }
+}
+
+/// <summary>
+/// DL-055 — <see cref="Sta.Run"/> itself: bodies from parallel callers never overlap, and a <see cref="Sta.Run"/> nested in
+/// a body (directly, from a thread the body started, from a task) runs instead of waiting for itself. Each call that could
+/// hang if the lock were wrong runs on a helper thread joined with a deadline, so a regression fails instead of stopping
+/// the run. The deadlines are long: the lock is shared with every UI test of the run, so a caller may wait behind them.
+/// </summary>
+public class StaTests
+{
+    private static readonly TimeSpan Deadline = TimeSpan.FromMinutes(5);
+
+    /// <summary>Runs <paramref name="call"/> on a background thread; fails if it has not returned by the deadline.</summary>
+    private static void WithinDeadline(string what, Action call)
+    {
+        Exception? error = null;
+        var t = new Thread(() =>
+        {
+            try { call(); }
+            catch (Exception ex) { error = ex; }
+        }) { IsBackground = true, Name = "StaTests " + what };
+        t.Start();
+        Assert.True(t.Join(Deadline), what + ": not finished in " + Deadline + " (a Sta.Run waits for itself?)");
+        if (error != null) ExceptionDispatchInfo.Capture(error).Throw();
+    }
+
+    [Fact]
+    public void Bodies_of_parallel_callers_never_overlap()
+    {
+        const int callers = 8;
+        int active = 0, maxActive = 0, ran = 0;
+        var errors = new System.Collections.Concurrent.ConcurrentBag<Exception>();
+        var start = new Barrier(callers);
+        WithinDeadline("parallel callers", () =>
+        {
+            var threads = Enumerable.Range(0, callers).Select(_ => new Thread(() =>
+            {
+                try
+                {
+                    int caller = Environment.CurrentManagedThreadId;
+                    start.SignalAndWait();
+                    Sta.Run(() =>
+                    {
+                        int now = Interlocked.Increment(ref active);
+                        int seen;
+                        while ((seen = Volatile.Read(ref maxActive)) < now && Interlocked.CompareExchange(ref maxActive, now, seen) != seen) { }
+                        Assert.Equal(ApartmentState.STA, Thread.CurrentThread.GetApartmentState());
+                        Assert.NotEqual(caller, Environment.CurrentManagedThreadId); // the body runs on its own STA thread
+                        Assert.True(Sta.IsInBody);
+                        Thread.Sleep(20); // long enough for the other callers to arrive at the lock
+                        Interlocked.Increment(ref ran);
+                        Interlocked.Decrement(ref active);
+                    });
+                    Assert.False(Sta.IsInBody); // the caller's context never sees the flag of the body
+                }
+                catch (Exception ex) { errors.Add(ex); }
+            }) { IsBackground = true }).ToList();
+            threads.ForEach(t => t.Start());
+            threads.ForEach(t => t.Join());
+        });
+        Assert.Empty(errors);
+        Assert.Equal(callers, ran);
+        Assert.Equal(1, maxActive);
+    }
+
+    [Fact]
+    public void A_second_caller_waits_until_the_first_body_ends()
+    {
+        using var firstInside = new ManualResetEventSlim();
+        using var releaseFirst = new ManualResetEventSlim();
+        using var secondRan = new ManualResetEventSlim();
+        var errors = new System.Collections.Concurrent.ConcurrentBag<Exception>();
+        Thread Caller(Action body)
+        {
+            var t = new Thread(() =>
+            {
+                try { Sta.Run(body); }
+                catch (Exception ex) { errors.Add(ex); }
+            }) { IsBackground = true };
+            t.Start();
+            return t;
+        }
+        Thread? first = null, second = null;
+        try
+        {
+            first = Caller(() =>
+            {
+                firstInside.Set();
+                releaseFirst.Wait();
+            });
+            Assert.True(firstInside.Wait(Deadline), "the first body never started");
+
+            second = Caller(secondRan.Set);
+            // The first body holds the lock: the second must not start while it runs (a working lock never lets it)
+            Assert.False(secondRan.Wait(TimeSpan.FromMilliseconds(300)), "the second body ran while the first was running");
+        }
+        finally
+        {
+            releaseFirst.Set();
+        }
+        Assert.True(first.Join(Deadline));
+        Assert.True(secondRan.Wait(Deadline), "the second body never ran after the first ended");
+        Assert.True(second!.Join(Deadline));
+        Assert.Empty(errors);
+    }
+
+    [Fact]
+    public void A_nested_call_from_the_body_its_threads_and_its_tasks_runs_and_does_not_wait_for_itself()
+    {
+        var outerThread = 0;
+        var nested = new System.Collections.Concurrent.ConcurrentBag<(string Where, int Thread, ApartmentState State, bool InBody)>();
+        void Record(string where) => nested.Add((where, Environment.CurrentManagedThreadId, Thread.CurrentThread.GetApartmentState(), Sta.IsInBody));
+
+        WithinDeadline("nested calls", () =>
+        {
+            Assert.False(Sta.IsInBody);
+            Sta.Run(() =>
+            {
+                outerThread = Environment.CurrentManagedThreadId;
+                // 1. directly from the body
+                Sta.Run(() => Record("direct"));
+                // 2. twice nested
+                Sta.Run(() => Sta.Run(() => Record("twice")));
+                // 3. from a plain thread the body started and joins
+                Exception? helperError = null;
+                var helper = new Thread(() =>
+                {
+                    try { Sta.Run(() => Record("thread")); }
+                    catch (Exception ex) { helperError = ex; }
+                }) { IsBackground = true };
+                helper.Start();
+                Assert.True(helper.Join(Deadline), "the nested call from a thread of the body waited for itself");
+                Assert.Null(helperError);
+                // 4. from a task the body waits for
+                Assert.True(Task.Run(() => Sta.Run(() => Record("task"))).Wait(Deadline), "the nested call from a task waited for itself");
+                // 5. an exception of a nested body reaches the outer body, and the next nested call still runs
+                Assert.Throws<InvalidOperationException>(() => Sta.Run(() => throw new InvalidOperationException("nested")));
+                Sta.Run(() => Record("after-throw"));
+            });
+            Assert.False(Sta.IsInBody); // the caller's context is unchanged after the body
+        });
+
+        Assert.Equal(["after-throw", "direct", "task", "thread", "twice"], nested.Select(n => n.Where).Order().ToArray());
+        Assert.All(nested, n =>
+        {
+            Assert.Equal(ApartmentState.STA, n.State);
+            Assert.True(n.InBody);
+            Assert.NotEqual(outerThread, n.Thread); // every nested body has its own STA thread
+        });
+
+        // The lock was released by the outer call: a new top-level call runs
+        var ranAfter = false;
+        WithinDeadline("call after the nested ones", () => Sta.Run(() => ranAfter = true));
+        Assert.True(ranAfter);
     }
 }
 
