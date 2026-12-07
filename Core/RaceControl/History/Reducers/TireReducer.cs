@@ -21,6 +21,14 @@ public readonly record struct TireAgeRange(TireAgeKind Kind, double Low, double 
 {
     public static TireAgeRange Unknown => new(TireAgeKind.Unknown, double.NaN, double.NaN);
     public bool IsKnown => Kind != TireAgeKind.Unknown;
+
+    /// <summary>
+    /// «в разрыве не наблюдалось» (05 §7.3, DL-027; 07 §13 П11 з3): an observation gap that split nothing (a short gap
+    /// with the car on the track at both boundaries) lies after the last point the age is counted from. The age
+    /// continues as if there was no service in it — an assumption, not a fact: the Λ_min threshold does not prove that
+    /// the tyres were not changed. Set only on a known age, and only by <see cref="TireReducer.Age(RaceHistoryState, EntryHistory, double)"/>.
+    /// </summary>
+    public bool UnobservedGap { get; init; }
 }
 
 /// <summary>
@@ -36,11 +44,23 @@ public readonly record struct TireAgeRange(TireAgeKind Kind, double Low, double 
 /// (03 §4) and are not used.
 /// </para>
 /// <para>
-/// Observation break (06 §14.4, DL-022, DL-025): a stint after the first one that began without a visit
-/// (<see cref="StintRecord.StartVisit"/> = 0 — the history split it at a gap: <c>ProcessRestart</c>, a rejoin, and
-/// with HIST-01-f2 any gap long enough to hide a stop) is treated like an unobserved visit at the moment the observation
-/// resumed: tyres may have been changed in it, but no change and no visit is invented. Its lap is the stint's start lap
-/// (laps completed when it began, learned from its first lap); until that lap is known the age is "?".
+/// Observation gaps (05 §7.3, three notions kept apart: the gap is a fact, the stint boundary a decision of the
+/// reducers, the service in the gap stays unknown; DL-022, DL-025, DL-027):
+/// <list type="bullet">
+/// <item>Car on pit road or in the box at a gap boundary, any gap length: the history has a visit with an unknown end or
+/// start (<see cref="PitReducer"/>). Without a Pit Wall mark on it its tyre outcome is Unknown like any unobserved visit,
+/// so the age is a range from it. A Pit Wall mark on such a visit is what the user saw and is used as on any visit.</item>
+/// <item>Car on the track at both boundaries, gap not shorter than Λ_min (and <c>ProcessRestart</c>): the history split
+/// the stint — a stint after the first one that began without a visit (<see cref="StintRecord.StartVisit"/> = 0). Such a
+/// break is treated like an unobserved visit at the moment the observation resumed: tyres may have been changed in it,
+/// but no change, no visit and no tyre set is invented. Its lap is the stint's start lap (laps completed when it began,
+/// learned from its first lap); until that lap is known the age is "?".</item>
+/// <item>Car on the track at both boundaries, shorter gap: nothing is split and nothing is invented; the tyre knowledge
+/// is not raised either. The age continues from the same basis, labelled «в разрыве не наблюдалось»
+/// (<see cref="TireAgeRange.UnobservedGap"/>, <see cref="Age(RaceHistoryState, EntryHistory, double)"/>): the threshold
+/// is no proof that the tyres were not changed. A later "не меняли" does not remove the label (the gap is before it);
+/// a later known or uncertain change does.</item>
+/// </list>
 /// </para>
 /// <para>
 /// Laps of a visit = laps completed at the tyre change (stall start, else entry, stall end, exit), from the lap records:
@@ -97,6 +117,44 @@ public static class TireReducer
         double hi = Math.Max(Math.Max(a.High, b.High), Math.Max(c.High, d.High));
         if (double.IsPositiveInfinity(hi)) return new(TireAgeKind.AtLeast, lo, hi);
         return new(lo == hi ? TireAgeKind.Exact : TireAgeKind.Range, lo, hi);
+    }
+
+    /// <summary>
+    /// Age of the entry's tyres (<see cref="Age(TireHistory, double)"/>) with the label «в разрыве не наблюдалось»
+    /// (<see cref="TireAgeRange.UnobservedGap"/>) when, for any wheel, an observation gap ends after the last point its
+    /// age is counted from. A pure function of the state; the projection itself is not changed.
+    /// </summary>
+    public static TireAgeRange Age(RaceHistoryState s, EntryHistory en, double lapsNow)
+    {
+        ArgumentNullException.ThrowIfNull(s);
+        ArgumentNullException.ThrowIfNull(en);
+        var age = Age(en.Tires, lapsNow);
+        if (!age.IsKnown) return age;
+        bool gap = UnobservedGap(s, en, FL) || UnobservedGap(s, en, FR) || UnobservedGap(s, en, RL) || UnobservedGap(s, en, RR);
+        return gap ? age with { UnobservedGap = true } : age;
+    }
+
+    /// <summary>
+    /// True when an observation gap that is not represented in the basis of <paramref name="wheel"/> ends after the last
+    /// point the age is counted from (05 §7.3, П11 з3): that point is the latest Changed, Unknown or PossiblyChanged visit
+    /// (its end: the exit, the first moment seen after a gap) or observation break (its resumption), else the start of the
+    /// entry's history. A gap inside such a visit, or the gap a break was split at, ends at that point and does not count;
+    /// "не меняли" visits are skipped (a confirmation after the gap does not resolve it). LateJoin (the history start) and
+    /// SkippedUnknownEvents (not a loss of observation) are not gaps here.
+    /// </summary>
+    public static bool UnobservedGap(RaceHistoryState s, EntryHistory en, WheelSet wheel)
+    {
+        ArgumentNullException.ThrowIfNull(s);
+        ArgumentNullException.ThrowIfNull(en);
+        double from = BasisEnd(en, wheel);
+        if (double.IsPositiveInfinity(from)) return false;
+        foreach (var g in s.Gaps)
+        {
+            if (g.Reason is GapReason.LateJoin or GapReason.SkippedUnknownEvents) continue;
+            double end = double.IsNaN(g.To) ? double.PositiveInfinity : g.To;
+            if (end > from) return true;
+        }
+        return false;
     }
 
     /// <summary>
@@ -336,6 +394,61 @@ public static class TireReducer
     }
 
     private static double BreakKey(StintRecord st) => double.IsNaN(st.StartTime) ? double.PositiveInfinity : st.StartTime;
+
+    /// <summary>
+    /// Session time where the last point of the basis of <paramref name="wheel"/> ends, walking back over visits and
+    /// breaks in the order of <see cref="Basis"/>: a break — its resumption (+∞ when unknown); a visit that is not
+    /// "не меняли" — its exit (+∞ while it is open: the car is still in the pits), else its latest known moment; none —
+    /// the start of the entry's history (−∞ when unknown, so any gap counts).
+    /// </summary>
+    private static double BasisEnd(EntryHistory en, WheelSet wheel)
+    {
+        var visits = en.Visits;
+        var outcomes = en.Tires.Visits;
+        bool matched = Matches(outcomes, visits);
+        int nv = visits.Count;
+        var keys = nv == 0 ? Array.Empty<double>() : new double[nv];
+        double prev = double.NegativeInfinity;
+        for (int i = 0; i < nv; i++)
+        {
+            double t = ChangeTime(visits[i]);
+            prev = double.IsNaN(t) ? prev : Math.Max(prev, t);
+            keys[i] = prev;
+        }
+
+        var stints = en.Stints;
+        int vi = nv - 1;
+        int si = stints.Count - 1;
+        while (true)
+        {
+            while (si >= 1 && stints[si].StartVisit != 0) si--;
+            bool hasBreak = si >= 1;
+            bool hasVisit = vi >= 0;
+            if (!hasBreak && !hasVisit) break;
+            double breakKey = hasBreak ? BreakKey(stints[si]) : double.NegativeInfinity;
+            if (hasBreak && (!hasVisit || breakKey > keys[vi])) return breakKey;
+
+            // Outcomes not derived for these visits (not a folded state): every visit counts as unobserved.
+            var o = matched ? Of(outcomes[vi], wheel) : TyreChangeOutcome.Unknown;
+            if (o != TyreChangeOutcome.NotChanged) return VisitEndTime(visits[vi]);
+            vi--;
+        }
+        return double.IsFinite(en.Coverage.StartSessionTime) ? en.Coverage.StartSessionTime
+            : double.IsFinite(en.FirstSeenSessionTime) ? en.FirstSeenSessionTime
+            : double.NegativeInfinity;
+    }
+
+    /// <summary>End of a visit: +∞ while open; else the exit, else the latest known moment, else −∞.</summary>
+    private static double VisitEndTime(PitVisit v)
+    {
+        if (PitReducer.IsOpen(v)) return double.PositiveInfinity;
+        if (double.IsFinite(v.ExitTime)) return v.ExitTime;
+        double end = double.NegativeInfinity;
+        if (double.IsFinite(v.StallEnd)) end = Math.Max(end, v.StallEnd);
+        if (double.IsFinite(v.StallStart)) end = Math.Max(end, v.StallStart);
+        if (double.IsFinite(v.EntryTime)) end = Math.Max(end, v.EntryTime);
+        return end;
+    }
 
     private static TyreChangeOutcome Of(in TireVisitOutcome o, WheelSet wheel) => wheel switch
     {
