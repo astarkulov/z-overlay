@@ -670,7 +670,9 @@ public class UserRulesTests
     {
         var a = StopsModel.Analyze(E23(212.05));
         Assert.Contains(new ExcludedStint(35, StintExclusion.ObservationGap), a.Excluded);
-        // A gap shorter than Λ_min cannot hide a stop: the same 35 with a 40 s gap would be in Ŝ.
+        // П11 (з3) after MATH-07-f1 (DL-027): a gap shorter than Λ_min on the track does not prove that there was no
+        // service, but for a completed stint it keeps representativeness — the same division heuristic. The same 35 with
+        // a 40 s gap stays in Ŝ.
         var shortGap = E23(212.05) with
         {
             Stints = [N(20), N(26), N(27), N(31) with { CautionLaps = 6 }, N(28), Anomalous(9), N(20), N(35) with { GapSeconds = 40 }],
@@ -684,10 +686,13 @@ public class UserRulesTests
     [Theory]
     [Trait("Rule", "П11 з")]
     // Analytic (б): stints 27, 28, 26 (Ŝ 26/27/28), current stint 20 laps, 5 laps since the gap, D = 100.
-    // Short gap (30 s < Λ_min 60): a = 20 → n(28, 20) = ceil(92/28) = 4, n(27, 20) = ceil(93/27) = 4, n(26, 20) = ceil(94/26) = 4.
     // Long gap (90 s) or unknown Λ_min: a_lo = 5, a_hi = 20 → n_lo = n(28, 5) = ceil(77/28) = 3, n_mid = n(27, 20) = 4,
     // n_hi = n(26, 20) = 4.
-    [InlineData(30, 60, 20, 4, 4, 4)]
+    // Short gap (30 s < Λ_min 60) on the track — changed by the user's decision (DL-027, DL-032; 07 §13 П11 з3 in the
+    // MATH-07-f1 wording): it was «4 (4–4)», «разрыв короче Λ_min остановку скрыть не может». Now the centre is
+    // without service, a = 20: n(27, 20) = ceil(93/27) = 4, n(28, 20) = ceil(92/28) = 4, n(26, 20) = ceil(94/26) = 4;
+    // the range is the union with the П7 scenario a_lo = 5 (3, 4, 4 above): «4 (3–4)». a_lo of the centre stays 20.
+    [InlineData(30, 60, 20, 3, 4, 4)]
     [InlineData(90, 60, 5, 3, 4, 4)]
     [InlineData(30, double.NaN, 5, 3, 4, 4)]
     public void P11z_gap_in_the_current_stint_is_a_stop_of_unknown_purpose(double gap, double lane, double ageLo, double nLo, double nMid, double nHi)
@@ -806,6 +811,390 @@ public class UserRulesTests
         Assert.Equal(new double[] { 20 }, a.IncompleteBounds);   // П11 (б): stint 3 has no gap → a lower bound
         Assert.Equal(3, a.AgeLo, 9);
         Assert.Equal(3, a.AgeHi, 9);
+    }
+
+    // ================================================================== П11 (з) in the MATH-07-f1 wording (DL-027, DL-032), E24
+    //
+    // 07 §13 E24: representative stints 30, 31, 32 (Ŝ 30/31/32); last ordinary Stop on lap 400; a 20 s telemetry gap at
+    // lap 420; Λ_min = 25 s; now 432 laps done, L_rem = 64, K_fin = 496. Literals of 07 E24 (recomputed by
+    // tools/Verify-Oracles.ps1); the numbers that 07 does not print (the confirmed visit, the analytic theory case) are
+    // hand-computed in the comments and were recomputed by an independent walk over the empty-tank marks (stops = marks
+    // before K_fin, stop laps = first crossing at or after each mark), not by the code under test.
+
+    private static readonly CompletedStint[] E24Stints = [N(30), N(31), N(32)];
+
+    /// <summary>E24 (a) X: the visit at 420 crossed the gap (HIST-01-f2: exit unseen) — a stop of unknown purpose.</summary>
+    private static RivalStopsInput E24a() => new()
+    {
+        Stints = [.. E24Stints, new CompletedStint(20, StintEndKind.Unknown) { EndVisitGapSeconds = 20 }],
+        CurrentStintLaps = 12,
+        MinLaneSeconds = 25,
+        Progress = 432,
+        DistanceToFinish = 64,
+    };
+
+    /// <summary>E24 (b) Y: continuous stint from 400 (a = 32) with a 20 s gap on the track ending at 420 (12 laps ago).</summary>
+    private static RivalStopsInput E24b(double gapSeconds = 20, bool atPitLane = false) => new()
+    {
+        Stints = E24Stints,
+        CurrentStintLaps = 32,
+        CurrentGapSeconds = gapSeconds,
+        LapsSinceCurrentGap = 12,
+        CurrentGapAtPitLane = atPitLane,
+        MinLaneSeconds = 25,
+        Progress = 432,
+        DistanceToFinish = 64,
+    };
+
+    /// <summary>E24 (a) numbers: «3 (2–3)», window 432–452, Ŝ 30/31/32, stops 433, 463, 494.</summary>
+    private static void AssertE24a(StopsEstimate e)
+    {
+        Assert.Equal(12, e.AgeLo, 9);                      // a_lo = 432 − 420
+        Assert.Equal(32, e.AgeHi, 9);                      // a_hi = 432 − 400
+        AssertRange(e.StintCapacity, 30, 31, 32);          // П8 by a_lo = 12 only; П11 (в) inactive (12 ≤ 31)
+        AssertRange(e.StopsRemaining, 2, 3, 3);            // n(32, 12) = 2; n(31, 31) = 3; n(30, 30) = 3
+        AssertWindow(e.PitWindowLaps, 432, 452);           // [432 + max(0, 30 − 32), 432 + (32 − 12)]
+        Assert.Equal(new[] { 433, 463, 494 }, e.PlannedStopLaps);   // p_exit = 432 − 31 = 401
+        Assert.Equal(2, e.FinalStintLaps, 9);              // 496 − 494
+        Assert.True(e.Notes.HasFlag(StopsRuleNotes.PitLaneGap));
+        Assert.True(e.Notes.HasFlag(StopsRuleNotes.MinimalRefuel));       // 31 − 32 and 30 − 32 < 0
+        Assert.False(e.Notes.HasFlag(StopsRuleNotes.ShortGapInCurrentStint));
+        Assert.Null(e.IfServiced);
+    }
+
+    [Fact]
+    [Trait("Rule", "П11 з")]
+    [Trait("Oracle", "E24")]
+    [Trait("AC", "AC-M-22")]
+    public void P11z1_E24a_car_in_the_box_before_the_telemetry_loss_20s_is_a_stop_of_unknown_purpose()
+    {
+        var e = StopsModel.ForRival(E24a());
+        AssertE24a(e);
+        Assert.True(e.Notes.HasFlag(StopsRuleNotes.UnknownStop));
+        // The 20-lap stint that ended at the visit across the gap is not representative; Ŝ stays 30/31/32.
+        Assert.Contains(new ExcludedStint(20, StintExclusion.NotFull), e.ExcludedStints);
+        Assert.Equal(3, e.StintsUsed);
+        // Documented error «разрыв короче Λ_min остановку скрыть не может» (the visit lost, a continuous stint from 400,
+        // a = 32): Ŝ 32/32/33, «2 (2–2)», window 432–433.
+        var lost = StopsModel.ForRival(new RivalStopsInput
+        {
+            Stints = E24Stints, CurrentStintLaps = 32, Progress = 432, DistanceToFinish = 64, MinLaneSeconds = 25,
+        });
+        AssertRange(lost.StopsRemaining, 2, 2, 2);
+        AssertWindow(lost.PitWindowLaps, 432, 433);
+        Assert.NotEqual(lost.StopsRemaining, e.StopsRemaining);
+    }
+
+    [Theory]
+    [Trait("Rule", "П11 з")]
+    [Trait("Oracle", "E24")]
+    // П11 (з1): the car on pit road or in the box at a gap boundary — any length, the Λ_min threshold does not apply.
+    [InlineData(1.0)]
+    [InlineData(20.0)]
+    [InlineData(24.9)]
+    [InlineData(25.0)]
+    [InlineData(600.0)]
+    [InlineData(double.NaN)]
+    public void P11z1_pit_lane_at_a_gap_boundary_any_length_gives_E24a(double gapSeconds)
+    {
+        var e = StopsModel.ForRival(E24b(gapSeconds, atPitLane: true));
+        AssertE24a(e);
+        Assert.True(e.Notes.HasFlag(StopsRuleNotes.GapInCurrentStint));
+    }
+
+    [Fact]
+    [Trait("Rule", "П11 з")]
+    [Trait("Oracle", "E24")]
+    public void P11z1_the_gap_of_the_visit_the_open_stint_starts_at_is_not_counted_again_as_a_gap_on_the_track()
+    {
+        // The open stint starts at the visit across the gap, so the same 20 s gap also touches it; the crossing-based
+        // "laps since the gap" can be up to a lap short (11 instead of 12). It is the з1 visit, not a з3 gap on the track:
+        // E24 (a) unchanged, no union, one П11 (з) line about the box.
+        var e = StopsModel.ForRival(E24a() with { CurrentGapSeconds = 20, LapsSinceCurrentGap = 11 });
+        AssertE24a(e);
+        Assert.False(e.Notes.HasFlag(StopsRuleNotes.GapInCurrentStint));
+        Assert.DoesNotContain("на трассе", Line(e, StopsRule.P11z).Text);
+        // A different gap later in the open stint (5 s on the track, 4 laps ago) is з3 on top of (a): a_lo bound 4.
+        var later = StopsModel.ForRival(E24a() with { CurrentGapSeconds = 5, LapsSinceCurrentGap = 4 });
+        Assert.True(later.Notes.HasFlag(StopsRuleNotes.ShortGapInCurrentStint));
+        Assert.Equal(4, later.IfServiced!.AgeLo, 9);
+        Assert.Equal(3, later.StopsRemaining.Mid, 9);   // the centre of (a)
+    }
+
+    [Fact]
+    [Trait("Rule", "П11 з")]
+    [Trait("Oracle", "E24")]
+    public void P11z1_explanation_names_the_box_the_gap_and_the_assumption()
+    {
+        // 07 §13: «X: стоял в боксе, когда пропали данные (20 с), — выезд не наблюдался, сервис неизвестен. Центр — без
+        // подтверждённой заправки (допущение): 3 остановки; если заправили полностью — 2».
+        var e = StopsModel.ForRival(E24a());
+        var z = Line(e, StopsRule.P11z).Text;
+        Assert.Contains("стоял в боксе", z);
+        Assert.Contains("(20 с)", z);
+        Assert.Contains("сервис неизвестен", z);
+        var p7 = Line(e, StopsRule.P7).Text;
+        Assert.Contains("без подтверждённой заправки (допущение): 3", p7);
+        Assert.Contains("полностью — 2", p7);
+        var rules = StopsModel.Explain(e, "X").Select(l => l.Rule).ToList();
+        Assert.Single(rules, r => r == StopsRule.P11z);
+    }
+
+    [Fact]
+    [Trait("Rule", "П11 з")]
+    public void P11z1_stints_touching_a_visit_across_a_gap_are_not_representative()
+    {
+        // The stint that ended at the visit and the one that started at it are both left out — also when the visit was
+        // confirmed later (an ordinary end): the gap hid part of the visit (DL-027).
+        var unknown = StopsModel.Analyze(new RivalStopsInput
+        {
+            Stints = [.. E24Stints, new CompletedStint(20, StintEndKind.Unknown) { EndVisitGapSeconds = 20 }, N(31)],
+            CurrentStintLaps = 5, MinLaneSeconds = 25,
+        });
+        Assert.Equal(new double[] { 30, 31, 32 }, unknown.FullStints);
+        Assert.Equal(new[] { new ExcludedStint(20, StintExclusion.NotFull), new ExcludedStint(31, StintExclusion.AfterUnknownStop) }, unknown.Excluded);
+
+        var confirmed = StopsModel.Analyze(new RivalStopsInput
+        {
+            Stints = [.. E24Stints, N(29) with { EndVisitGapSeconds = 20 }, N(31)],
+            CurrentStintLaps = 5, MinLaneSeconds = 25,
+        });
+        Assert.Equal(new double[] { 30, 31, 32 }, confirmed.FullStints);
+        Assert.Equal(new[] { new ExcludedStint(29, StintExclusion.ObservationGap), new ExcludedStint(31, StintExclusion.ObservationGap) }, confirmed.Excluded);
+        // A completed stint with a 20 s gap on the track (з3) keeps representativeness: the same division heuristic.
+        var onTrack = StopsModel.Analyze(new RivalStopsInput
+        {
+            Stints = [.. E24Stints, N(29) with { GapSeconds = 20 }], CurrentStintLaps = 5, MinLaneSeconds = 25,
+        });
+        Assert.Equal(new double[] { 30, 31, 32, 29 }, onTrack.FullStints);
+    }
+
+    [Fact]
+    [Trait("Rule", "П11 з")]
+    [Trait("Oracle", "E24")]
+    public void P11z1_history_adapter_visit_across_a_gap_is_unknown_and_a_confirmation_replaces_it()
+    {
+        // Synthetic history after HIST-01-f2: X stopped in the box (visit 4), the telemetry was lost 42000–42020 while it
+        // stood there, it was found on the track at the gap end — exit unseen, the visit AfterGap | Partial, the next
+        // stint PartialStart. Stints 30, 31, 32 by ordinary Stops before.
+        var visits = ImmutableList.Create(
+            new PitVisit { VisitNumber = 1, Kind = VisitKind.Stop, End = VisitEnd.Completed, StationarySeconds = 28, EntryTime = 3000, ExitTime = 3060 },
+            new PitVisit { VisitNumber = 2, Kind = VisitKind.Stop, End = VisitEnd.Completed, StationarySeconds = 28, EntryTime = 6200, ExitTime = 6260 },
+            new PitVisit { VisitNumber = 3, Kind = VisitKind.Stop, End = VisitEnd.Completed, StationarySeconds = 28, EntryTime = 9500, ExitTime = 9560 },
+            new PitVisit
+            {
+                VisitNumber = 4, Kind = VisitKind.Stop, End = VisitEnd.Completed, EntryTime = 41980, StallStart = 41990, ExitTime = 42020,
+                Quality = EventQuality.AfterGap | EventQuality.Partial,
+            });
+        var stints = ImmutableList.Create(
+            new StintRecord { StintNumber = 1, EndVisit = 1, Laps = 30, StartTime = 0, EndTime = 3000 },
+            new StintRecord { StintNumber = 2, StartVisit = 1, EndVisit = 2, Laps = 31, StartTime = 3060, EndTime = 6200 },
+            new StintRecord { StintNumber = 3, StartVisit = 2, EndVisit = 3, Laps = 32, StartTime = 6260, EndTime = 9500 },
+            new StintRecord { StintNumber = 4, StartVisit = 3, EndVisit = 4, Laps = 20, StartTime = 39900, EndTime = 41980 },
+            new StintRecord { StintNumber = 5, StartVisit = 4, Laps = 12, StartTime = 42020, Coverage = CoverageFlags.PartialStart });
+        var entry = new EntryHistory(0, new EntryIdentity { Key = new EntryKey { CarIdx = 3 } }, EntryStatus.Running,
+            ImmutableList<LapRecord>.Empty, visits, stints, ImmutableList<DriverSpell>.Empty, TireHistory.Empty, HistoryCoverage.Full);
+        var gaps = new[] { new GapPeriod(GapReason.SourceStale, 42000, 42020, 0, 0, 0, 0, 0) };
+
+        var list = StopsModel.CompletedStintsFrom(entry, _ => false, out bool startKnown, gaps);
+        Assert.True(startKnown);
+        Assert.Equal(4, list.Count);
+        Assert.Equal(new CompletedStint(20, StintEndKind.Unknown) { EndVisitGapSeconds = 20 }, list[3]);   // 42020 − 42000
+        var e = StopsModel.ForRival(new RivalStopsInput { Stints = list, CurrentStintLaps = 12, MinLaneSeconds = 25, Progress = 432, DistanceToFinish = 64 });
+        AssertE24a(e);
+
+        // Without gap periods the length is unknown, the visit is still a stop of unknown purpose.
+        Assert.True(double.IsNaN(StopsModel.CompletedStintsFrom(entry, _ => false, out _)[3].EndVisitGapSeconds));
+        Assert.Equal(StintEndKind.Unknown, StopsModel.CompletedStintsFrom(entry, _ => false, out _)[3].End);
+
+        // New reliable data about visit 4 (a mark or a later observation that it was an ordinary refuel): recomputed.
+        var marked = StopsModel.CompletedStintsFrom(entry, _ => false, out _, gaps, v => v.VisitNumber == 4 ? StintEndKind.NormalStop : null);
+        Assert.Equal(new CompletedStint(20, StintEndKind.NormalStop) { EndVisitGapSeconds = 20 }, marked[3]);
+    }
+
+    /// <summary>E24 (b) numbers: «2 (2–3)», window 432–452, stops 433, 464 (centre), «если сервис — 3 (2–3), 432–452».</summary>
+    [Fact]
+    [Trait("Rule", "П11 з")]
+    [Trait("Oracle", "E24")]
+    [Trait("AC", "AC-M-22")]
+    public void P11z3_E24b_short_gap_on_the_track_centre_without_service_range_is_the_union_with_P7()
+    {
+        var e = StopsModel.ForRival(E24b());
+        // Centre — as without the gap (assumption), a = 32: Ŝ' 32/32/33 (П8, П11 в: max(32, 32 + (32 − 31))), n_mid = 2.
+        Assert.Equal(32, e.AgeLo, 9);
+        Assert.Equal(32, e.AgeHi, 9);
+        AssertRange(e.StopsRemaining, 2, 2, 3);            // n_lo = min(2, 2), n_hi = max(2, 3): «2 (2–3)»
+        AssertWindow(e.PitWindowLaps, 432, 452);           // [min(432, 432), max(433, 452)]
+        Assert.Equal(432, e.PitWindowLaps.Mid, 9);         // centre: 432 + max(0, 32 − 32)
+        Assert.Equal(new[] { 433, 464 }, e.PlannedStopLaps);   // from p_exit = 400: 433, ceil(400 + 64); 496 is not before K_fin
+        AssertRange(e.StintCapacity, 30, 32, 33);          // union of 32/32/33 and 30/31/32, centre 32
+        Assert.True(e.Notes.HasFlag(StopsRuleNotes.ShortGapInCurrentStint));
+        Assert.False(e.Notes.HasFlag(StopsRuleNotes.GapInCurrentStint));
+        Assert.False(e.Notes.HasFlag(StopsRuleNotes.PitLaneGap));
+        Assert.False(e.Notes.HasFlag(StopsRuleNotes.UnknownStop));   // the centre has no stop of unknown purpose
+        // The serviced scenario — П7 with a_lo = 432 − 420 = 12: «3 (2–3)», 432–452, as in (a).
+        Assert.NotNull(e.IfServiced);
+        AssertRange(e.IfServiced!.StopsRemaining, 2, 3, 3);
+        AssertWindow(e.IfServiced.PitWindowLaps, 432, 452);
+        Assert.Equal(12, e.IfServiced.AgeLo, 9);
+    }
+
+    [Fact]
+    [Trait("Rule", "П11 з")]
+    [Trait("Oracle", "E24")]
+    public void P11z3_E24b_documented_errors()
+    {
+        // «короткий разрыв остановку скрыть не может»: «2 (2–2)», 432–433 — the uncertainty of service is hidden.
+        var hidden = StopsModel.ForRival(E24b(), StopsRules.Default with { ShortGapWidensRange = false });
+        AssertRange(hidden.StopsRemaining, 2, 2, 2);
+        AssertWindow(hidden.PitWindowLaps, 432, 433);
+        // «короткий разрыв на трассе — как стоянка неизвестного назначения» (П7 whole, here by a Λ_min below 20 s): «3 (2–3)»
+        // — the centre assumes a refuel in the gap on the track.
+        var wholeP7 = StopsModel.ForRival(E24b() with { MinLaneSeconds = 10 });
+        AssertRange(wholeP7.StopsRemaining, 2, 3, 3);
+        var e = StopsModel.ForRival(E24b());
+        Assert.Equal(2, e.StopsRemaining.Mid, 9);
+        Assert.NotEqual(hidden.StopsRemaining, e.StopsRemaining);
+        Assert.NotEqual(wholeP7.StopsRemaining.Mid, e.StopsRemaining.Mid);
+    }
+
+    [Fact]
+    [Trait("Rule", "П11 з")]
+    [Trait("Oracle", "E24")]
+    public void P11z3_explanation_names_the_gap_the_assumption_both_bounds_and_not_a_guaranteed_bound()
+    {
+        // 07 §13: «Y: разрыв данных 20 с на трассе — обслуживание в нём не наблюдалось. Центр — без обслуживания
+        // (допущение): 2 остановки; если в разрыве был сервис — до 3, окно до круга 452». DL-032: the range is not shown
+        // as a guaranteed physical bound.
+        var lines = StopsModel.Explain(StopsModel.ForRival(E24b()), "Y");
+        var z = Assert.Single(lines, l => l.Rule == StopsRule.P11z).Text;
+        Assert.StartsWith("Y: разрыв данных 20 с на трассе", z);
+        Assert.Contains("обслуживание в нём не наблюдалось", z);
+        Assert.Contains("без обслуживания (допущение): 2", z);
+        Assert.Contains("если в разрыве был сервис — до 3", z);
+        Assert.Contains("окно до круга 452", z);
+        Assert.Contains("не гарантированная граница", z);
+        // The centre does not assume a refuel: no П7 line «без подтверждённой заправки».
+        Assert.DoesNotContain(lines, l => l.Rule == StopsRule.P7);
+        // П8 of the centre is labelled as the assumption.
+        Assert.Contains("если в разрыве не было обслуживания (допущение)", Assert.Single(lines, l => l.Rule == StopsRule.P8).Text);
+    }
+
+    [Theory]
+    [Trait("Rule", "П11 з")]
+    // Boundary of з2 / з3: «не короче Λ_min» splits (з2, П7 whole: «3 (2–3)»), shorter keeps the centre (з3: «2 (2–3)»).
+    [InlineData(25.0, 3, true)]
+    [InlineData(60.0, 3, true)]
+    [InlineData(24.9, 2, false)]
+    [InlineData(1.0, 2, false)]
+    public void P11z2_gap_not_shorter_than_lambda_min_is_a_stop_of_unknown_purpose_shorter_is_z3(double gapSeconds, double centre, bool long_)
+    {
+        var e = StopsModel.ForRival(E24b(gapSeconds));
+        AssertRange(e.StopsRemaining, 2, centre, 3);
+        AssertWindow(e.PitWindowLaps, 432, 452);
+        Assert.Equal(long_, e.Notes.HasFlag(StopsRuleNotes.GapInCurrentStint));
+        Assert.Equal(!long_, e.Notes.HasFlag(StopsRuleNotes.ShortGapInCurrentStint));
+        Assert.Equal(long_ ? 12 : 32, e.AgeLo, 9);
+        Assert.Equal(long_ ? new[] { 433, 463, 494 } : new[] { 433, 464 }, e.PlannedStopLaps);
+        Assert.Equal(long_, StopsModel.IsLongGap(gapSeconds, 25));
+        // Completed stints: not shorter than Λ_min → not representative (П11 а); shorter → stays.
+        var a = StopsModel.Analyze(new RivalStopsInput { Stints = [.. E24Stints, N(29) with { GapSeconds = gapSeconds }], CurrentStintLaps = 1, MinLaneSeconds = 25 });
+        Assert.Equal(long_, a.Excluded.Contains(new ExcludedStint(29, StintExclusion.ObservationGap)));
+    }
+
+    [Fact]
+    [Trait("Rule", "П11 з")]
+    public void P11z3_invariants_centre_as_without_the_gap_range_is_the_union_pit_never_in_the_past()
+    {
+        // Invariants (в), DL-032, over the gap end (laps since it) and fractional / whole P:
+        // centre, ages and planned stops = the estimate without the gap; the serviced scenario = П7 with a_lo from the gap
+        // end (a long gap at the same point); the range contains both and nothing else; window and stops not in the past.
+        foreach (double fraction in new[] { 0.0, 0.37 })
+            for (double since = 0; since <= 40; since += 0.5)
+            {
+                double p = 432 + fraction;
+                var gap = E24b() with { Progress = p, CurrentStintLaps = 32 + fraction, LapsSinceCurrentGap = since };
+                var e = StopsModel.ForRival(gap);
+                var none = StopsModel.ForRival(gap with { CurrentGapSeconds = 0 });
+                var serviced = StopsModel.ForRival(gap with { CurrentGapSeconds = 60 });
+                Assert.Equal(none.StopsRemaining.Mid, e.StopsRemaining.Mid);
+                Assert.Equal(none.PitWindowLaps.Mid, e.PitWindowLaps.Mid);
+                Assert.Equal(none.PlannedStopLaps, e.PlannedStopLaps);
+                Assert.Equal(none.AgeLo, e.AgeLo);
+                Assert.Equal(Math.Min(none.StopsRemaining.Lo, serviced.StopsRemaining.Lo), e.StopsRemaining.Lo);
+                Assert.Equal(Math.Max(none.StopsRemaining.Hi, serviced.StopsRemaining.Hi), e.StopsRemaining.Hi);
+                Assert.Equal(Math.Min(none.PitWindowLaps.Lo, serviced.PitWindowLaps.Lo), e.PitWindowLaps.Lo);
+                Assert.Equal(Math.Max(none.PitWindowLaps.Hi, serviced.PitWindowLaps.Hi), e.PitWindowLaps.Hi);
+                int lapNow = (int)Math.Floor(p);
+                Assert.True(e.PitWindowLaps.Lo >= lapNow, $"window in the past, since = {since}");
+                int previous = lapNow;
+                foreach (int k in e.PlannedStopLaps) { Assert.True(k > previous, $"stop {k} in the past, since = {since}"); previous = k; }
+                // A gap that ended before the last reference mark (here: the stint start, since ≥ a) changes nothing.
+                if (since >= 32 + fraction) Assert.Equal(none.StopsRemaining, e.StopsRemaining);
+            }
+    }
+
+    [Fact]
+    [Trait("Rule", "П11 з")]
+    [Trait("Oracle", "E24")]
+    public void P11z_new_reliable_data_recomputes_and_narrows_the_range()
+    {
+        // DL-032: with new reliable data the uncertainty is recomputed.
+        var z1 = StopsModel.ForRival(E24a());
+        var z3 = StopsModel.ForRival(E24b());
+
+        // (1) Observed visit / manual mark: the visit at 420 was an ordinary refuel. Ŝ 30/31/32 (the 20-lap stint stays
+        // out — it touches the gap), a_lo = a_hi = 12: n(32, 12) = ceil(44/32) = 2, n(31, 12) = ceil(45/31) = 2,
+        // n(30, 12) = ceil(46/30) = 2 → «2 (2–2)»; window [432 + (30 − 12), 432 + (32 − 12)] = 450–452; stops from
+        // p_exit = 420: max(433, ceil(420 + 31)) = 451, ceil(420 + 62) = 482.
+        var confirmed = StopsModel.ForRival(E24a() with { Stints = [.. E24Stints, N(20) with { EndVisitGapSeconds = 20 }] });
+        AssertRange(confirmed.StopsRemaining, 2, 2, 2);
+        AssertWindow(confirmed.PitWindowLaps, 450, 452);
+        Assert.Equal(new[] { 451, 482 }, confirmed.PlannedStopLaps);
+        Assert.False(confirmed.Notes.HasFlag(StopsRuleNotes.PitLaneGap));
+        Assert.Contains(new ExcludedStint(20, StintExclusion.ObservationGap), confirmed.ExcludedStints);
+        AssertNarrower(confirmed, z1);
+        AssertNarrower(confirmed, z3);
+
+        // (2) No service in the short gap established (the gap is closed): the centre alone, «2 (2–2)», 432–433.
+        var noService = StopsModel.ForRival(E24b() with { CurrentGapSeconds = 0 });
+        AssertRange(noService.StopsRemaining, 2, 2, 2);
+        AssertWindow(noService.PitWindowLaps, 432, 433);
+        Assert.Null(noService.IfServiced);
+        AssertNarrower(noService, z3);
+
+        // (3) Own car with usable fuel data: FuelTracker's number (07 §5.1), not the gap envelope.
+        var fuel = new OwnFuelSample
+        {
+            Available = true, Confidence = ApexHUD.Core.Telemetry.FuelConfidence.Good, PitStopsRemaining = 2, TankLiters = 85,
+            BurnPerLap = 2.8, RaceLapsRemaining = 64, LapsOnFuel = 20,
+        };
+        var own = StopsModel.ForOwnCar(fuel, E24b());
+        AssertRange(own.StopsRemaining, 2, 2, 2);
+        Assert.Equal(StopsBasis.OwnFuel, own.Basis);
+        var ownNoFuel = StopsModel.ForOwnCar(fuel with { Available = false }, E24b());
+        AssertRange(ownNoFuel.StopsRemaining, 2, 2, 3);   // without its fuel the own car is counted as a rival: E24 (b)
+    }
+
+    private static void AssertNarrower(StopsEstimate after, StopsEstimate before)
+    {
+        Assert.True(after.StopsRemaining.Lo >= before.StopsRemaining.Lo && after.StopsRemaining.Hi <= before.StopsRemaining.Hi, "stops widened");
+        Assert.True(after.PitWindowLaps.Lo >= before.PitWindowLaps.Lo && after.PitWindowLaps.Hi <= before.PitWindowLaps.Hi, "window widened");
+        double widthAfter = after.StopsRemaining.Hi - after.StopsRemaining.Lo + after.PitWindowLaps.Hi - after.PitWindowLaps.Lo;
+        double widthBefore = before.StopsRemaining.Hi - before.StopsRemaining.Lo + before.PitWindowLaps.Hi - before.PitWindowLaps.Lo;
+        Assert.True(widthAfter < widthBefore, "range did not narrow");
+    }
+
+    [Fact]
+    [Trait("Rule", "П11 и")]
+    [Trait("Oracle", "E22")]
+    public void P11i_E22_stop_laps_follow_the_MATH_07_f1_time_line()
+    {
+        // 07 §13 E22 after MATH-07-f1 (DL-026, DL-027): effective exit 328 − 25 = 303, stops 329, 353, 378; last stint 6.
+        var e = StopsModel.ForRival(E22());
+        Assert.Equal(new[] { 329, 353, 378 }, e.PlannedStopLaps);
+        Assert.Equal(6, e.FinalStintLaps, 9);
+        Assert.Null(e.IfServiced);
     }
 
     // ================================================================== П4 ε≈ as a setting (DL-023), E14, E21, E4
