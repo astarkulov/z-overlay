@@ -17,6 +17,27 @@ public enum TimelineChange : byte
     Reopened = 4,
     /// <summary>A timeline restored from the journal was handed to the router and waits for its race.</summary>
     Restored = 5,
+    /// <summary>
+    /// A closed Live timeline of this process continues (06 §14.5, DL-027, DL-031 (а)): its race came back with a reliable
+    /// identity match, or events of the same race followed the user's close. First event: <c>TelemetryGapDetected{SourceChanged}</c>.
+    /// </summary>
+    Resumed = 6,
+}
+
+/// <summary>Why the router closed a timeline (HIST-06 maps it to the manifest, 06 §8.2 p.6).</summary>
+public enum TimelineCloseCause : byte
+{
+    Unknown = 0,
+    /// <summary>Another race began in the same space (<c>RaceSessionEnded{SessionChanged}</c> in memory).</summary>
+    AnotherRace = 1,
+    /// <summary>A new source generation (<c>RaceSessionEnded{SourceChanged}</c>): not a closing rule of 06 §8.2 p.6.</summary>
+    SourceChanged = 2,
+    /// <summary>The user closed it (<see cref="TimelineRouter.CloseTimeline"/>).</summary>
+    User = 3,
+    /// <summary>A restored timeline whose race did not come back before another race began in Live (06 §8.2 p.6).</summary>
+    NotContinued = 4,
+    /// <summary>The replay timeline follows another live race (memory only).</summary>
+    Replay = 5,
 }
 
 /// <summary>
@@ -29,8 +50,11 @@ public interface IAppliedEventSink
     /// <summary>An event was applied to <paramref name="state"/>'s timeline (duplicates are not reported, 05 §7.3).</summary>
     void OnApplied(RaceHistoryState state, in RaceEvent e);
 
-    /// <summary>A timeline was opened, adopted, closed, reopened or restored.</summary>
+    /// <summary>A timeline was opened, adopted, closed, reopened, restored or resumed.</summary>
     void OnTimelineChanged(RaceHistoryState state, TimelineChange change);
+
+    /// <summary>Right after <see cref="OnTimelineChanged"/> with <see cref="TimelineChange.Closed"/>: why it closed.</summary>
+    void OnTimelineClosed(RaceHistoryState state, TimelineCloseCause cause) { }
 }
 
 /// <summary>Counters of the router (diagnostics; nothing is lost without being counted, 05 §7.4).</summary>
@@ -56,18 +80,35 @@ public readonly record struct RouterCounters(
 /// not live (<see cref="ReplayMode"/> other than NotReplay — until LV-01 the live edge is not live, 05 §9.4) goes to
 /// IracingReplay; the live timeline gets <c>TelemetryGapDetected{ReplayNotLive}</c> for the time the replay was watched.</para>
 /// <para><b>Generations</b> (05 §3.3, §7.5): a new <c>SourceGeneration</c> closes the open timelines of older generations with
-/// <c>RaceSessionEnded{SourceChanged}</c>; events of different generations never share a timeline. A draft of an older
-/// generation (a gap marker closed in it, 05 §7.5) still goes to that generation's timeline.</para>
-/// <para><b>Races</b>: <c>RaceSessionStarted</c> decides the race (RaceKey, 05 §3.1). Same race → same timeline (reconnect,
-/// 05 §3.3). Another race in the same space closes the current timeline. Offline live sessions continue only on the same
-/// track and SessionNum with session time not going back; otherwise a new timeline marked "continuity not guaranteed".
-/// A timeline is never closed by a timer (06 §8.2 p.6): only by another race in its space, a source change or
-/// <see cref="CloseTimeline"/> (the user).</para>
+/// <c>RaceSessionEnded{SourceChanged}</c>; an event of a new generation never goes into a timeline of an older one before
+/// that timeline is closed. The same online race may continue the closed timeline in the new generation on a reliable match,
+/// after a <c>SourceChanged</c> gap (DL-031 (а)). A draft of an older generation (a gap marker closed in it, 05 §7.5) still
+/// goes to that generation's timeline.</para>
+/// <para><b>Races</b>: <c>RaceSessionStarted</c> decides the race (RaceKey, 05 §3.1). Another race in the same space closes
+/// the current timeline. A timeline is never closed by a timer (06 §8.2 p.6): only by another race in its space, a source
+/// change or <see cref="CloseTimeline"/> (the user). Closing never deletes: a closed Live timeline continues when its race
+/// comes back (06 §14.5, DL-027, DL-031).</para>
+/// <para><b>Online races in Live</b> (06 §14.5, DL-028): the same timeline only on a <i>reliable identity match</i>
+/// (<see cref="IsReliableMatch"/>): same <c>RaceKey</c> (SubSessionId ≠ 0, SessionNum), same track and session type,
+/// and the session time of the new frame not before the last one of the timeline. Then: the current timeline goes on
+/// (reconnect, 05 §3.3); a closed timeline of this process continues after <c>TelemetryGapDetected{SourceChanged}</c>
+/// (A → B → A, Live → playback → Live, DL-031 (а)); a restored one after <c>TelemetryGapDetected{ProcessRestart}</c>.
+/// No reliable match (session time back, other track or session type) → a new timeline; the other one is not changed and
+/// never merged.</para>
+/// <para><b>Offline sessions in Live</b> (SubSessionId = 0, DL-031 (б)): <c>RaceSessionStarted</c> carries no roster hash,
+/// so SessionNum + track + session time not going back is not enough. The extractor writes one <c>RaceSessionStarted</c> per
+/// timeline it opens (its key holds the first frame time), so an offline timeline continues only inside one source
+/// generation without a new <c>RaceSessionStarted</c>: every new one opens a new timeline ("continuity not guaranteed"),
+/// unless it repeats the current timeline's own start (same generation, same key — SessionNum, track and first frame time
+/// — and that session not ended). Offline timelines are never continued after a restart or a source change.</para>
+/// <para><b>User close</b> (06 §14.5, DL-027 (3)): later events of the same race in the same generation continue the closed
+/// timeline after <c>TelemetryGapDetected{SourceChanged}</c>; the window shows that it was continued.</para>
 /// <para><b>Restored timelines</b> (06 §14.4, used by HIST-06): <see cref="Restore"/> hands over a state folded from the journal.
-/// It waits until <c>RaceSessionStarted</c> of the same online race (Live, same SubSessionId and SessionNum) arrives and
-/// then continues — same <c>TimelineId</c>, <c>Seq</c> from its <c>LastSeq</c> — after
-/// <c>TelemetryGapDetected{ProcessRestart}</c> from its last session time to the first new frame. Another race in Live
-/// closes it unchanged; an offline session is never matched (after an iRacing restart it is another session).
+/// It waits until <c>RaceSessionStarted</c> of the same online race arrives with a reliable match and then continues —
+/// same <c>TimelineId</c>, <c>Seq</c> from its <c>LastSeq</c> — after <c>TelemetryGapDetected{ProcessRestart}</c> from its
+/// last session time to the first new frame (written here, journaled once by HIST-06, DL-031 (в)). Another race in Live
+/// closes it unchanged (it can still continue later, 06 §14.5); an offline session is never matched (after a restart it
+/// is another session).
 /// <c>SessionInfoVersion</c> restarts with iRacing, so it is never compared across connections.
 /// <b>Precondition</b>: restore before the first <c>RaceSessionStarted</c> of that race reaches the router (in practice
 /// before the engine starts, or at least before the first Live session start). A timeline that already follows the same
@@ -92,7 +133,8 @@ public sealed class TimelineRouter
     private readonly Slot?[] _current = new Slot?[SpaceCount];
     private readonly Queue<RaceEventDraft>[] _pending = new Queue<RaceEventDraft>[SpaceCount];
     private readonly PendingLoss[] _pendingLoss = new PendingLoss[SpaceCount];
-    private readonly (RaceKey Key, long Generation)?[] _reopenKey = new (RaceKey, long)?[SpaceCount];
+    // The timeline the user closed while its race goes on in this generation: later events continue it (06 §14.5).
+    private readonly Slot?[] _closedByUser = new Slot?[SpaceCount];
     private readonly Func<Guid> _newTimelineId;
     private readonly IAppliedEventSink? _sink;
     private long _generation;
@@ -150,6 +192,105 @@ public sealed class TimelineRouter
 
     /// <summary>Events waiting for a timeline in <paramref name="space"/>.</summary>
     public int PendingCount(HistorySpace space) => (int)space < SpaceCount ? _pending[(int)space].Count : 0;
+
+    /// <summary>True when a timeline with this id is known (restored, open or closed).</summary>
+    public bool Knows(Guid timelineId)
+    {
+        foreach (var s in _slots)
+            if (s.State.Timeline.TimelineId == timelineId) return true;
+        return false;
+    }
+
+    // ================================================================ identity (06 §14.5, DL-027, DL-028)
+
+    /// <summary>
+    /// Reliable identity match of 06 §14.5 between a saved (or current) timeline and a <c>RaceSessionStarted</c> of the
+    /// live space: Live; online (<c>SubSessionId ≠ 0</c>); the same <c>RaceKey</c> (SubSessionId, SessionNum); the same
+    /// track and session type as the timeline's own session start; the session time of the new frame not before the
+    /// latest one of the timeline. Any condition not met → false: a new timeline, never a merge. Pure.
+    /// The key comes from the events only (SubSessionId and TrackId of <c>RaceSessionStarted</c>, SessionNum of its header,
+    /// DL-028): no roster hash is needed for an online race.
+    /// </summary>
+    /// <param name="saved">The timeline (folded from the journal or in memory).</param>
+    /// <param name="key">Key of the new session start (<see cref="RaceKey.LiveOnline"/>).</param>
+    /// <param name="start">Payload of the new <c>RaceSessionStarted</c>.</param>
+    /// <param name="firstFrameSessionTime">Session time of the first new frame (the start or an event that waited for it).</param>
+    public static bool IsReliableMatch(RaceHistoryState saved, RaceKey key, in SessionStartedPayload start, double firstFrameSessionTime)
+    {
+        ArgumentNullException.ThrowIfNull(saved);
+        var tl = saved.Timeline;
+        if (key.Space != HistorySpace.Live || key.SubSessionId <= 0 || tl.Space != HistorySpace.Live) return false;
+        if (tl.RaceKey != key) return false;
+        if (saved.Session is not { } session || double.IsNaN(session.StartedSessionTime)) return false; // nothing to compare
+        if (session.Start.TrackId != start.TrackId || session.Start.Session != start.Session) return false;
+        if (!double.IsFinite(firstFrameSessionTime)) return false;
+        double last = saved.LastSessionTime;
+        return double.IsNaN(last) || firstFrameSessionTime >= last;
+    }
+
+    /// <summary>
+    /// True when <paramref name="sessionStart"/> (a <c>RaceSessionStarted</c> draft) has a reliable match among the
+    /// timelines this router knows (current, closed or restored). HIST-06 looks into the saved timelines on disk only when
+    /// this is false (06 §14.5).
+    /// </summary>
+    public bool HasReliableMatch(in RaceEventDraft sessionStart)
+    {
+        foreach (var s in _slots)
+            if (s.Space == HistorySpace.Live && Matches(s.State, in sessionStart)) return true;
+        return false;
+    }
+
+    /// <summary>
+    /// <see cref="IsReliableMatch"/> of <paramref name="saved"/> against a <c>RaceSessionStarted</c> draft as the router
+    /// would route it now: Live (a live frame), online, the first frame time including events that wait for the race.
+    /// HIST-06 checks a timeline folded from a saved journal with it before handing it to <see cref="Restore"/>.
+    /// </summary>
+    public bool Matches(RaceHistoryState saved, in RaceEventDraft sessionStart)
+    {
+        ArgumentNullException.ThrowIfNull(saved);
+        if (sessionStart.Kind != RaceEventKind.RaceSessionStarted || EffectiveSpace(sessionStart.Source) != HistorySpace.Live) return false;
+        var p = sessionStart.PayloadAs<SessionStartedPayload>();
+        if (p.SubSessionId <= 0) return false;
+        var key = RaceKey.LiveOnline(p.SubSessionId, sessionStart.Header.SessionNum);
+        double first = FirstPendingTime(HistorySpace.Live, sessionStart.Source.SourceGeneration, sessionStart.Header.SessionTime);
+        return IsReliableMatch(saved, key, in p, first);
+    }
+
+    /// <summary>
+    /// Runtime status a new timeline of a space starts with (HIST-06: recording on → Recording for Live, MemoryOnly
+    /// NotLiveSpace for the other spaces). Null → <see cref="HistoryRuntimeStatus.Initial"/> (recording off).
+    /// </summary>
+    public Func<HistorySpace, HistoryRuntimeStatus>? NewTimelineRuntime { get; set; }
+
+    // ================================================================ runtime status (HIST-06)
+
+    /// <summary>
+    /// Changes the runtime status of a timeline (recording state, durability of marks, 06 §14.2). Runtime is not a fold
+    /// of events (05 §9.3): no Seq, no reducer. False when the timeline is unknown.
+    /// </summary>
+    public bool UpdateRuntime(Guid timelineId, Func<HistoryRuntimeStatus, HistoryRuntimeStatus> change)
+    {
+        ArgumentNullException.ThrowIfNull(change);
+        foreach (var s in _slots)
+        {
+            if (s.State.Timeline.TimelineId != timelineId) continue;
+            var next = change(s.State.Runtime);
+            if (!Equals(next, s.State.Runtime)) SetState(s, s.State with { Runtime = next });
+            return true;
+        }
+        return false;
+    }
+
+    /// <summary>Applies <paramref name="change"/> to the runtime status of every timeline (recording mode switched).</summary>
+    public void UpdateRuntimeAll(Func<RaceHistoryState, HistoryRuntimeStatus> change)
+    {
+        ArgumentNullException.ThrowIfNull(change);
+        foreach (var s in _slots)
+        {
+            var next = change(s.State);
+            if (!Equals(next, s.State.Runtime)) SetState(s, s.State with { Runtime = next });
+        }
+    }
 
     // ================================================================ events
 
@@ -351,9 +492,10 @@ public sealed class TimelineRouter
     }
 
     /// <summary>
-    /// Hands over a timeline restored from the journal (06 §8.2 p.1–4, §14.4; called by HIST-06 — no IO here). It keeps its
-    /// <c>TimelineId</c>, <c>RaceKey</c> and state and waits, status Recovered, until the same online race appears in Live.
-    /// False when the state has no timeline id or race key, or the timeline is already known.
+    /// Hands over a timeline restored from the journal (06 §8.2 p.1–4, §14.4, §14.5; called by HIST-06 — no IO here). It keeps
+    /// its <c>TimelineId</c>, <c>RaceKey</c> and state and waits, status Recovered, until the same online race appears in
+    /// Live with a reliable match (<see cref="IsReliableMatch"/>); the saved status (Active, Recovered, Closed, Incomplete)
+    /// does not matter (06 §14.5). False when the state has no timeline id or race key, or the timeline is already known.
     /// <para>Precondition (for HIST-06 / INT-08): call it before the first <c>RaceSessionStarted</c> of that race is routed —
     /// before the engine starts, or at least before the first Live session start. If a timeline of this router already
     /// follows the same race (same space and RaceKey), the two are never merged: the restore is refused (false) and counted
@@ -388,8 +530,10 @@ public sealed class TimelineRouter
     }
 
     /// <summary>
-    /// Closes a timeline by the user's decision (06 §8.2 p.6). Its open gaps are applied first; later events of the same race
-    /// go to a new timeline. False when unknown or already closed.
+    /// Closes a timeline by the user's decision (06 §8.2 p.6). Its open gaps are applied first. Closing does not delete
+    /// (06 §14.5, DL-027 (3)): later events of the same race in the same generation continue this timeline after
+    /// <c>TelemetryGapDetected{SourceChanged}</c>, and its race coming back with a reliable match continues it too.
+    /// False when unknown or already closed.
     /// </summary>
     public bool CloseTimeline(Guid timelineId)
     {
@@ -401,9 +545,9 @@ public sealed class TimelineRouter
             if (_current[sp] == s)
             {
                 _current[sp] = null;
-                _reopenKey[sp] = (s.State.Timeline.RaceKey, s.Generation);
+                _closedByUser[sp] = s.Dormant ? null : s;
             }
-            Close(s, endSession: false, SessionEndReason.Unknown);
+            Close(s, endSession: false, SessionEndReason.Unknown, TimelineCloseCause.User);
             return true;
         }
         return false;
@@ -422,13 +566,15 @@ public sealed class TimelineRouter
 
     private void RouteOld(in RaceEventDraft draft, HistorySpace space, long gen)
     {
-        // Only a gap may arrive from an older generation (marker closed in it, 05 §7.5): it goes to that generation.
+        // Only a gap may arrive from an older generation (marker closed in it, 05 §7.5): it goes to the timeline that held
+        // that generation — also when the same race continued it in a newer one since (DL-031 (а)): never lost, never mixed
+        // into another race.
         if (draft.Kind == RaceEventKind.TelemetryGapDetected)
         {
             for (int i = _slots.Count - 1; i >= 0; i--)
             {
                 var s = _slots[i];
-                if (s.Generation == gen && s.Space == space && !s.Dormant)
+                if (s.Space == space && !s.Dormant && s.Hosted(gen))
                 {
                     ApplyEvent(s, in draft);
                     return;
@@ -443,12 +589,12 @@ public sealed class TimelineRouter
         foreach (var s in _slots)
         {
             if (s.Dormant || s.Generation >= newGen || s.State.Timeline.Status != TimelineStatus.Active) continue;
-            Close(s, endSession: true, SessionEndReason.SourceChanged);
+            Close(s, endSession: true, SessionEndReason.SourceChanged, TimelineCloseCause.SourceChanged);
         }
         for (int i = 0; i < SpaceCount; i++)
         {
             if (_current[i] is { } c && c.Generation < newGen) _current[i] = null;
-            if (_reopenKey[i] is { } k && k.Generation < newGen) _reopenKey[i] = null;
+            if (_closedByUser[i] is { } u && u.Generation < newGen) _closedByUser[i] = null;
             // Events that waited for a race of an older generation never get one: counted, not mixed in (05 §3.3).
             var q = _pending[i];
             while (q.Count > 0 && q.Peek().Source.SourceGeneration < newGen)
@@ -464,6 +610,7 @@ public sealed class TimelineRouter
         }
     }
 
+
     private Slot? SlotForSessionStart(HistorySpace space, in RaceEventDraft draft)
     {
         var p = draft.PayloadAs<SessionStartedPayload>();
@@ -471,25 +618,35 @@ public sealed class TimelineRouter
         long gen = draft.Source.SourceGeneration;
         var key = KeyOf(space, in p, sessionNum, gen, draft.Header.SessionTime);
         var cur = _current[(int)space];
-        if (cur is not null && SameRace(cur, key, draft.Header.SessionTime)) return cur;
+        // Coverage starts at the earliest event of the race: the session start or an event that waited for it.
+        double first = FirstPendingTime(space, gen, draft.Header.SessionTime);
 
         Slot? chosen = null;
         var change = TimelineChange.Opened;
         if (space == HistorySpace.Live && key.SubSessionId > 0)
         {
-            foreach (var s in _slots)
+            // Online (06 §14.5, DL-028, DL-031 (а)): only a reliable identity match continues a timeline.
+            if (cur is not null && IsReliableMatch(cur.State, key, in p, first)) return cur;
+            for (int i = _slots.Count - 1; i >= 0; i--)
             {
-                if (s.Dormant && s.Space == HistorySpace.Live && s.State.Timeline.Status != TimelineStatus.Closed
-                    && s.State.Timeline.RaceKey == key)
-                {
-                    chosen = s;
-                    change = TimelineChange.Adopted;
-                    break;
-                }
+                var s = _slots[i];
+                if (s == cur || s.Space != HistorySpace.Live || !IsReliableMatch(s.State, key, in p, first)) continue;
+                chosen = s;
+                change = s.Dormant ? TimelineChange.Adopted : TimelineChange.Resumed;
+                break;
             }
         }
-        if (chosen is null && space != HistorySpace.Live)
+        else if (space == HistorySpace.Live)
         {
+            // Offline (DL-031 (б)): only a repeat of the current timeline's own start in the same generation; never a
+            // timeline of an earlier generation, of an earlier process or one already ended.
+            if (cur is not null && cur.Generation == gen && cur.State.Timeline.RaceKey == key
+                && (cur.State.Session is null || double.IsNaN(cur.State.Session.EndedSessionTime)))
+                return cur;
+        }
+        else
+        {
+            if (cur is not null && cur.State.Timeline.RaceKey == key) return cur;
             // Memory-only spaces: the same race of the same generation again (playback loop, replay) — no duplicate timeline.
             for (int i = _slots.Count - 1; i >= 0; i--)
             {
@@ -503,53 +660,46 @@ public sealed class TimelineRouter
             }
         }
 
-        if (cur is not null && cur != chosen) Close(cur, endSession: true, SessionEndReason.SessionChanged);
+        if (cur is not null && cur != chosen) Close(cur, endSession: true, SessionEndReason.SessionChanged, TimelineCloseCause.AnotherRace);
         if (space == HistorySpace.Live)
         {
-            // Another race in Live closes restored timelines that did not continue, unchanged (06 §8.2 p.6, SC-25).
+            // Another race in Live closes restored timelines that did not continue, unchanged (06 §8.2 p.6, SC-25); they
+            // still continue if their race comes back with a reliable match (06 §14.5).
             foreach (var s in _slots)
             {
                 if (s == chosen || !s.Dormant || s.Space != HistorySpace.Live || s.State.Timeline.Status == TimelineStatus.Closed) continue;
                 SetState(s, s.State with { Timeline = s.State.Timeline with { Status = TimelineStatus.Closed } });
                 _sink?.OnTimelineChanged(s.State, TimelineChange.Closed);
+                _sink?.OnTimelineClosed(s.State, TimelineCloseCause.NotContinued);
             }
         }
 
-        // Coverage starts at the earliest event of the race: the session start or an event that waited for it.
-        double first = FirstPendingTime(space, gen, draft.Header.SessionTime);
+        // The continued timeline keeps its own last session time for the gap (taken before it is reopened).
+        double gapFrom = chosen?.State.LastSessionTime ?? double.NaN;
         chosen = change switch
         {
             TimelineChange.Adopted => Adopt(chosen!, gen),
+            TimelineChange.Resumed => Resume(chosen!, gen),
             TimelineChange.Reopened => Reopen(chosen!),
             _ => Open(space, key, gen, first),
         };
         _current[(int)space] = chosen;
-        _reopenKey[(int)space] = null;
+        _closedByUser[(int)space] = null;
         _sink?.OnTimelineChanged(chosen.State, change);
 
-        if (change == TimelineChange.Adopted)
+        if (change is TimelineChange.Adopted or TimelineChange.Resumed)
         {
-            // 06 §8.2 p.5: first after recovery — ProcessRestart from the last journal time to the first new frame.
-            var restart = GapDraft(GapReason.ProcessRestart, chosen.State.LastSessionTime, first, 0, 0, 0, gen, space, sessionNum);
-            ApplyEvent(chosen, in restart);
+            // 06 §8.2 p.5, §14.5: first after recovery — ProcessRestart; first after a close in this process — SourceChanged;
+            // from the timeline's last session time to the first new frame. Written once, here (DL-031 (в)).
+            var reason = change == TimelineChange.Adopted ? GapReason.ProcessRestart : GapReason.SourceChanged;
+            var gap = GapDraft(reason, gapFrom, first, 0, 0, 0, gen, space, sessionNum);
+            ApplyEvent(chosen, in gap);
             _synthetic++;
         }
         // The waiting events follow the session start (Route flushes them after applying it).
         return chosen;
     }
 
-    private static bool SameRace(Slot cur, RaceKey key, double sessionTime)
-    {
-        var ck = cur.State.Timeline.RaceKey;
-        if (cur.Space == HistorySpace.Live && ck.SubSessionId == 0 && key.SubSessionId == 0)
-        {
-            // Offline (05 §3.1): same SessionNum and track, session time not going back. RosterHash is not carried by
-            // RaceSessionStarted (contracts v1), so the roster is not compared here.
-            double last = cur.State.LastSessionTime;
-            return ck.SessionNum == key.SessionNum && ck.TrackId == key.TrackId && (double.IsNaN(last) || sessionTime >= last);
-        }
-        return ck == key;
-    }
 
     private static RaceKey KeyOf(HistorySpace space, in SessionStartedPayload p, int sessionNum, long gen, double sessionTime) => space switch
     {
@@ -577,13 +727,22 @@ public sealed class TimelineRouter
         long gen = draft.Source.SourceGeneration;
         int sp = (int)space;
         Slot? slot = null;
-        if (_reopenKey[sp] is { } rk && rk.Generation == gen)
+        if (_closedByUser[sp] is { } closed && closed.Generation == gen && closed.State.Timeline.Status == TimelineStatus.Closed)
         {
-            // The user closed the timeline but the race goes on: a new timeline of the same race.
-            slot = Open(space, rk.Key, gen, draft.Header.SessionTime);
-            _reopenKey[sp] = null;
+            // The user closed the timeline but its race goes on (06 §14.5, DL-027 (3)): the same timeline continues after
+            // TelemetryGapDetected{SourceChanged} — closing does not delete, and the race is not split into two timelines.
+            _closedByUser[sp] = null;
+            double from = closed.State.LastSessionTime;
+            slot = Resume(closed, gen);
+            _current[sp] = slot;
+            _sink?.OnTimelineChanged(slot.State, TimelineChange.Resumed);
+            var gap = GapDraft(GapReason.SourceChanged, from, draft.Header.SessionTime, 0, 0, 0, gen, space, slot.State.Timeline.RaceKey.SessionNum);
+            ApplyEvent(slot, in gap);
+            _synthetic++;
+            FlushPending(slot, space, gen);
+            return slot;
         }
-        else if (space == HistorySpace.Demo)
+        if (space == HistorySpace.Demo)
         {
             slot = Open(space, RaceKey.Demo, gen, draft.Header.SessionTime);
         }
@@ -615,7 +774,7 @@ public sealed class TimelineRouter
         var key = RaceKey.IracingReplay(live.State.Timeline.RaceKey.SubSessionId, sessionNum);
         var cur = _current[sp];
         if (cur is not null && cur.State.Timeline.RaceKey == key && cur.Generation == gen) return cur;
-        if (cur is not null) Close(cur, endSession: false, SessionEndReason.Unknown);
+        if (cur is not null) Close(cur, endSession: false, SessionEndReason.Unknown, TimelineCloseCause.Replay);
 
         Slot? slot = null;
         for (int i = _slots.Count - 1; i >= 0 && slot is null; i--)
@@ -694,7 +853,9 @@ public sealed class TimelineRouter
             ContinuityNotGuaranteed = space == HistorySpace.Live && key.SubSessionId == 0,
             CoverageStartSessionTime = sessionTime,
         };
-        var slot = new Slot(RaceHistoryState.Empty(info), space, gen);
+        var empty = RaceHistoryState.Empty(info);
+        if (NewTimelineRuntime is { } runtime) empty = empty with { Runtime = runtime(space) };
+        var slot = new Slot(empty, space, gen);
         _slots.Add(slot);
         Changed(slot);
         return slot;
@@ -703,12 +864,24 @@ public sealed class TimelineRouter
     private Slot Adopt(Slot slot, long gen)
     {
         slot.Dormant = false;
-        slot.Generation = gen;
+        slot.MoveTo(gen);
         var st = slot.State;
         SetState(slot, st with
         {
-            Timeline = st.Timeline with { Status = TimelineStatus.Active, SourceGeneration = gen },
+            Timeline = st.Timeline with { Status = TimelineStatus.Active, IncompleteReason = IncompleteReason.None, SourceGeneration = gen },
             Runtime = st.Runtime with { Recovered = true },
+        });
+        return slot;
+    }
+
+    /// <summary>A closed timeline of this process continues in <paramref name="gen"/> (06 §14.5, DL-031 (а)).</summary>
+    private Slot Resume(Slot slot, long gen)
+    {
+        slot.MoveTo(gen);
+        var st = slot.State;
+        SetState(slot, st with
+        {
+            Timeline = st.Timeline with { Status = TimelineStatus.Active, IncompleteReason = IncompleteReason.None, SourceGeneration = gen },
         });
         return slot;
     }
@@ -720,7 +893,7 @@ public sealed class TimelineRouter
         return slot;
     }
 
-    private void Close(Slot s, bool endSession, SessionEndReason reason)
+    private void Close(Slot s, bool endSession, SessionEndReason reason, TimelineCloseCause cause)
     {
         if (!s.Dormant)
         {
@@ -737,6 +910,7 @@ public sealed class TimelineRouter
         }
         SetState(s, s.State with { Timeline = s.State.Timeline with { Status = TimelineStatus.Closed } });
         _sink?.OnTimelineChanged(s.State, TimelineChange.Closed);
+        _sink?.OnTimelineClosed(s.State, cause);
     }
 
     private void Pend(HistorySpace space, in RaceEventDraft draft)
@@ -883,9 +1057,14 @@ public sealed class TimelineRouter
         bool applied = next.LastSeq == seq;
         if (applied && e.Kind == RaceEventKind.ManualObservationAdded)
         {
-            // Memory only (HIST-03): every mark is MemoryOnly by design until HIST-06 writes the journal (06 §14.2).
+            // 06 §14.2: Pending while the journal is written (HIST-06 makes it Durable after the writer confirms); Failed when
+            // recording is wanted but the disk refused; MemoryOnly when recording is off or the space is never written.
+            var rt = next.Runtime;
+            var durability = rt.Recording == RecordingState.Recording ? DurabilityState.Pending
+                : rt.Recording == RecordingState.MemoryOnly && rt.MemoryOnlyReason != MemoryOnlyReason.NotLiveSpace ? DurabilityState.Failed
+                : DurabilityState.MemoryOnly;
             var id = e.PayloadAs<ObservationAddedPayload>().ObservationId;
-            next = next with { Runtime = next.Runtime with { ObservationDurability = next.Runtime.ObservationDurability.SetItem(id, DurabilityState.MemoryOnly) } };
+            next = next with { Runtime = rt with { ObservationDurability = rt.ObservationDurability.SetItem(id, durability) } };
         }
         SetState(slot, next);
         double t = draft.Header.SessionTime;
@@ -940,6 +1119,19 @@ public sealed class TimelineRouter
         public RaceHistoryState State;
         public readonly HistorySpace Space;
         public long Generation;
+        /// <summary>Earlier generations this timeline held before it continued in <see cref="Generation"/> (DL-031 (а)).</summary>
+        private List<long>? _earlier;
+
+        /// <summary>The timeline held <paramref name="gen"/> (now or before it continued in a newer one).</summary>
+        public bool Hosted(long gen) => Generation == gen || (_earlier is not null && _earlier.Contains(gen));
+
+        public void MoveTo(long gen)
+        {
+            if (Generation == gen) return;
+            if (Generation != long.MinValue) (_earlier ??= new List<long>()).Add(Generation);
+            Generation = gen;
+        }
+
         /// <summary>Restored from the journal, its race not seen yet (06 §14.4).</summary>
         public bool Dormant;
         public int Epoch;
