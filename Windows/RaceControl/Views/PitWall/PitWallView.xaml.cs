@@ -265,6 +265,163 @@ public partial class PitWallView : UserControl
     {
         if (RightRoot.Visibility == Visibility.Visible) Schematic.InvalidateVisual();
     }
+
+    private void MonitorScroll_ScrollChanged(object sender, ScrollChangedEventArgs e)
+    {
+        // The header keeps its columns over the rows: when the rows show a scroll bar, the header leaves the same width
+        if (e.ViewportWidthChange == 0 && e.ExtentHeightChange == 0 && e.ViewportHeightChange == 0) return;
+        double bar = Math.Max(0, MonitorScroll.ActualWidth - MonitorScroll.ViewportWidth);
+        var m = MonitorHeader.Margin;
+        if (Math.Abs(m.Right - bar) > 0.01) MonitorHeader.Margin = new Thickness(m.Left, m.Top, bar, m.Bottom);
+    }
+}
+
+/// <summary>How <see cref="MonitorPartPanel"/> sizes a child.</summary>
+public enum MonitorPartRole : byte
+{
+    /// <summary>Its own height (captions, the schematic, headers, the toast).</summary>
+    Fixed = 0,
+    /// <summary>The monitor rows: their full height while the slot has room, at least <see cref="MonitorPartPanel.ShareMinHeight"/>; the rest scrolls inside.</summary>
+    Share = 1,
+    /// <summary>The visit history: what is left, at least <see cref="MonitorPartPanel.FillMinHeight"/>.</summary>
+    Fill = 2,
+}
+
+/// <summary>
+/// Vertical layout of the monitor part (10 §5.1, §5.5; DL-040, UI-03-f1): children stack in order; the monitor rows get
+/// their full height while the slot has room and keep the history at least <see cref="FillMinHeight"/>, the history
+/// fills the rest. Both scroll inside. The panel is as tall as the viewport of the enclosing <see cref="ScrollViewer"/>
+/// (<see cref="ViewportHeight"/>), taller only when even the minimums do not fit — then that scroll viewer scrolls the
+/// whole part. Nothing is cut silently.
+/// </summary>
+public sealed class MonitorPartPanel : Panel
+{
+    /// <summary>Two monitor rows (24 px each, the row of 10 §5.5) stay visible before the part scrolls as a whole.</summary>
+    public const double MonitorRowsMinHeight = 48;
+
+    /// <summary>Two history rows of the Compact and Comfortable densities (24, 28 px), 1.6 rows at Large (34 px).</summary>
+    public const double HistoryMinHeight = 56;
+
+    public static readonly DependencyProperty RoleProperty = DependencyProperty.RegisterAttached("Role", typeof(MonitorPartRole),
+        typeof(MonitorPartPanel), new FrameworkPropertyMetadata(MonitorPartRole.Fixed, FrameworkPropertyMetadataOptions.AffectsParentMeasure));
+
+    public static readonly DependencyProperty ViewportHeightProperty = DependencyProperty.Register(nameof(ViewportHeight), typeof(double),
+        typeof(MonitorPartPanel), new FrameworkPropertyMetadata(double.NaN, FrameworkPropertyMetadataOptions.AffectsMeasure));
+
+    public static readonly DependencyProperty ShareMinHeightProperty = DependencyProperty.Register(nameof(ShareMinHeight), typeof(double),
+        typeof(MonitorPartPanel), new FrameworkPropertyMetadata(0.0, FrameworkPropertyMetadataOptions.AffectsMeasure));
+
+    public static readonly DependencyProperty FillMinHeightProperty = DependencyProperty.Register(nameof(FillMinHeight), typeof(double),
+        typeof(MonitorPartPanel), new FrameworkPropertyMetadata(0.0, FrameworkPropertyMetadataOptions.AffectsMeasure));
+
+    public static MonitorPartRole GetRole(UIElement element) => (MonitorPartRole)element.GetValue(RoleProperty);
+
+    public static void SetRole(UIElement element, MonitorPartRole value) => element.SetValue(RoleProperty, value);
+
+    /// <summary>Viewport height of the enclosing scroll viewer; NaN or 0 — unknown (then the height offered by the parent).</summary>
+    public double ViewportHeight
+    {
+        get => (double)GetValue(ViewportHeightProperty);
+        set => SetValue(ViewportHeightProperty, value);
+    }
+
+    /// <summary>Height the monitor rows keep (or their full height, when less) before the part scrolls as a whole.</summary>
+    public double ShareMinHeight
+    {
+        get => (double)GetValue(ShareMinHeightProperty);
+        set => SetValue(ShareMinHeightProperty, value);
+    }
+
+    /// <summary>Height the visit history keeps before the part scrolls as a whole.</summary>
+    public double FillMinHeight
+    {
+        get => (double)GetValue(FillMinHeightProperty);
+        set => SetValue(FillMinHeightProperty, value);
+    }
+
+    private UIElement? _share, _fill;
+    private double _shareHeight, _fillHeight;
+
+    /// <summary>
+    /// The split of <paramref name="height"/> (infinite — no limit) after the fixed children took
+    /// <paramref name="fixedHeight"/>: the rows get <paramref name="shareWanted"/> while the history keeps
+    /// <paramref name="fillMin"/>, never less than min(<paramref name="shareWanted"/>, <paramref name="shareMin"/>); the
+    /// history gets the rest, never less than <paramref name="fillMin"/>. Total — the height the part needs: equal to
+    /// <paramref name="height"/> when the minimums fit, more when they do not (the part scrolls).
+    /// </summary>
+    public static (double Share, double Fill, double Total) Split(double height, double fixedHeight, double shareWanted,
+        double shareMin, double fillMin)
+    {
+        shareWanted = Math.Max(0, shareWanted);
+        fillMin = Math.Max(0, fillMin);
+        double keep = Math.Min(shareWanted, Math.Max(0, shareMin));
+        if (!double.IsFinite(height)) return (shareWanted, fillMin, fixedHeight + shareWanted + fillMin);
+        double room = Math.Max(0, height - fixedHeight);
+        double share = Math.Min(shareWanted, Math.Max(keep, room - fillMin));
+        double fill = Math.Max(fillMin, room - share);
+        return (share, fill, fixedHeight + share + fill);
+    }
+
+    protected override Size MeasureOverride(Size availableSize)
+    {
+        double width = availableSize.Width;
+        double viewport = ViewportHeight;
+        double height = double.IsFinite(viewport) && viewport > 0 ? viewport : availableSize.Height;
+        var free = new Size(width, double.PositiveInfinity);
+        _share = _fill = null;
+        double fixedHeight = 0, desiredWidth = 0;
+        foreach (UIElement child in InternalChildren)
+        {
+            var role = GetRole(child);
+            if (role == MonitorPartRole.Share && _share == null) _share = child;
+            else if (role == MonitorPartRole.Fill && _fill == null) _fill = child;
+            else
+            {
+                child.Measure(free);
+                fixedHeight += child.DesiredSize.Height;
+                desiredWidth = Math.Max(desiredWidth, child.DesiredSize.Width);
+            }
+        }
+        double wanted = 0;
+        if (_share != null)
+        {
+            _share.Measure(free);
+            wanted = _share.DesiredSize.Height;
+        }
+        var (share, fill, total) = Split(height, fixedHeight, wanted, ShareMinHeight, _fill != null ? FillMinHeight : 0);
+        _shareHeight = share;
+        _fillHeight = _fill != null ? fill : 0;
+        if (_share != null)
+        {
+            _share.Measure(new Size(width, share));
+            desiredWidth = Math.Max(desiredWidth, _share.DesiredSize.Width);
+        }
+        if (_fill != null)
+        {
+            _fill.Measure(new Size(width, _fillHeight));
+            desiredWidth = Math.Max(desiredWidth, _fill.DesiredSize.Width);
+        }
+        else total -= fill;
+        return new Size(desiredWidth, total);
+    }
+
+    protected override Size ArrangeOverride(Size finalSize)
+    {
+        double used = 0;
+        foreach (UIElement child in InternalChildren)
+            used += ReferenceEquals(child, _share) ? _shareHeight : ReferenceEquals(child, _fill) ? _fillHeight : child.DesiredSize.Height;
+        double extra = Math.Max(0, finalSize.Height - used);
+        double y = 0;
+        foreach (UIElement child in InternalChildren)
+        {
+            double h = ReferenceEquals(child, _share) ? _shareHeight
+                : ReferenceEquals(child, _fill) ? _fillHeight + extra
+                : child.DesiredSize.Height;
+            child.Arrange(new Rect(0, y, finalSize.Width, h));
+            y += h;
+        }
+        return finalSize;
+    }
 }
 
 /// <summary>A mark button (09 §6.7): Manual colours, ✓ when the mark is on, the key hint next to the caption.</summary>

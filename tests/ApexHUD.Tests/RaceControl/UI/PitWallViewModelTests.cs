@@ -1,10 +1,13 @@
 using System.Collections.Immutable;
+using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 using WpfPath = System.Windows.Shapes.Path;
+using ApexHUD.Core.Diagnostics;
 using ApexHUD.Core.RaceControl.Contracts;
+using ApexHUD.Core.Telemetry.TrackMap;
 using ApexHUD.Core.Theme;
 using ApexHUD.Windows.RaceControl.Shell;
 using ApexHUD.Windows.RaceControl.Views.PitWall;
@@ -1014,4 +1017,263 @@ public class PitWallViewModelTests
         foreach (var (idx, car) in cars) arr[idx] = car;
         return new LiveRaceSample { Space = HistorySpace.Live, Freshness = Freshness.Fresh, SessionTime = 1000, Cars = [.. arr] };
     }
+}
+
+/// <summary>
+/// UI-03-f1 (DL-040): the pit-lane monitor of the Pit Wall workspace stays inside its slot; rows that do not fit are
+/// reached by scrolling, nothing is cut silently (the QA-13 FAIL sign of the scenes «pitwall» and «pitwall-queue-more»).
+/// </summary>
+public class PitWallMonitorLayoutTests
+{
+    private sealed class Refuse : IRaceCommandSink
+    {
+        public bool TryEnqueue(RaceCommand command) => false;
+    }
+
+    /// <summary>Synthetic cars in the lane (more than the slot holds) and their visit history.</summary>
+    private const int LaneCars = 12;
+
+    private static RowModel LaneRow(int id) => new()
+    {
+        EntryId = id,
+        CarIdx = id,
+        CarNumber = (100 + id).ToString(System.Globalization.CultureInfo.InvariantCulture),
+        TeamName = "Team " + (100 + id).ToString(System.Globalization.CultureInfo.InvariantCulture),
+        ClassName = "GT3",
+        CarName = "Car X",
+        ClassColorRgb = 0x3399FF,
+    };
+
+    private static PitVisit LaneVisit(int number, double entry, bool open) => new()
+    {
+        VisitNumber = number,
+        EntryTime = entry,
+        ExitTime = open ? double.NaN : entry + 60,
+        EntryLap = 10 * number,
+        End = open ? VisitEnd.Open : VisitEnd.Completed,
+        LaneSeconds = open ? double.NaN : 60,
+    };
+
+    /// <summary>
+    /// <see cref="LaneCars"/> cars on their 3rd visit (3 active cards, the rest «ещё N» — every one a monitor row) and
+    /// 3 visits each in the history (two completed and the open one).
+    /// </summary>
+    internal static RaceControlFrame LaneFrame()
+    {
+        var rows = Enumerable.Range(0, LaneCars).Select(LaneRow).ToArray();
+        var cards = Enumerable.Range(0, LaneCars).Select(i => new ObservationCard
+        {
+            EntryId = i,
+            VisitNumber = 3,
+            Phase = i == 0 ? CardPhase.InStall : CardPhase.PitLane,
+            EntryTime = 900 + i,
+            StallStart = i == 0 ? 950 : double.NaN,
+            Priority = 20,
+            Reasons = PriorityReasons.SameClass,
+        }).ToArray();
+        var slots = Enumerable.Repeat(-1, LiveRaceSample.MaxCars).ToArray();
+        for (int i = 0; i < LaneCars; i++) slots[i] = i;
+        var entries = Enumerable.Range(0, LaneCars).Select(i => new EntryHistory(
+            i,
+            new EntryIdentity { Key = EntryKey.Slot(i, rows[i].CarNumber, 1), CarIdx = i, CarNumber = rows[i].CarNumber },
+            EntryStatus.Running,
+            ImmutableList<LapRecord>.Empty,
+            ImmutableList.Create(LaneVisit(1, 100 + i, false), LaneVisit(2, 500 + i, false), LaneVisit(3, 900 + i, true)),
+            ImmutableList<StintRecord>.Empty,
+            ImmutableList<DriverSpell>.Empty,
+            TireHistory.Empty,
+            HistoryCoverage.Full)).ToImmutableArray();
+        var history = RaceHistoryState.Empty(new TimelineInfo
+        {
+            TimelineId = new Guid("00000000-0000-0000-0000-0000000000f1"),
+            RaceKey = RaceKey.LiveOnline(1001, 2),
+        }) with
+        {
+            LastSeq = 10,
+            Entries = entries,
+            EntryIdByCarIdx = [.. slots],
+        };
+        return new RaceControlFrame
+        {
+            FrameSeq = 1,
+            SessionTime = 1000,
+            Rows = [.. rows],
+            Summary = new RaceSummary { DataFreshness = Freshness.Fresh },
+            Queue = new ObservationQueueView { Active = [.. cards.Take(3)], More = [.. cards.Skip(3)] },
+            History = history,
+            HistoryVersion = 1,
+        };
+    }
+
+    private static string TempDir() => Path.Combine(Path.GetTempPath(), "ApexHUD.Tests", "ui03f1-" + Guid.NewGuid().ToString("N"));
+
+    /// <summary>12 monitor rows of 24 px (the row height of the monitor template, 10 §5.5): 12 × 24 = 288.</summary>
+    private const double AllRowsHeight = 288;
+
+    private const double Tol = LayoutChecks.Tolerance;
+
+    // ================================================================== layer 1: pure split, no WPF
+
+    [Theory]
+    [Trait("Test", "T-UI-07")]
+    // height, fixed, rows wanted, rows min, history min → rows, history, total (hand computation)
+    // 1920 × 1080 slot (290): room 290 − 215 = 75; rows max(48, 75 − 56 = 19) = 48; history max(56, 75 − 48 = 27) = 56; 215 + 48 + 56 = 319 > 290 → the part scrolls
+    [InlineData(290, 215, 288, 48, 56, 48, 56, 319)]
+    // maximized slot (900): room 685; rows min(288, 685 − 56 = 629) = 288; history 685 − 288 = 397; total 900
+    [InlineData(900, 215, 288, 48, 56, 288, 397, 900)]
+    // room 400: rows min(288, 400 − 56 = 344) = 288; history 400 − 288 = 112; total 615
+    [InlineData(615, 215, 288, 48, 56, 288, 112, 615)]
+    // room 200: rows 200 − 56 = 144 (scroll inside); history 56; total 415 = the height
+    [InlineData(415, 215, 288, 48, 56, 144, 56, 415)]
+    // one row wanted (24 < 48): never more than wanted, kept whole; history takes the rest 75 − 24 = 51 → its min 56; total 295
+    [InlineData(290, 215, 24, 48, 56, 24, 56, 295)]
+    // no rows («Машин на пит-лейне нет» is a fixed child): history 75; total 290
+    [InlineData(290, 215, 0, 48, 56, 0, 75, 290)]
+    // slot smaller than the fixed children: minimums, total 215 + 48 + 56 = 319
+    [InlineData(150, 215, 288, 48, 56, 48, 56, 319)]
+    public void The_split_keeps_the_minimums_and_gives_the_rows_their_room(double height, double fixedHeight, double wanted,
+        double shareMin, double fillMin, double share, double fill, double total)
+    {
+        var s = MonitorPartPanel.Split(height, fixedHeight, wanted, shareMin, fillMin);
+        Assert.Equal((share, fill, total), s);
+        // Invariants: total = fixed + rows + history; total ≥ height; equal to the height whenever the minimums fit
+        Assert.Equal(fixedHeight + s.Share + s.Fill, s.Total);
+        Assert.True(s.Total >= height);
+        if (fixedHeight + Math.Min(wanted, shareMin) + fillMin <= height) Assert.Equal(height, s.Total);
+    }
+
+    [Fact]
+    [Trait("Test", "T-UI-07")]
+    public void Without_a_height_the_split_gives_the_rows_all_they_want()
+    {
+        Assert.Equal((288.0, 56.0, 559.0), MonitorPartPanel.Split(double.PositiveInfinity, 215, 288, 48, 56));
+    }
+
+    // ================================================================== layer 2: real WPF in memory, no window, no monitor
+
+    /// <summary>
+    /// Content of the «pitwall.monitor» slot, by hand from 10 §2.3 and the shell (Comfortable: strip 48, panel header 30,
+    /// rail 60, padding 2 + 2, gaps 2): width (W − 60 − 4 − 2) · 1164 / 1864; height (H − 48 − 4 − 4) · 1 / 3.2 − 30.
+    /// 1920 × 1080 → 1157.7 × 290.0; 1366 × 768 → 811.8 × 192.5. The maximized slot is the whole workspace: 1854 × (1028 − 30).
+    /// </summary>
+    [Theory]
+    [Trait("Test", "T-UI-07")]
+    [InlineData(1157.7, 290.0)]
+    [InlineData(811.8, 192.5)]
+    public void In_a_slot_of_1920x1080_and_smaller_the_monitor_fits_and_its_rows_scroll(double slotW, double slotH) => Sta.Run(() =>
+    {
+        var view = LayoutMonitor(slotW, slotH);
+
+        // The part is exactly the slot (within layout rounding): nothing past it
+        Assert.Equal(slotW, view.RightRoot.ActualWidth, Tol);
+        Assert.Equal(slotH, view.RightRoot.ActualHeight, Tol);
+        Assert.False(LayoutChecks.Exceeds(Bounds(view.RightRoot, view), new Rect(0, 0, slotW, slotH)));
+
+        // All twelve rows are in the scroll extent of the monitor, fewer fit: the rest is reached by scrolling
+        Assert.Equal(AllRowsHeight, view.MonitorScroll.ExtentHeight, 1);
+        Assert.True(view.MonitorScroll.ViewportHeight < AllRowsHeight - Tol, $"rows viewport {view.MonitorScroll.ViewportHeight}");
+        Assert.True(view.MonitorScroll.ViewportHeight >= MonitorPartPanel.MonitorRowsMinHeight - Tol, $"rows viewport {view.MonitorScroll.ViewportHeight}");
+        Assert.True(view.HistoryList.ActualHeight >= MonitorPartPanel.HistoryMinHeight - Tol, $"history {view.HistoryList.ActualHeight}");
+
+        // Every row comes into the visible part of the slot by scrolling
+        AssertEveryRowReachable(view, view, new Rect(0, 0, slotW, slotH), view.UpdateLayout);
+
+        // The part as a whole: its full height is the scroll extent of the slot, so the history below is reachable too
+        Assert.Equal(view.RightPanel.ActualHeight, view.RightRoot.ExtentHeight, 1);
+        view.RightRoot.ScrollToEnd();
+        view.UpdateLayout();
+        Assert.False(LayoutChecks.Exceeds(Bounds(view.HistoryList, view), new Rect(0, 0, slotW, slotH)));
+    });
+
+    [Fact]
+    [Trait("Test", "T-UI-07")]
+    public void In_a_maximized_slot_all_rows_show_without_scrolling() => Sta.Run(() =>
+    {
+        var view = LayoutMonitor(1854, 998);
+        Assert.Equal(AllRowsHeight, view.MonitorScroll.ViewportHeight, 1);
+        Assert.Equal(AllRowsHeight, view.MonitorScroll.ExtentHeight, 1);
+        Assert.True(view.RightRoot.ExtentHeight <= view.RightRoot.ViewportHeight + Tol,
+            $"extent {view.RightRoot.ExtentHeight}, viewport {view.RightRoot.ViewportHeight}");
+        Assert.Equal(998, view.RightRoot.ActualHeight, 1);
+    });
+
+    private static PitWallView LayoutMonitor(double width, double height)
+    {
+        var vm = new PitWallViewModel(new Refuse(), TimeProvider.System, zone: TimeZoneInfo.Utc);
+        vm.ApplyFrame(LaneFrame());
+        var view = new PitWallView(vm, PitWallPart.Monitor);
+        var s = LabWorkspace.Sizes(DensityMode.Comfortable);
+        view.Resources[LabWorkspace.SizeKeys.RowHeight] = s.RowHeight;
+        view.Resources[LabWorkspace.SizeKeys.DataFontSize] = s.DataFontSize;
+        view.Resources[LabWorkspace.SizeKeys.SecondaryFontSize] = s.SecondaryFontSize;
+        view.Resources[LabWorkspace.SizeKeys.LabelFontSize] = s.LabelFontSize;
+        view.Resources[LabWorkspace.SizeKeys.CaptionFontSize] = s.CaptionFontSize;
+        view.Resources[LabWorkspace.SizeKeys.TextFontSize] = s.TextFontSize;
+        // A literal size, no window and no monitor (DL-024); the viewport binding settles in the next passes
+        for (int i = 0; i < 3; i++)
+        {
+            view.Measure(new Size(width, height));
+            view.Arrange(new Rect(0, 0, width, height));
+            view.UpdateLayout();
+        }
+        Assert.Equal(LaneCars, view.ViewModel.MonitorRows.Count);
+        return view;
+    }
+
+    private static Rect Bounds(FrameworkElement e, System.Windows.Media.Visual root) => e.TransformToAncestor(root).TransformBounds(new Rect(e.RenderSize));
+
+    /// <summary>Each monitor row, brought into view, lies inside the rows viewport and inside the visible slot.</summary>
+    private static void AssertEveryRowReachable(PitWallView view, System.Windows.Media.Visual root, Rect slot, Action settle)
+    {
+        for (int i = 0; i < LaneCars; i++)
+        {
+            var row = Assert.IsAssignableFrom<FrameworkElement>(view.MonitorList.ItemContainerGenerator.ContainerFromIndex(i));
+            row.BringIntoView();
+            settle();
+            var r = Bounds(row, root);
+            var rows = Bounds(view.MonitorScroll, root);
+            var part = Bounds(view.RightRoot, root);
+            Assert.False(LayoutChecks.Exceeds(r, rows), $"row {i}: {r} past the rows viewport {rows}");
+            Assert.False(LayoutChecks.Exceeds(r, part), $"row {i}: {r} past the visible part {part}");
+            Assert.False(LayoutChecks.Exceeds(part, slot), $"the part {part} past the slot {slot}");
+        }
+    }
+
+    // ================================================================== layer 3: the real window shell, hidden HWND
+
+    [Theory]
+    [Trait("Test", "T-UI-07")]
+    [InlineData(1920, 1080, DensityMode.Comfortable)]
+    [InlineData(1920, 1080, DensityMode.Compact)]
+    [InlineData(1920, 1080, DensityMode.Large)]
+    [InlineData(1366, 768, DensityMode.Comfortable)]
+    [InlineData(1280, 720, DensityMode.Comfortable)]
+    public void The_monitor_stays_inside_its_slot_of_the_Pit_Wall_workspace(int width, int height, DensityMode density) => Sta.Run(() =>
+    {
+        string dir = TempDir();
+        var stage = new CaptureStage(new CaptureSize(width, height), density, WorkspaceId.PitWall, new Refuse(), new TrackMapStore(dir));
+        try
+        {
+            stage.Attach(LaneFrame());
+            var monitor = Assert.Single(stage.Find<PitWallView>(), v => v.Part == PitWallPart.Monitor);
+            Assert.Equal(LaneCars, monitor.ViewModel.MonitorRows.Count);
+
+            // The QA-13 signs (12 §8) inside the monitor slot: nothing past the slot or the window, no text cut without «…»
+            var findings = LayoutChecks.Inspect(stage.Host).Where(f => f.Where.StartsWith("pitwall.monitor", StringComparison.Ordinal)).ToList();
+            Assert.DoesNotContain(findings, f => f.Kind is LayoutFindingKind.OutsideSection or LayoutFindingKind.OutsideWindow or LayoutFindingKind.ClippedText);
+
+            // The slot of the shell (automation id «rc-slot-pitwall.monitor», UI-01) and the rows reached by scrolling inside it
+            var slotPanel = Assert.Single(stage.Find<FrameworkElement>(), e => System.Windows.Automation.AutomationProperties.GetAutomationId(e) == LayoutChecks.SlotPrefix + "pitwall.monitor");
+            var slot = Bounds(slotPanel, stage.Host);
+            Assert.Equal(AllRowsHeight, monitor.MonitorScroll.ExtentHeight, 1);
+            Assert.True(monitor.MonitorScroll.ViewportHeight >= MonitorPartPanel.MonitorRowsMinHeight - Tol, $"rows viewport {monitor.MonitorScroll.ViewportHeight}");
+            Assert.True(monitor.HistoryList.ActualHeight >= MonitorPartPanel.HistoryMinHeight - Tol, $"history {monitor.HistoryList.ActualHeight}");
+            AssertEveryRowReachable(monitor, stage.Host, slot, () => stage.Host.UpdateLayout());
+        }
+        finally
+        {
+            stage.Dispose();
+            try { Directory.Delete(dir, recursive: true); } catch (IOException) { }
+        }
+    });
 }
