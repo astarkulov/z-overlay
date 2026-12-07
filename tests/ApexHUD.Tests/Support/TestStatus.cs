@@ -172,9 +172,20 @@ internal sealed class SkipReportingMessageBus : IMessageBus
     private static readonly string SkipExceptionType = typeof(TestSkippedException).FullName!;
 
     private readonly IMessageBus _inner;
+    private readonly Action<string, string> _record;
     private int _skipped;
 
-    public SkipReportingMessageBus(IMessageBus inner) => _inner = inner;
+    public SkipReportingMessageBus(IMessageBus inner) : this(inner, TestStatus.Record) { }
+
+    /// <summary>
+    /// <paramref name="record"/> receives (test display name, reason) of every converted skip. Only the tests of this
+    /// bus pass their own, so a fake failure never lands in the run's <see cref="TestStatus.StatusFilePath"/>.
+    /// </summary>
+    internal SkipReportingMessageBus(IMessageBus inner, Action<string, string> record)
+    {
+        _inner = inner;
+        _record = record;
+    }
 
     public bool QueueMessage(IMessageSinkMessage message)
     {
@@ -182,7 +193,7 @@ internal sealed class SkipReportingMessageBus : IMessageBus
         {
             Interlocked.Increment(ref _skipped);
             string reason = failed.Messages.Length > 0 ? failed.Messages[0] : "skipped";
-            TestStatus.Record(failed.Test.DisplayName, reason);
+            _record(failed.Test.DisplayName, reason);
             return _inner.QueueMessage(new SkippedWithOutput(failed.Test, failed.ExecutionTime, failed.Output, reason));
         }
         return _inner.QueueMessage(message);

@@ -18,7 +18,8 @@ namespace ApexHUD.Tests;
 /// <item>how long the pace (formation) phase is;</item>
 /// <item>real refuel flow rates, so no constant has to be assumed.</item>
 /// </list>
-/// Runs only where the telemetry folder exists (APEXHUD_IBT_DIR, else Documents\iRacing\telemetry).
+/// Runs only where the telemetry folder exists (APEXHUD_IBT_DIR, else Documents\iRacing\telemetry). Without the folder,
+/// or with no usable recording in it, the result is SKIPPED, never an empty PASSED (QA-02, DL-010).
 /// </summary>
 [Trait("Category", "RealData")]
 public class FuelRealDataTests
@@ -102,16 +103,33 @@ public class FuelRealDataTests
         return m.Success ? double.Parse(m.Groups[1].Value, CultureInfo.InvariantCulture) : double.NaN;
     }
 
+    /// <summary>Recordings of a plausible size, largest first; none at all is SKIPPED, not an empty PASSED.</summary>
+    private static List<FileInfo> UsableSizeFiles(string dir)
+    {
+        var files = Directory.EnumerateFiles(dir, "*.ibt").Select(p => new FileInfo(p))
+            .Where(f => f.Length is >= MinBytes and <= MaxBytes).OrderByDescending(f => f.Length).ToList();
+        if (files.Count == 0)
+        {
+            TestStatus.Skip($"no .ibt of {MinBytes / 1_000_000}-{MaxBytes / 1_000_000} MB in the telemetry folder");
+        }
+        return files;
+    }
+
     [SkippableFact]
     public void Session_end_rules_and_refuel_rates_from_real_recordings()
+        => CheckSessionEndRules(TrackMapRealDataTests.TelemetryDirectory());
+
+    /// <summary>
+    /// The body of <see cref="Session_end_rules_and_refuel_rates_from_real_recordings"/> on a given folder, so the
+    /// honest SKIPPED on a folder without usable recordings is itself tested (<c>TestStatusTests</c>).
+    /// </summary>
+    internal void CheckSessionEndRules(string dir)
     {
-        string dir = TrackMapRealDataTests.TelemetryDirectory();
         if (!Directory.Exists(dir))
         {
             TestStatus.Skip("no iRacing telemetry folder on this machine");
         }
-        var files = Directory.EnumerateFiles(dir, "*.ibt").Select(p => new FileInfo(p))
-            .Where(f => f.Length is >= MinBytes and <= MaxBytes).OrderByDescending(f => f.Length).ToList();
+        var files = UsableSizeFiles(dir);
 
         var remainAtWhite = new Dictionary<string, int>();
         var remainAtGreen = new Dictionary<string, int>();
@@ -266,6 +284,13 @@ public class FuelRealDataTests
         _out.WriteLine($"RemainEx at green = total laps: {greenMatches} of {greenMatches + greenMismatches}; " +
                        $"timed finishes outside [zero, zero + one lap]: {timedEndsOutOfRule} of {timedEnds}");
 
+        // Recordings that show none of the three rules checked nothing: SKIPPED, never an empty PASSED
+        if (greenMatches + greenMismatches + timedEnds + capExceeded + capReached + capNotReached == 0)
+        {
+            TestStatus.Skip($"no usable .ibt: {files.Count} of {MinBytes / 1_000_000}-{MaxBytes / 1_000_000} MB, {unreadable} unreadable, " +
+                            "none shows a lap race green, a timed finish or the fuel level against the allowed tank");
+        }
+
         // The rules FuelTracker / RaceEndModel are built on; each must hold in every recording that shows it
         Assert.Equal(0, greenMismatches);    // SessionLapsRemainEx counts the lap in progress: the total at the green
         Assert.Equal(0, timedEndsOutOfRule); // a timed race ends at the first leader crossing after zero, never a lap later
@@ -286,14 +311,16 @@ public class FuelRealDataTests
     /// </summary>
     [SkippableFact]
     public void Burn_prediction_and_refuel_flow_on_real_recordings()
+        => CheckBurnPrediction(TrackMapRealDataTests.TelemetryDirectory());
+
+    /// <summary>The body of <see cref="Burn_prediction_and_refuel_flow_on_real_recordings"/> on a given folder.</summary>
+    internal void CheckBurnPrediction(string dir)
     {
-        string dir = TrackMapRealDataTests.TelemetryDirectory();
         if (!Directory.Exists(dir))
         {
             TestStatus.Skip("no iRacing telemetry folder on this machine");
         }
-        var files = Directory.EnumerateFiles(dir, "*.ibt").Select(p => new FileInfo(p))
-            .Where(f => f.Length is >= MinBytes and <= MaxBytes).OrderByDescending(f => f.Length).ToList();
+        var files = UsableSizeFiles(dir);
 
         var avgErr = new List<double>();
         var lastErr = new List<double>();
