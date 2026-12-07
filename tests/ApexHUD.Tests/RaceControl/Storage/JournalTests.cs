@@ -324,6 +324,30 @@ internal sealed class FailingFile : IJournalFile
 }
 
 /// <summary>
+/// In-memory segment file that lets a test look at the writer at the moment <c>Flush(true)</c> runs (DL-025): the hook
+/// runs first, then the flush fails on demand. Records the file length after each write.
+/// </summary>
+internal sealed class ProbeFile : IJournalFile
+{
+    private long _length;
+    public Exception? FailFlush { get; set; }
+    public Action? OnFlush { get; set; }
+    public List<long> LengthAfterWrite { get; } = new();
+    public long Length => _length;
+    public void Write(ReadOnlySpan<byte> bytes)
+    {
+        _length += bytes.Length;
+        LengthAfterWrite.Add(_length);
+    }
+    public void FlushToDisk()
+    {
+        OnFlush?.Invoke();
+        if (FailFlush is not null) throw FailFlush;
+    }
+    public void Dispose() { }
+}
+
+/// <summary>
 /// STOR-01: journal writer, codec and multi-segment reading (06 §3, §4, §7, §8.2 p.5, §14.2, §14.4). T-STOR-01 (format),
 /// AC-M-20 (durability, restart). Oracles (12 §3): (а) literals of 06 §3, §4, §7 (the example event of 06 §4, 256 events,
 /// 1 s, 6 h); (в) invariants — continuity of <c>Seq</c>, write = read, file sizes observed on disk; a hand-written
@@ -622,6 +646,169 @@ public class JournalTests
         Assert.False(r.IsDurable(1));
         Assert.Equal(MemoryOnlyReason.AccessDenied, JournalWriteResult.ToMemoryOnlyReason(JournalFailure.AccessDenied));
         Assert.Equal(MemoryOnlyReason.IoError, JournalWriteResult.ToMemoryOnlyReason(JournalWriter.Classify(new IOException("x"))));
+    }
+
+    // ================================================================ LastDurableSeq follows a successful Flush(true) (06 §14.2, DL-025)
+
+    [Theory]
+    [InlineData("user input")]
+    [InlineData("256 events")]
+    [InlineData("1 s tick")]
+    [InlineData("Flush")]
+    [InlineData("Dispose")]
+    public void LastDurableSeq_does_not_grow_when_the_flush_fails(string trigger)
+    {
+        // 06 §14.2: an event is Durable only after Flush(true) of its batch returned. Seq 1 is durable; the next
+        // batch is handed to the file but its flush fails, so LastDurableSeq stays 1 whatever wrote the batch.
+        using var line = new TempLine();
+        var time = new FakeTime();
+        var file = new ProbeFile();
+        var w = JournalWriter.CreateNew(line.Dir, JournalKit.Timeline, Opts(time) with { OpenFile = _ => file });
+        try
+        {
+            Assert.Equal(new JournalWriteResult(1, 1, 0, 0, JournalFailure.None), w.Append(JournalKit.Manual(1, 1.0)));
+            Assert.Equal(1, w.LastDurableSeq);
+
+            JournalWriteResult r;
+            switch (trigger)
+            {
+                case "user input":
+                    w.Append(JournalKit.Flag(2, 2.0));
+                    w.Append(JournalKit.Flag(3, 3.0));
+                    file.FailFlush = new IOException("synthetic flush failure");
+                    r = w.Append(JournalKit.Manual(4, 4.0));
+                    Assert.Equal(new JournalWriteResult(0, 0, 2, 4, JournalFailure.IoError), r);
+                    break;
+                case "256 events":
+                    for (int s = 2; s <= 256; s++) Assert.Equal(JournalWriteResult.Nothing, w.Append(JournalKit.Flag(s, s * 0.001)));
+                    file.FailFlush = new IOException("synthetic flush failure");
+                    r = w.Append(JournalKit.Flag(257, 0.257)); // the 256th pending automatic event (06 §7)
+                    Assert.Equal(new JournalWriteResult(0, 0, 2, 257, JournalFailure.IoError), r);
+                    break;
+                case "1 s tick":
+                    w.Append(JournalKit.Flag(2, 2.0));
+                    w.Append(JournalKit.Flag(3, 3.0));
+                    file.FailFlush = new IOException("synthetic flush failure");
+                    time.Advance(TimeSpan.FromSeconds(1));
+                    r = w.Tick();
+                    Assert.Equal(new JournalWriteResult(0, 0, 2, 3, JournalFailure.IoError), r);
+                    break;
+                case "Flush":
+                    w.Append(JournalKit.Flag(2, 2.0));
+                    w.Append(JournalKit.Flag(3, 3.0));
+                    file.FailFlush = new IOException("synthetic flush failure");
+                    r = w.Flush();
+                    Assert.Equal(new JournalWriteResult(0, 0, 2, 3, JournalFailure.IoError), r);
+                    break;
+                case "Dispose":
+                    w.Append(JournalKit.Flag(2, 2.0));
+                    w.Append(JournalKit.Flag(3, 3.0));
+                    file.FailFlush = new IOException("synthetic flush failure");
+                    w.Dispose();
+                    break;
+                default:
+                    throw new ArgumentOutOfRangeException(nameof(trigger));
+            }
+            Assert.Equal(1, w.LastDurableSeq);
+            Assert.NotEqual(JournalWriterState.Open, w.State);
+        }
+        finally
+        {
+            w.Dispose();
+        }
+    }
+
+    [Fact]
+    public void LastDurableSeq_is_the_old_value_while_the_flush_runs()
+    {
+        // While Flush(true) of a batch is running, none of its events is durable yet (06 §14.2): the writer must show
+        // the value of before the call. Each call below ends with exactly one flush.
+        using var line = new TempLine();
+        var time = new FakeTime();
+        var file = new ProbeFile();
+        JournalWriter? w = null;
+        var seenAtFlush = new List<long>();
+        file.OnFlush = () => seenAtFlush.Add(w!.LastDurableSeq);
+        w = JournalWriter.CreateNew(line.Dir, JournalKit.Timeline, Opts(time) with { OpenFile = _ => file });
+        var after = new List<long>();
+
+        w.Append(JournalKit.Manual(1, 1.0));                                // user input
+        after.Add(w.LastDurableSeq);
+        for (int s = 2; s <= 257; s++) w.Append(JournalKit.Flag(s, s * 0.001)); // 256 automatic events
+        after.Add(w.LastDurableSeq);
+        w.Append(JournalKit.Flag(258, 1.0));
+        time.Advance(TimeSpan.FromSeconds(1));
+        w.Tick();                                                             // 1 s
+        after.Add(w.LastDurableSeq);
+        w.Append(JournalKit.Flag(259, 2.0));
+        w.Flush();                                                            // Flush
+        after.Add(w.LastDurableSeq);
+        w.Append(JournalKit.Flag(260, 3.0));
+        w.Append(JournalKit.Manual(261, 3.0));                                // pending automatic + user input
+        after.Add(w.LastDurableSeq);
+        w.Dispose();
+
+        Assert.Equal(new long[] { 0, 1, 257, 258, 259 }, seenAtFlush);
+        Assert.Equal(new long[] { 1, 257, 258, 259, 261 }, after);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void LastDurableSeq_at_the_size_limit_grows_only_after_the_flush(bool flushFails)
+    {
+        // 06 §14.3: at the 2 GiB limit what was written in the call is flushed and reported durable, the rest fails.
+        // The limit is set so that in the call of Manual(6) the automatic batch of Flag(5) still fits and the batch of
+        // Manual(6) does not. Batch sizes are measured on an unlimited line with the same events (setup only).
+        RaceEvent[] events =
+        [
+            JournalKit.Flag(1, 1.0), JournalKit.Manual(2, 2.0),
+            JournalKit.Flag(3, 3.0), JournalKit.Manual(4, 4.0),
+            JournalKit.Flag(5, 5.0), JournalKit.Manual(6, 6.0),
+        ];
+        long limit;
+        using (var probeLine = new TempLine())
+        {
+            var probe = new ProbeFile();
+            using (var p = JournalWriter.CreateNew(probeLine.Dir, JournalKit.Timeline, Opts() with { OpenFile = _ => probe }))
+                foreach (var e in events) p.Append(e);
+            Assert.Equal(7, probe.LengthAfterWrite.Count); // segment header + six batches of one event
+            limit = probe.LengthAfterWrite[5];             // the line ends right after the batch of Flag(5)
+        }
+
+        using var line = new TempLine();
+        var file = new ProbeFile();
+        JournalWriter? w = null;
+        var seenAtFlush = new List<long>();
+        file.OnFlush = () => seenAtFlush.Add(w!.LastDurableSeq);
+        w = JournalWriter.CreateNew(line.Dir, JournalKit.Timeline, Opts() with { OpenFile = _ => file, MaxLineBytes = limit });
+        try
+        {
+            for (int i = 0; i < 5; i++) w.Append(events[i]);
+            Assert.Equal(4, w.LastDurableSeq);
+            Assert.Equal(1, w.PendingCount);
+            seenAtFlush.Clear();
+            if (flushFails) file.FailFlush = new IOException("synthetic flush failure");
+
+            var r = w.Append(events[5]);
+
+            Assert.Equal(new long[] { 4 }, seenAtFlush);
+            Assert.Equal(JournalWriterState.Stopped, w.State);
+            if (flushFails)
+            {
+                Assert.Equal(new JournalWriteResult(0, 0, 5, 6, JournalFailure.IoError), r);
+                Assert.Equal(4, w.LastDurableSeq);
+            }
+            else
+            {
+                Assert.Equal(new JournalWriteResult(5, 5, 6, 6, JournalFailure.SizeLimit), r);
+                Assert.Equal(5, w.LastDurableSeq);
+            }
+        }
+        finally
+        {
+            w.Dispose();
+        }
     }
 
     [Fact]
