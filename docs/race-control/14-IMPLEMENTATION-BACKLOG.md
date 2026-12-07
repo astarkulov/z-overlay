@@ -1070,6 +1070,7 @@ PitStateTracker пишет переходы визита в буфер кадр�
 - покрытие истории и свежесть видны
 - второстепенные панели S-06, S-08, S-10 сворачиваются в заголовок; S-03 не сворачивается (10 §12)
 - SelectedEntryId по умолчанию = OwnEntryId (05 §3.2, DL-041, DL-042): пока пользователь не выбрал команду, фокус всех панелей следует за OwnEntryId, в том числе за его автоматическим назначением; выбор пользователя не перекрывается сменой OwnEntryId; фокус не меняет OwnEntryId и камеру; тесты на каждое разделение
+- доработка (DL-046, ветка rc/UI-04-f1): текст алерта FuelSaveNeeded — через Alerts.FuelSaveText (необходимая экономия до планового пита на круге K или до финиша, «оценка», без обещания достижимости); плитка топлива S-03 показывает ту же величину s по 07 §5.1, а не SaveNeededPerLap фазы 2; тесты текста и плитки
 
 <a id="hist-06"></a>
 
@@ -1142,6 +1143,7 @@ Race Control работает внутри ApexHUD: хост потоков, н�
 - **Входы:** [05 §2](05-SYSTEM-ARCHITECTURE.md), [05 §10](05-SYSTEM-ARCHITECTURE.md), [05 §13](05-SYSTEM-ARCHITECTURE.md), [04 §10](04-PRODUCT-REQUIREMENTS.md), [01 §3.5](01-PHASE2-INTEGRATION.md), [05 §7.5](05-SYSTEM-ARCHITECTURE.md), [10 §12](10-UI-UX-SPECIFICATION.md)
 - **Создаёт:** `Core/RaceControl/RaceControlHost.cs`, `Core/Settings/RaceControlSettings.cs`, `tests/ApexHUD.Tests/RaceControl/Integration/HostLifecycleTests.cs`, `tests/ApexHUD.Tests/RaceControl/Integration/SettingsMigrationV4Tests.cs`, `tests/ApexHUD.Tests/RaceControl/Integration/OpenRaceControlHotkeyTests.cs`
 - **Меняет:** `App.xaml.cs`, `Core/Settings/AppSettings.cs`, `Core/Settings/SettingsPersistence.cs`, `Core/Input/Hotkeys.cs`
+- **Чужие файлы:** `tests/ApexHUD.Tests/LayoutProfileTests.cs` (владелец ORCH: DL-047, решение пользователя: в тесте фазы 2 A_schema_2_file_keeps_its_layout_as_the_Default_profile ожидаемый номер схемы меняется литералом 3 → 4 (не через CurrentSchemaVersion); остальные утверждения и проверка миграции старой схемы не меняются)
 - **Выходы:** RaceControlHost, настройки RaceControl (схема 4), HotkeyAction.OpenRaceControl
 - **Тесты:** T-UI-02 (хост), HostLifecycleTests: внедрение сбоя в потоки, SettingsMigrationV4Tests на синтетических копиях схем v1–v3
 - **Критерии приёмки:** AC-M-12, AC-M-13, AC-M-14, AC-M-17, AC-M-21, AC-UX-11
@@ -1160,6 +1162,8 @@ Race Control работает внутри ApexHUD: хост потоков, н�
 - настройки v4 содержат Density, UiScale, CollapsedPanels, UserColumns (10 §12) со значениями по умолчанию; Sanitize ограничивает UiScale 80…200
 - в рабочем конвейере OwnEntryId назначается автоматически по PlayerCarIdx (TEL-03, DL-042) — тест через хост с симулятором; камера (CamCarIdx) только читается и на OwnEntryId не влияет
 - рабочее пространство Strategist регистрируется в настоящем окне (StrategistWorkspace.Register с графиками, командами, картами и часами интерфейса, UI-04, DL-043) — тест через хост, что панели S-01, S-03, S-05, S-10 видны в окне
+- запас топлива стратегии StrategySettings.FuelMarginLaps передаётся из AppSettings.FuelSafetyMarginLaps (тот же m, что у FuelTracker, 07 §5.1, DL-046), как и TimedRaceExtraLap; тест, что изменение настройки доходит до алерта
+- доработка (DL-047, ветка rc/INT-01-r2 от rc/INT-01): номер схемы настроек 4 (CurrentSchemaVersion = 4, шаг миграции 3 → 4 только добавляет значения по умолчанию); в LayoutProfileTests.cs только литерал 3 → 4; Skip снят с SettingsMigrationV4Tests.The_file_is_written_as_schema_4; тест, что все существующие настройки пользователя (виджеты, профили, горячие клавиши, топливо, раскладки) сохраняются при миграции 1, 2, 3 → 4; полная независимая проверка INT-01
 
 <a id="qa-04"></a>
 
@@ -1182,6 +1186,7 @@ Race Control работает внутри ApexHUD: хост потоков, н�
 - ожидания — литералы из 12 §4 и 07 §12 (оракулы а, б, в, д)
 - ни одно ожидаемое значение не вычислено проверяемым кодом
 - разбор расхождений (DL-045, ветка rc/QA-04-f1, только анализ): SC-01 (E4: порядок net и E[L_stop] стратегии 22.3–23.6 с против аналитики сценария, исключение стоянок C 30 с из E[S_C]), SC-04 (окно 108–110 против 107–109 E3: отсчёт возраста стинта по П9 и шкале MATH-07-f1 против линии конца круга), SC-19 (окно реплея без событий не даёт разрыва ReplayNotLive, 05 §9.4); для каждого — независимый пересчёт и вывод: дефект кода (владелец, точное место, предлагаемая правка), устаревший или неоднозначный документ (какое ожидание, пересчёт) или сценарий не воспроизводит входы оракула; код, тесты и документы не меняются; отчёт — docs/race-control/results/qa04-findings.md; исправления — отдельными доработками по решению оркестратора или пользователя
+- разбор (DL-047, ветка rc/QA-04-f2, только анализ): потеря RaceSessionEnded при переполнении канала не считается решённой ёмкостью 8192 — проверить покрытие существующими механизмами восстановления после потери событий (разрыв ChannelOverflow, ResultsSnapshotObserved из SessionInfo, состояние сессии в LiveRaceSample, закрытие линии по сроку 06 §8.2, восстановление и продолжение линии 06 §14.4–14.5): что восстанавливается (конец гонки, итоги, статус линии, прогноз финиша), что нет и с каким следствием для пользователя; вывод — достаточно ли существующих механизмов или нужна минимальная правка (владелец, место) без расширения архитектуры; дополнение в docs/race-control/results/qa04-findings.md
 
 ### Волна M5 — Hub, харнесс, мутации, бюджеты
 
