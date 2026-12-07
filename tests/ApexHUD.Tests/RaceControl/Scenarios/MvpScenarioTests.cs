@@ -662,14 +662,14 @@ public class MvpScenarioTests(ITestOutputHelper output)
     // ================================================================== SC-19: iRacing replay frames
 
     /// <summary>
-    /// SC-19 (12 §4, 05 §9.4, оракул в): replay frames (60–70 s 600 frames behind, 90–95 s at the live edge, 120–125 s
-    /// 1800 behind) on a Live source. Until LV-01 only a frame without replay is live (05 §9.4), so all three windows go
-    /// to IracingReplay, and the live timeline gets a ReplayNotLive gap for each, with the window's bounds.
+    /// SC-19 (12 §4 as refined by DL-049, 05 §5, §9.4, оракулы в, д): replay frames (60–70 s 600 frames behind, 90–95 s at
+    /// the live edge, 120–125 s 1800 behind) on a Live source. Until LV-01 only a frame without replay is live (05 §9.4), so
+    /// the live timeline gets a ReplayNotLive gap for each window, with the window's bounds ± 2 ticks — written by the
+    /// service from the viewing window (TEL-04-f1, DL-048), although no window holds an event (first crossings at 140.3 s).
+    /// Events of replay frames going to IracingReplay are checked by the variant below (140–170 s); an empty IracingReplay
+    /// timeline is not created for windows without events (12 §4, DL-049).
     /// </summary>
-    [Fact(Skip = "QA-04 finding (12 §4 SC-19 vs code, owner TEL-04/HIST-05, 05 §9.4): through the pipeline the router learns "
-        + "of a replay only from race events extracted from replay frames; SC-19's windows (60–70, 90–95, 120–125 s) contain "
-        + "no event (first crossings at 140.3 s), so no IracingReplay timeline and no ReplayNotLive gap appear; when there "
-        + "is one, the gap spans last live event → next live event, not the replay window. See the variant test below.")]
+    [Fact]
     [Trait("Test", "SC-19")]
     public void SC19_replay_frames_go_to_IracingReplay_and_the_live_timeline_gets_ReplayNotLive_gaps()
     {
@@ -681,7 +681,7 @@ public class MvpScenarioTests(ITestOutputHelper output)
 
         var timelines = rig.History.Timelines;
         var live = Assert.Single(timelines, t => t.Timeline.Space == HistorySpace.Live);
-        Assert.Contains(timelines, t => t.Timeline.Space == HistorySpace.IracingReplay);
+        Assert.DoesNotContain(timelines, t => t.Timeline.Space == HistorySpace.IracingReplay); // no events in the windows
         Assert.Equal(HistorySpace.Live, rig.History.Current.Timeline.Space);
 
         var replayGaps = live.Gaps.Where(g => g.Reason == GapReason.ReplayNotLive).ToList();
@@ -693,8 +693,9 @@ public class MvpScenarioTests(ITestOutputHelper output)
             Assert.InRange(g.To, to - TwoTicks, to + TwoTicks);
         }
         foreach (var e in live.Entries) AssertLapsUnique(e);
-        // The live timeline's clock never went back into the replayed past
-        Assert.True(live.LastSessionTime >= 125);
+        // The live timeline's clock never went back into the replayed past (the last window replays 90–95 s). Until the first
+        // crossings at 140.3 s its latest event is the third gap, whose header time is its start (as every gap's, 05 §9.3), so ≈ 120 s.
+        Assert.InRange(live.LastSessionTime, 120 - TwoTicks, 125 + TwoTicks);
     }
 
     /// <summary>
@@ -971,6 +972,80 @@ public class MvpScenarioTests(ITestOutputHelper output)
         Assert.Equal(40, h.Entries.Length);
         Assert.All(h.Entries, e => Assert.True(e.Coverage.Flags.HasFlag(CoverageFlags.Gap), $"entry {e.EntryId}: {e.Coverage}"));
         Assert.Equal(0L, rig.History.Diagnostics.ExtractorSeqJumps);
+    }
+
+    /// <summary>
+    /// SC-23 (12 §4, 05 §7.5 «конец гонки после переполнения», TEL-04-f1 / DL-051, results/qa04-findings.md §9.6, оракулы в,
+    /// д): a 16-slot channel whose reader stops before the finish, so the finish frame finds the ring full and its race end
+    /// is refused. The service holds it; while the reader is stopped nothing is offered again (one refused offer of the
+    /// end in the tap). The reader then reads again without Complete: within one frame after room appears the history has
+    /// the end with the finish frame's session time (the simulator's own frame where SessionState turns CoolDown) and reason
+    /// Checkered, after a ChannelOverflow gap that covers the refused offer (smaller Seq); every entry whose lap 3 of the
+    /// 3-lap race was lost is PartialEnd; no ExtractorSeq jump.
+    /// </summary>
+    [Fact]
+    [Trait("Test", "SC-23")]
+    public void SC23_a_race_end_refused_by_a_full_channel_is_held_and_comes_after_its_gap_once_the_reader_reads_again()
+    {
+        const int CoolDown = 6;                                            // irsdk_StateCoolDown
+        var sw = Stopwatch.StartNew();
+        using var rig = RaceControlRig.For("SC-23", configure: o =>
+        {
+            o.ChannelCapacity = 16;
+            o.TapWrites = true;
+        });
+        double finishTime = double.NaN;
+        int previousState = -1;
+        rig.Observe(t =>
+        {
+            int state = t.Raw.ReadInt("SessionState");
+            if (double.IsNaN(finishTime) && state >= CoolDown && previousState is > 0 and < CoolDown) finishTime = t.SessionTime;
+            previousState = state;
+        });
+        rig.RunUntilScenarioTime(180);
+        rig.ReaderPaused = true;
+        rig.RunUntil(_ => !double.IsNaN(finishTime));                     // paused before the finish frame is transferred
+        long n = rig.Frames;
+        rig.RunUntil(t => t.Frame > n + 60);                               // a second of frames with the end held
+
+        var st = rig.Channel.State;
+        var held = rig.Tap.Writes;
+        output.WriteLine($"finish {finishTime:0.000} s; before reading again: count {st.Count}, pending {st.PendingGap}");
+        Assert.Equal(16, st.Count);
+        var refused = Assert.Single(held, w => w.Kind == RaceEventKind.RaceSessionEnded);
+        Assert.False(refused.Delivered);
+        Assert.Equal(finishTime, refused.SessionTime);
+        Assert.False(rig.History.Current.Session is { EndedSessionTime: > 0 });
+
+        rig.ReaderPaused = false;
+        long m = rig.Frames;
+        rig.RunUntil(t => t.Frame >= m + 2);                               // frame m+1 makes room and offers the end, m+2 reads it
+        Took(sw, rig);
+        AssertNoFaults(rig);
+
+        var h = rig.History.Current;
+        var writes = rig.Tap.Writes;
+        var ends = writes.Where(w => w.Kind == RaceEventKind.RaceSessionEnded).ToList();
+        Assert.Equal(2, ends.Count);                                       // the refused offer and the one that went through
+        Assert.True(ends[1].Delivered);
+        Assert.Equal(finishTime, ends[1].SessionTime);
+
+        Assert.NotNull(h.Session);
+        Assert.Equal(finishTime, h.Session!.EndedSessionTime);
+        Assert.Equal(SessionEndReason.Checkered, h.Session.EndReason);
+        var endSeq = h.EventLog.Single(l => l.Kind == RaceEventKind.RaceSessionEnded).Seq;
+        var covering = Assert.Single(h.Gaps, g => g.Reason == GapReason.ChannelOverflow
+            && g.FromExtractorSeq <= refused.ExtractorSeq && refused.ExtractorSeq <= g.ToExtractorSeq);
+        Assert.True(covering.Seq < endSeq, $"gap Seq {covering.Seq} after RaceSessionEnded {endSeq}");
+        AssertOverflowGapsCoverDrops(writes, h.Gaps);
+
+        // (д) a 3-lap race: an entry without lap 3 lost its last lap in the gap, so its end was not seen
+        var lostLast = h.Entries.Where(e => e.Laps.Count == 0 || e.Laps[^1].LapNumber < 3).ToList();
+        output.WriteLine($"entries without lap 3: {lostLast.Count} of {h.Entries.Length}");
+        Assert.NotEmpty(lostLast);
+        Assert.All(lostLast, e => Assert.True(e.Coverage.Flags.HasFlag(CoverageFlags.PartialEnd), $"entry {e.EntryId}: {e.Coverage}"));
+        Assert.Equal(0L, rig.History.Diagnostics.ExtractorSeqJumps);
+        Assert.Equal(0L, rig.History.Diagnostics.ExtractorSeqRegressions);
     }
 
     /// <summary>

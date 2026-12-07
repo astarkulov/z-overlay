@@ -84,6 +84,9 @@ public sealed class TelemetryServiceOptions
 ///    is NaN when the session changed or the time went back): reconnect, Lost, Stale, forward seek, recording gap
 ///    records, Race Control switched off for a while (reason Unknown) — one gap per interruption, most severe reason;
 ///    a source switch writes SourceChanged (end NaN) in the old generation before the channel starts the new one;
+///  * a watched iRacing replay (Live space, 05 §9.4, DL-048): ReplayNotLive from the last live frame to the first live
+///    frame after the watch, in the live timeline; replay frames still hand over their events but never move the bounds;
+///  * a race end the channel refused is held and offered again first when the ring has room (05 §7.5, DL-051);
 ///  * the latest <see cref="LiveRaceSample"/> goes to the <see cref="LiveSample"/> slot.
 /// No IO and no per-frame allocation on this path; the telemetry thread never waits for the channel.
 /// </summary>
@@ -136,6 +139,17 @@ public sealed class TelemetryService : IDisposable
         public bool OutageStale, OutageLost, OutageSeek, OutagePaused;
         /// <summary>Recorder gap frames of the playback seen up to the last transferred frame.</summary>
         public long LastGapFrames;
+        /// <summary>
+        /// Live space: frames off the live edge (an iRacing replay is watched, 05 §9.4) were transferred since the last live
+        /// frame (<see cref="LastTxTime"/>). The first live frame after closes the watch with one ReplayNotLive gap (DL-048).
+        /// </summary>
+        public bool ReplayWatch;
+        /// <summary>
+        /// A <c>RaceSessionEnded</c> the channel refused (05 §7.5, DL-051), with the service's stamp: offered again first, as
+        /// soon as the ring has room for it and the pending marker. While it waits, later drafts are counted as lost.
+        /// </summary>
+        public bool EndHeld;
+        public RaceEventDraft HeldEnd;
         /// <summary>The builder's sample last handed to the slot (reference comparison).</summary>
         public LiveRaceSample? LastSourceSample;
     }
@@ -565,6 +579,10 @@ public sealed class TelemetryService : IDisposable
     /// </summary>
     private void EndGeneration(Worker w, IRaceEventChannel ch, long newGeneration)
     {
+        // A held race end gets its last chance in its own generation (DL-051); then it is dropped: the router closes the
+        // old timeline, and the end never moves into the new generation. Its loss is already in the channel's gap.
+        if (w.EndHeld) TryReleaseEnd(w, ch);
+        ClearHeldEnd(w);
         if (!double.IsNaN(w.LastTxTime))
         {
             var stamp = StampOf(w, w.Source);
@@ -582,12 +600,21 @@ public sealed class TelemetryService : IDisposable
         w.LastTxConnection = _connectionId;
         w.OutageStale = w.OutageLost = w.OutageSeek = w.OutagePaused = false;
         w.LastGapFrames = 0;
+        w.ReplayWatch = false;
+        ClearHeldEnd(w);
         w.LastSourceSample = null;
         Volatile.Write(ref _liveSample, null);
     }
 
     /// <summary>
-    /// After a built frame (01 §3.1): first the gap that this frame closes, then the frame's events, then the slot.
+    /// After a built frame (01 §3.1): first a held race end (DL-051), then the gap that this frame closes, then the frame's
+    /// events, then the slot.
+    /// <para>iRacing replay (05 §9.4, DL-048): in the Live space a frame that is not live (until LV-01: any replay frame,
+    /// the live edge included — the router's rule) still hands over its events (the router moves them to IracingReplay),
+    /// but it does not continue the live stream: the bounds of the live gaps stay at the last live frame (a replay frame's
+    /// session time goes back). The first live frame after the watch writes one <c>TelemetryGapDetected{ReplayNotLive}</c>
+    /// from the last live frame to itself, stamped <c>NotReplay</c> so it reaches the live timeline — also when the watched
+    /// frames held no event. A loss of the source while watching is part of that one interruption.</para>
     /// </summary>
     private void TransferFrame(Worker w, ITelemetrySource source, TelemetryFrame frame, double sessionTime)
     {
@@ -598,28 +625,73 @@ public sealed class TelemetryService : IDisposable
         bool recordingGap = gapFrames > w.LastGapFrames;
         w.LastGapFrames = gapFrames;
 
-        if (!double.IsNaN(w.LastTxTime) && TryGapReason(w, recordingGap, out var reason))
+        // DL-051: nothing of this frame overtakes a held race end; while it cannot go, this frame's drafts are lost
+        bool holding = w.EndHeld && !TryReleaseEnd(w, ch);
+
+        bool notLive = stamp.Space == HistorySpace.Live && _builder.LastReplayMode != ReplayMode.NotReplay;
+        if (notLive)
         {
-            double from = w.LastTxTime;
-            double to = sessionNum == w.LastTxSessionNum && sessionTime >= from ? sessionTime : double.NaN;
-            var gap = CreateGapDraft(reason, from, to, w.LastTxSessionNum, in stamp);
-            ch.TryWrite(in gap);
+            // Watching a replay: the live stream waits for its next live frame (no live frame yet: nothing to bound)
+            if (!double.IsNaN(w.LastTxTime)) w.ReplayWatch = true;
         }
-        w.OutageStale = w.OutageLost = w.OutageSeek = w.OutagePaused = false;
+        else
+        {
+            if (!double.IsNaN(w.LastTxTime) && TryGapReason(w, recordingGap, out var reason))
+            {
+                double from = w.LastTxTime;
+                double to = sessionNum == w.LastTxSessionNum && sessionTime >= from ? sessionTime : double.NaN;
+                var gap = CreateGapDraft(reason, from, to, w.LastTxSessionNum, in stamp);
+                if (holding) ch.AccountDropped(1, from, from);
+                else ch.TryWrite(in gap);
+            }
+            w.OutageStale = w.OutageLost = w.OutageSeek = w.OutagePaused = false;
+            w.ReplayWatch = false;
+        }
 
-        WriteFrameEvents(ch, _builder.Events, in stamp);
+        if (holding) AccountFailedFrame(ch, _builder.Events);
+        else WriteFrameEvents(ch, _builder.Events, in stamp, ref w.EndHeld, ref w.HeldEnd);
 
-        if (double.IsFinite(sessionTime)) w.LastTxTime = sessionTime;
-        w.LastTxSessionNum = sessionNum;
-        w.LastTxPosition = source is TelemetryPlaybackSource p ? p.Position : double.NaN;
-        w.LastTxConnection = _connectionId;
+        if (!notLive)
+        {
+            if (double.IsFinite(sessionTime)) w.LastTxTime = sessionTime;
+            w.LastTxSessionNum = sessionNum;
+            w.LastTxPosition = source is TelemetryPlaybackSource p ? p.Position : double.NaN;
+            w.LastTxConnection = _connectionId;
+        }
         UpdateLiveSample(w, in stamp);
     }
 
-    /// <summary>One gap per interruption, the most severe cause first.</summary>
+    /// <summary>
+    /// Offers the held race end (05 §7.5, DL-051) when the channel shows room for it and its pending marker: the writer is
+    /// this thread and the reader only frees slots, so the write goes through, after the marker — the gap comes before the
+    /// end, and the end keeps its time and reason. No room: no offer, so waiting adds no loss. No priority in the channel:
+    /// the end waits for room like any draft. A gap closed in an older generation that still waits for room is not visible
+    /// in <see cref="IRaceEventChannel.State"/>; then the offer is refused and counted like any loss, and the end stays held.
+    /// </summary>
+    private static bool TryReleaseEnd(Worker w, IRaceEventChannel ch)
+    {
+        var st = ch.State;
+        if (st.IsCompleted) return false;
+        int need = st.PendingGap.IsEmpty ? 1 : 2;
+        if (st.Capacity - st.Count < need) return false;
+        if (!ch.TryWrite(in w.HeldEnd)) return false;
+        ClearHeldEnd(w);
+        return true;
+    }
+
+    private static void ClearHeldEnd(Worker w)
+    {
+        w.EndHeld = false;
+        w.HeldEnd = default;
+    }
+
+    /// <summary>One gap per interruption, the most severe cause first; a watched iRacing replay names the whole interruption
+    /// of the live stream (05 §9.4: the live timeline gets ReplayNotLive for the time of the watch; the router replaces its own
+    /// fallback gap only with this reason, DL-048).</summary>
     private bool TryGapReason(Worker w, bool recordingGap, out GapReason reason)
     {
-        if (w.LastTxConnection != _connectionId) reason = GapReason.Reconnect;
+        if (w.ReplayWatch) reason = GapReason.ReplayNotLive;
+        else if (w.LastTxConnection != _connectionId) reason = GapReason.Reconnect;
         else if (w.OutageLost) reason = GapReason.SourceLost;
         else if (w.OutageStale) reason = GapReason.SourceStale;
         else if (w.OutageSeek) reason = GapReason.SeekForward;
@@ -639,13 +711,50 @@ public sealed class TelemetryService : IDisposable
     /// </summary>
     internal static void WriteFrameEvents(IRaceEventChannel ch, RaceEventBuffer events, in RaceEventSource stamp)
     {
+        bool endHeld = false;
+        RaceEventDraft heldEnd = default;
+        WriteFrameEvents(ch, events, in stamp, ref endHeld, ref heldEnd);
+    }
+
+    /// <summary>
+    /// As <see cref="WriteFrameEvents(IRaceEventChannel, RaceEventBuffer, in RaceEventSource)"/>, and a
+    /// <c>RaceSessionEnded</c> the channel refuses is kept in <paramref name="heldEnd"/> (05 §7.5, DL-051): it is already
+    /// counted in the channel's gap and is offered again later. The drafts after it in this frame are counted as lost
+    /// instead of offered, so none of them overtakes the end. Allocation-free.
+    /// </summary>
+    internal static void WriteFrameEvents(IRaceEventChannel ch, RaceEventBuffer events, in RaceEventSource stamp,
+        ref bool endHeld, ref RaceEventDraft heldEnd)
+    {
         var items = events.Items;
+        int lost = 0;
+        double lostFrom = double.NaN, lostTo = double.NaN;
         for (int i = 0; i < items.Length; i++)
         {
             var d = items[i];
             d.Source = new RaceEventSource(stamp.SourceGeneration, stamp.ConnectionId, stamp.PlaybackEpoch, stamp.Space, d.Source.Replay);
-            ch.TryWrite(in d);
+            if (endHeld)
+            {
+                double t = d.Header.SessionTime;
+                if (lost == 0)
+                {
+                    lostFrom = t;
+                    lostTo = t;
+                }
+                else
+                {
+                    if (t < lostFrom) lostFrom = t;
+                    if (t > lostTo) lostTo = t;
+                }
+                lost++;
+                continue;
+            }
+            if (!ch.TryWrite(in d) && d.Kind == RaceEventKind.RaceSessionEnded)
+            {
+                endHeld = true;
+                heldEnd = d;
+            }
         }
+        if (lost > 0) ch.AccountDropped(lost, lostFrom, lostTo);
         if (events.OverflowCount > 0)
             ch.AccountDropped(events.OverflowCount, events.OverflowFromSessionTime, events.OverflowToSessionTime);
     }
