@@ -16,10 +16,16 @@
   Every number in the file is class A (11 section 5): accelerated simulator tests on this machine. Class B (real-time
   soak) and class C (live iRacing) are never in this file and are not implied by it.
 
-  With -Run the script first runs the performance tests (dotnet test, filter RaceControl.Performance) and samples the
-  machine load before and after: Win32_Processor.LoadPercentage (average over processors) and the number of dotnet and
-  testhost processes. The test process cannot read the system-wide load itself (no WMI, no new system call in tests).
-  Running ApexHUD, the capture harnesses or iRacing is never part of this script.
+  With -Run the script first runs the performance tests (dotnet test, filter RaceControl.Performance; with -All the
+  whole test project, one full run) and samples the machine load before, during (every -SampleSeconds) and after:
+  Win32_Processor.LoadPercentage (average over processors) and the number of dotnet and testhost processes. The test
+  process cannot read the system-wide load itself (no WMI, no new system call in tests), so after the run the script
+  writes the samples that fall into each section's measurement (conditions.startedUtc + wallSeconds, and the SC-14 run
+  of conditions.sc14Run) into conditions.systemCpuLoadPercent of that section in racecontrol-perf.json, together with
+  the last sample before it. Running ApexHUD, the capture harnesses or iRacing is never part of this script.
+
+  A section may carry "gate": the state of its xunit gate when it is not the plain fail-on->=50 % test (for example
+  B-03 while its gate test is skipped pending the user's decision). The verdict rows still come from the numbers.
 
   Exit code: 0 - all required sections present and every metric in budget; 1 - a metric outside its budget or a
   required section missing; 2 - the file is missing or unreadable.
@@ -29,12 +35,15 @@
 .EXAMPLE
   powershell -NoProfile -ExecutionPolicy Bypass -File tools/racecontrol/Summarize-Perf.ps1
   powershell -NoProfile -ExecutionPolicy Bypass -File tools/racecontrol/Summarize-Perf.ps1 -Run -Out C:\temp\perf.md
+  powershell -NoProfile -ExecutionPolicy Bypass -File tools/racecontrol/Summarize-Perf.ps1 -Run -All
   (-ExecutionPolicy Bypass applies to this one process only; it does not change the machine's policy.)
 #>
 param(
     [string]$Path = "",
     [string]$Configuration = "Release",
     [switch]$Run,
+    [switch]$All,
+    [int]$SampleSeconds = 2,
     [string]$Out = ""
 )
 
@@ -60,19 +69,67 @@ function Get-Load([string]$when) {
     }
     $dotnet = @(Get-Process -Name dotnet -ErrorAction SilentlyContinue).Count
     $testhost = @(Get-Process -Name testhost -ErrorAction SilentlyContinue).Count
-    return [pscustomobject]@{ When = $when; CpuLoadPercent = $load; Dotnet = $dotnet; Testhost = $testhost; Utc = [DateTime]::UtcNow.ToString("o", $inv) }
+    $now = [DateTime]::UtcNow
+    return [pscustomobject]@{ When = $when; CpuLoadPercent = $load; Dotnet = $dotnet; Testhost = $testhost; Utc = $now.ToString("o", $inv); At = $now }
+}
+
+function ConvertTo-Utc($v) {
+    if ($null -eq $v) { return $null }
+    if ($v -is [DateTime]) { return $v.ToUniversalTime() }
+    return [DateTime]::Parse([string]$v, $inv, [System.Globalization.DateTimeStyles]::RoundtripKind).ToUniversalTime()
+}
+
+# The load samples of one measurement window: those inside it and the last one before it.
+function Get-WindowLoad($startedUtc, $wallSeconds, $samples) {
+    $start = ConvertTo-Utc $startedUtc
+    if ($null -eq $start -or $null -eq $wallSeconds) { return $null }
+    $end = $start.AddSeconds([double]$wallSeconds)
+    $picked = @($samples | Where-Object { $null -ne $_.CpuLoadPercent -and $_.At -ge $start -and $_.At -le $end })
+    $before = @($samples | Where-Object { $null -ne $_.CpuLoadPercent -and $_.At -lt $start } | Sort-Object At | Select-Object -Last 1)
+    $all = @($before + $picked)
+    if ($all.Count -eq 0) { return $null }
+    $values = @($all | ForEach-Object { [double]$_.CpuLoadPercent })
+    $stat = $values | Measure-Object -Minimum -Maximum -Average
+    return [pscustomobject]@{
+        source = "Win32_Processor.LoadPercentage (average over processors), sampled by Summarize-Perf.ps1 -Run every $SampleSeconds s"
+        samplesInWindow = $picked.Count
+        lastSampleBefore = if ($before.Count -gt 0) { [double]$before[0].CpuLoadPercent } else { $null }
+        min = $stat.Minimum
+        mean = [Math]::Round($stat.Average, 1)
+        max = $stat.Maximum
+        maxDotnetProcesses = ($all | Measure-Object -Property Dotnet -Maximum).Maximum
+        maxTesthostProcesses = ($all | Measure-Object -Property Testhost -Maximum).Maximum
+        class = "A"
+    }
 }
 
 $lines = New-Object System.Collections.Generic.List[string]
 $loads = @()
+$samples = New-Object System.Collections.Generic.List[object]
 if ($Run) {
-    $loads += Get-Load "before the test run"
+    $first = Get-Load "before the test run"
+    $loads += $first
+    $samples.Add($first)
     $testProject = Join-Path $root "tests/ApexHUD.Tests"
-    $ErrorActionPreference = "Continue" # dotnet writes to stderr
-    & dotnet test $testProject -c $Configuration --filter "FullyQualifiedName~ApexHUD.Tests.RaceControl.Performance" | Out-Host
-    $testExit = $LASTEXITCODE
-    $ErrorActionPreference = "Stop"
-    $loads += Get-Load "after the test run"
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = "dotnet"
+    $psi.Arguments = "test `"$testProject`" -c $Configuration"
+    if (-not $All) { $psi.Arguments += " --filter `"FullyQualifiedName~ApexHUD.Tests.RaceControl.Performance`"" }
+    $psi.UseShellExecute = $false # same console: the test output is shown as it comes
+    $proc = [System.Diagnostics.Process]::Start($psi)
+    while (-not $proc.WaitForExit([Math]::Max(1, $SampleSeconds) * 1000)) {
+        $samples.Add((Get-Load "during the test run"))
+    }
+    $proc.WaitForExit()
+    $testExit = $proc.ExitCode
+    $last = Get-Load "after the test run"
+    $loads += $last
+    $samples.Add($last)
+    $during = @($samples | Where-Object { $_.When -eq "during the test run" -and $null -ne $_.CpuLoadPercent } | ForEach-Object { [double]$_.CpuLoadPercent })
+    if ($during.Count -gt 0) {
+        $d = $during | Measure-Object -Minimum -Maximum -Average
+        $lines.Add([string]::Format($inv, "Load during the test run: {0} samples every {1} s, Win32_Processor.LoadPercentage min {2} %, mean {3:0.0} %, max {4} %", $during.Count, $SampleSeconds, $d.Minimum, $d.Average, $d.Maximum))
+    }
     $lines.Add("dotnet test exit code: $testExit")
 }
 
@@ -85,6 +142,27 @@ try {
 } catch {
     Write-Output "racecontrol-perf.json is not readable: $($_.Exception.Message)"
     exit 2
+}
+
+if ($Run -and $null -ne $json.budgets) {
+    # The system load of each measurement, written next to its numbers (the test process cannot read it).
+    foreach ($p in $json.budgets.PSObject.Properties) {
+        $c = $p.Value.conditions
+        if ($null -eq $c) { continue }
+        $w = Get-WindowLoad $c.startedUtc $c.wallSeconds $samples
+        if ($null -ne $w) { $c | Add-Member -NotePropertyName systemCpuLoadPercent -NotePropertyValue $w -Force }
+        $sc = $c.sc14Run
+        if ($null -ne $sc) {
+            $ws = Get-WindowLoad $sc.startedUtc $sc.wallSeconds $samples
+            if ($null -ne $ws) { $sc | Add-Member -NotePropertyName systemCpuLoadPercent -NotePropertyValue $ws -Force }
+        }
+    }
+    $json | Add-Member -NotePropertyName systemLoadDuringLastRun -NotePropertyValue ([pscustomobject]@{
+        source = "Summarize-Perf.ps1 -Run"; all = [bool]$All; sampleSeconds = $SampleSeconds
+        samples = @($samples | ForEach-Object { [pscustomobject]@{ utc = $_.Utc; cpuLoadPercent = $_.CpuLoadPercent; dotnet = $_.Dotnet; testhost = $_.Testhost } })
+        class = "A"
+    }) -Force
+    [System.IO.File]::WriteAllText($Path, ($json | ConvertTo-Json -Depth 32), (New-Object System.Text.UTF8Encoding($false)))
 }
 
 $lines.Add("# Race Control performance, class A (PERF-01)")
@@ -131,8 +209,15 @@ foreach ($id in $names) {
     $c = $json.budgets.$id.conditions
     $sc = $c.sc14Run
     $text = "$id ($($json.budgets.$id.test)): started $($c.startedUtc), dotnet processes $($c.dotnetProcessesAtStart), testhost $($c.testhostProcessesAtStart)"
-    if ($null -ne $sc) { $text += "; SC-14 run: $($sc.simulatedSeconds) s simulated in $($sc.telemetryLoopWallSeconds) s ($($sc.timesRealTime)x real time), $($sc.cars) cars" }
+    $l = $c.systemCpuLoadPercent
+    if ($null -ne $l -and $null -ne $l.mean) { $text += "; system CPU load $(Format-Num $l.min)-$(Format-Num $l.max) % (mean $(Format-Num $l.mean) %, $($l.samplesInWindow) samples in the window + last before)" }
+    if ($null -ne $sc) {
+        $text += "; SC-14 run: $($sc.simulatedSeconds) s simulated in $($sc.telemetryLoopWallSeconds) s ($($sc.timesRealTime)x real time), $($sc.cars) cars"
+        $ls = $sc.systemCpuLoadPercent
+        if ($null -ne $ls -and $null -ne $ls.mean) { $text += ", system CPU load during it $(Format-Num $ls.min)-$(Format-Num $ls.max) % (mean $(Format-Num $ls.mean) %)" }
+    }
     $lines.Add($text)
+    if ($null -ne $json.budgets.$id.gate) { $lines.Add("  gate of $($id): $($json.budgets.$id.gate)") }
 }
 $lines.Add("")
 $lines.Add("Class A only: accelerated simulator tests. Not a real-time soak (class B), not live iRacing (class C).")

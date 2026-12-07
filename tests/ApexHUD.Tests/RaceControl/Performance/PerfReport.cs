@@ -114,7 +114,8 @@ internal sealed class PerfEnvironment
             ["testProcessCoresBusy"] = wall > 0 ? PerfReport.Num(cpu / wall, 2) : null,
             ["dotnetProcessesAtStart"] = DotnetProcesses,
             ["testhostProcessesAtStart"] = TesthostProcesses,
-            ["systemCpuLoadPercent"] = "not readable in-process: see Summarize-Perf.ps1 -Run (Win32_Processor.LoadPercentage)",
+            // Filled in by Summarize-Perf.ps1 -Run from Win32_Processor.LoadPercentage samples taken during this section.
+            ["systemCpuLoadPercent"] = "not readable in-process: Summarize-Perf.ps1 -Run samples Win32_Processor.LoadPercentage during the run and writes it here",
         };
     }
 }
@@ -140,8 +141,10 @@ internal static class PerfReport
     /// the conditions, extra measured details and notes. Values are rounded to 4 decimals.
     /// </summary>
     public static void Write(string budgetId, string testId, string title, IReadOnlyList<PerfMetric> metrics, JsonObject conditions,
-        JsonObject? details = null, IEnumerable<string>? notes = null)
+        JsonObject? details = null, IEnumerable<string>? notes = null, string? gate = null)
     {
+        details ??= new JsonObject();
+        details["class"] ??= MeasurementClass; // every number under details is a class A measurement of this run
         var section = new JsonObject
         {
             ["budget"] = budgetId,
@@ -161,8 +164,9 @@ internal static class PerfReport
                 ["class"] = MeasurementClass,
                 ["note"] = m.Note,
             }).ToArray()),
+            ["gate"] = gate,
             ["conditions"] = conditions,
-            ["details"] = details ?? new JsonObject(),
+            ["details"] = details,
             ["notes"] = new JsonArray((notes ?? Array.Empty<string>()).Select(n => (JsonNode)JsonValue.Create(n)!).ToArray()),
         };
 
