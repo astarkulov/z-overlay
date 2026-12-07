@@ -726,7 +726,12 @@ public class SnapshotBuilderEventSurfaceTests
             EventQuality.None, new WatchlistChangedPayload { Watched = true });
         builder.Events.TryAdd(stray);
         Assert.NotNull(builder.Build(sim.Frame, opt));
-        Assert.Equal(0, builder.Events.Count);
+        // DL-028 (user decision, TEL-03-r2): the planted stale draft is gone; this frame's own TEL-03 events are there,
+        // the timeline beginning with RaceSessionStarted
+        var first = builder.Events.Items.ToArray();
+        Assert.DoesNotContain(first, d => d.Kind == RaceEventKind.WatchlistChanged);
+        Assert.NotEmpty(first);
+        Assert.Equal(RaceEventKind.RaceSessionStarted, first[0].Kind);
 
         builder.Events.TryAdd(stray);
         Assert.Null(builder.Build(sim.Frame, opt)); // same tick → duplicate

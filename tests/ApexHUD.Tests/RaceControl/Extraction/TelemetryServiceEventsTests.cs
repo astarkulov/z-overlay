@@ -13,9 +13,13 @@ namespace ApexHUD.Tests.RaceControl.Extraction;
 
 /// <summary>
 /// TEL-04: <see cref="TelemetryService"/> hands the frame events to the Race Control channel and adds its own gap events
-/// (01 §3.1, 05 §2, §5, §9). The builder does not extract anything in this baseline (TEL-03), so the tests put marker drafts
-/// into <see cref="SnapshotBuilder.Events"/> through the <c>AfterBuild</c> seam: one per frame, payload <c>NewFlags</c> =
-/// frame tick, header time = the frame's SessionTime.
+/// (01 §3.1, 05 §2, §5, §9). The tests put marker drafts into <see cref="SnapshotBuilder.Events"/> through the
+/// <c>AfterBuild</c> seam: one per frame, payload <c>NewFlags</c> = frame tick, header time = the frame's SessionTime.
+/// Since TEL-03 the builder extracts real events from the frame (RaceSessionStarted, EntryRegistered, RaceFlagChanged…).
+/// The <see cref="OnePerFrame"/> seam and the seams of the frame-order and overflow tests clear the builder's own drafts
+/// before adding the markers (DL-037; in the overflow test on every frame), so the same TEL-04 transfer logic is checked
+/// with the same expected values. That builder events and seam markers travel together is checked separately
+/// (<see cref="With_extraction_the_builders_events_and_the_seam_markers_go_to_the_channel_together_in_order_with_the_service_stamp"/>).
 /// <para>Oracles (12 §3): (д) scenario parameters — SC-10 boundaries 40/50 s and 80/100 s (12 §4), recording frames
 /// written by the test with SessionTime k/60; (в) invariants — order, stamps, continuity of <c>ExtractorSeq</c>, no
 /// generation mixing; observed values of the frames themselves (the time of the frame the gap ends at). Expected values are
@@ -37,12 +41,16 @@ public class TelemetryServiceEventsTests
             // A stamp the service must overwrite (all but the replay mode)
             source: new RaceEventSource(999, 999, 999, HistorySpace.Demo, replay));
 
-    /// <summary>AfterBuild seam: one marker per transferred frame while the builder is asked to emit.</summary>
+    /// <summary>
+    /// AfterBuild seam: one marker per transferred frame while the builder is asked to emit. The builder's own drafts of
+    /// the frame are cleared first (DL-037), so only the markers reach the channel.
+    /// </summary>
     private static Action<SnapshotBuilder, BuildOptions, TelemetryFrame> OnePerFrame(ConcurrentQueue<bool>? optionsSeen = null) =>
         (b, o, f) =>
         {
             optionsSeen?.Enqueue(o.EmitRaceEvents);
             if (!o.EmitRaceEvents) return;
+            b.Events.Clear();
             b.Events.TryAdd(Marker(f.ReadDouble("SessionTime"), f.ReadInt("SessionNum"), (uint)f.Tick));
         };
 
@@ -306,6 +314,7 @@ public class TelemetryServiceEventsTests
         Action<SnapshotBuilder, BuildOptions, TelemetryFrame> inject = (b, o, f) =>
         {
             if (!o.EmitRaceEvents) return;
+            b.Events.Clear(); // only the markers (DL-037)
             double t = f.ReadDouble("SessionTime");
             int sn = f.ReadInt("SessionNum");
             b.Events.TryAdd(Marker(t, sn, (uint)f.Tick * 10 + 0));
@@ -335,6 +344,73 @@ public class TelemetryServiceEventsTests
         Assert.Equal(1L, ch.State.SourceGeneration);
     }
 
+    /// <summary>
+    /// DL-037: with extraction on (TEL-03) the builder's own drafts of a frame and the drafts the seam adds after Build
+    /// leave the frame buffer together: per frame first the builder's drafts in their order, then the markers, all with the
+    /// service's stamp (generation 1, connection 1, epoch 0, Simulation; the draft's replay mode kept).
+    /// <para>Oracles (12 §3): (в) invariants — what reaches the channel is, draft by draft, what the frame buffer held after
+    /// the seam (header without <c>ExtractorSeq</c>, payload bytes, attachment reference), the stamp literals above, the
+    /// continuity of <c>ExtractorSeq</c>; the builder's drafts are the observed input of the transfer and are recorded in
+    /// the seam, never read back from the channel or the service. Literal from DL-028: the first event of the first frame
+    /// is RaceSessionStarted.</para>
+    /// </summary>
+    [Fact]
+    public void With_extraction_the_builders_events_and_the_seam_markers_go_to_the_channel_together_in_order_with_the_service_stamp()
+    {
+        using var ch = new RaceEventChannel();
+        using var col = new Collector(ch);
+        var src = new FakeSource("A");
+        // Per transferred frame, in frame order (one telemetry thread): the builder's drafts as Build left them, then the markers
+        var frames = new ConcurrentQueue<RaceEventDraft[]>();
+        int refused = 0;
+        Action<SnapshotBuilder, BuildOptions, TelemetryFrame> inject = (b, o, f) =>
+        {
+            if (!o.EmitRaceEvents) return;
+            var own = b.Events.Items.ToArray();
+            double t = f.ReadDouble("SessionTime");
+            int sn = f.ReadInt("SessionNum");
+            var m0 = Marker(t, sn, (uint)f.Tick * 10 + 0);
+            var m1 = Marker(t, sn, (uint)f.Tick * 10 + 1, ReplayMode.Replay);
+            if (!b.Events.TryAdd(m0)) Interlocked.Increment(ref refused);
+            if (!b.Events.TryAdd(m1)) Interlocked.Increment(ref refused);
+            frames.Enqueue([.. own, m0, m1]);
+        };
+        using var svc = new TelemetryService(Sim("a"), new TelemetryServiceOptions { SourceFactory = _ => src, RaceEvents = ch, AfterBuild = inject });
+        svc.Start();
+        WaitFor(() => frames.Count >= 30, 10, "frames");
+        svc.Dispose();
+        var all = col.Stop();
+        var perFrame = frames.ToList();
+
+        Assert.Equal(0, Volatile.Read(ref refused));
+        Assert.True(perFrame[0].Length > 2, "the builder extracted nothing on the first frame");
+        Assert.Equal(RaceEventKind.RaceSessionStarted, all[0].Kind);          // DL-028: the builder's event comes first
+
+        var expected = perFrame.SelectMany(x => x).ToList();
+        Assert.Equal(expected.Count, all.Count);                             // nothing lost, nothing added (no gap)
+        int k = 0;
+        foreach (var frame in perFrame)
+        {
+            for (int j = 0; j < frame.Length; j++, k++)
+            {
+                var want = frame[j];
+                var got = all[k];
+                bool marker = j >= frame.Length - 2;
+                Assert.Equal(want.Header with { ExtractorSeq = 0 }, got.Header with { ExtractorSeq = 0 });
+                Assert.Equal(PayloadBytes(want.Payload), PayloadBytes(got.Payload));
+                Assert.Same(want.Attachment, got.Attachment);
+                var replay = marker ? (j == frame.Length - 1 ? ReplayMode.Replay : ReplayMode.NotReplay) : want.Source.Replay;
+                Assert.Equal(new RaceEventSource(1, 1, 0, HistorySpace.Simulation, replay), got.Source);
+            }
+        }
+        AssertExtractorSeqContinuous(all);
+        Assert.Equal(0UL, ch.DroppedTotal);
+        Assert.Equal(1L, ch.State.SourceGeneration);
+    }
+
+    private static byte[] PayloadBytes(RaceEventPayload p) =>
+        System.Runtime.InteropServices.MemoryMarshal.AsBytes(new ReadOnlySpan<RaceEventPayload>(new[] { p })).ToArray();
+
     [Fact]
     public void Frame_buffer_overflow_joins_the_channels_accumulated_gap()
     {
@@ -344,7 +420,9 @@ public class TelemetryServiceEventsTests
         // Frame 5: 300 drafts into a buffer of 256 (05 §5) — 44 are refused and must not be lost silently (05 §7.5)
         Action<SnapshotBuilder, BuildOptions, TelemetryFrame> inject = (b, o, f) =>
         {
-            if (!o.EmitRaceEvents || Interlocked.Increment(ref frames) != 5) return;
+            if (!o.EmitRaceEvents) return;
+            b.Events.Clear(); // every frame: only the markers, and no overflow of the builder's own drafts (DL-037)
+            if (Interlocked.Increment(ref frames) != 5) return;
             for (uint i = 0; i < 300; i++) b.Events.TryAdd(Marker(1000 + i, 0, i));
         };
         using var svc = new TelemetryService(Sim("a"), new TelemetryServiceOptions { SourceFactory = _ => src, RaceEvents = ch, AfterBuild = inject });
