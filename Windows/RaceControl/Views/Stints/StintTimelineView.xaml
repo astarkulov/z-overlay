@@ -1,0 +1,27 @@
+<UserControl x:Class="ApexHUD.Windows.RaceControl.Views.Stints.StintTimelineView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:theme="clr-namespace:ApexHUD.Core.Theme"
+             Background="{x:Static theme:LabWorkspace.Panel}"
+             Foreground="{x:Static theme:LabTheme.Text}"
+             UseLayoutRounding="True"
+             SnapsToDevicePixels="True">
+    <!-- S-06 Stint Timeline (10 §3, §6; 09 §6.8): range bar of the shared axis, lane set menu, gap summary, lanes -->
+    <DockPanel LastChildFill="True">
+        <DockPanel x:Name="ToolbarRow" DockPanel.Dock="Top" LastChildFill="True" Margin="4,2,4,2">
+            <Button x:Name="LaneSetButton" DockPanel.Dock="Right" Content="Полосы ▾"
+                    Background="Transparent" BorderThickness="0" Padding="6,1"
+                    Foreground="{x:Static theme:LabWorkspace.TextSecondary}"
+                    ToolTip="Какие машины показаны дорожками"/>
+            <TextBlock x:Name="GapSummary" DockPanel.Dock="Right" Margin="8,0" VerticalAlignment="Center"
+                       Foreground="{x:Static theme:LabWorkspace.Warning}" TextTrimming="CharacterEllipsis"/>
+            <ContentControl x:Name="AxisBarHost" Focusable="False"/>
+        </DockPanel>
+        <Grid>
+            <ScrollViewer x:Name="LanesScroll" Focusable="False"
+                          VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"/>
+            <TextBlock x:Name="EmptyText" Margin="12,10" TextWrapping="Wrap" Visibility="Collapsed"
+                       Foreground="{x:Static theme:LabTheme.Muted}"/>
+        </Grid>
+    </DockPanel>
+</UserControl>
