@@ -427,9 +427,7 @@ public class TireAgeTests
         AssertAllWheels(tires, new WheelAgeBasis(100, -1, 0));
     }
 
-    [Fact(Skip = "Waits for HIST-01-f2 (DL-025): on base 57fa171 only ProcessRestart (and a rejoin) splits the stint; a long " +
-        "gap of another reason does not yet. TireReducer reads that split as the observation break, so this passes once " +
-        "f2 is merged — unskip then.")]
+    [Fact]
     [Trait("Test", "SC-25")]
     public void After_a_long_reconnect_gap_tyres_are_a_range_like_after_a_restart()
     {

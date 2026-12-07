@@ -11,7 +11,9 @@ namespace ApexHUD.Core.RaceControl.History.Reducers;
 /// <item>open: no end visit, no end time, no "end unknown" mark;</item>
 /// <item>a lap belongs to the stint running at its crossing; a lap completed inside the pit lane (in-lap) belongs to the
 /// stint the visit just closed;</item>
-/// <item>"end unknown" (identity change, race end after a gap) = <see cref="CoverageFlags.PartialEnd"/> without an end time.</item>
+/// <item>"end unknown" (identity change, race end after a gap, an entry or a gap not seen) = <see cref="CoverageFlags.PartialEnd"/> without an end time.</item>
+/// <item>A stint boundary is a visit, a process restart or a gap not shorter than Λ_min with the car on the track
+/// (<see cref="GapReducer"/>, DL-025): the last one is a heuristic, not a stop, and creates no visit (05 §7.3).</item>
 /// </list>
 /// </summary>
 internal static class StintReducer
@@ -52,6 +54,29 @@ internal static class StintReducer
             Coverage = double.IsNaN(endTime) ? st.Coverage | CoverageFlags.PartialEnd : st.Coverage,
         };
         return en with { Stints = en.Stints.SetItem(i, closed) };
+    }
+
+    /// <summary>
+    /// The car was found on pit road after a gap ending at <paramref name="gapEnd"/> (entry not seen, 05 §7.3): the stint
+    /// before ends at visit <paramref name="endVisit"/> with an unknown end. If a long gap had just split the stint at its
+    /// end (an empty <see cref="CoverageFlags.PartialStart"/> stint without a start visit opened at
+    /// <paramref name="gapEnd"/>), the visit — not the gap — is the boundary: that empty stint is dropped and the stint
+    /// before the gap ends at the visit.
+    /// </summary>
+    public static EntryHistory CloseAtUnseenEntry(EntryHistory en, int endVisit, double gapEnd)
+    {
+        int i = OpenIndex(en);
+        if (i > 0 && !double.IsNaN(gapEnd))
+        {
+            var st = en.Stints[i];
+            var before = en.Stints[i - 1];
+            bool splitByGap = st.StartVisit == 0 && st.Laps == 0 && (st.Coverage & CoverageFlags.PartialStart) != 0
+                && st.StartTime == gapEnd
+                && before.EndVisit == 0 && double.IsNaN(before.EndTime) && (before.Coverage & CoverageFlags.PartialEnd) != 0;
+            if (splitByGap)
+                return en with { Stints = en.Stints.RemoveAt(i).SetItem(i - 1, before with { EndVisit = endVisit }) };
+        }
+        return CloseAtVisit(en, endVisit, double.NaN, -1);
     }
 
     /// <summary>Ends the open stint at a known time without a visit (race end).</summary>
