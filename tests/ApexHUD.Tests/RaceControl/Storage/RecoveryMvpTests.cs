@@ -348,6 +348,136 @@ public class RecoveryMvpTests
         Assert.Single(Directory.GetDirectories(t.Dir)); // and no second timeline
     }
 
+    // ================================================================ several cars, extractor events (STOR-05-f2, DL-057)
+
+    // Synthetic entries of three cars in slots 0, 1, 2 (synthetic team ids, not real ones).
+    private static EntryIdentity Car(int idx) => new()
+    {
+        Key = EntryKey.Team(910000100 + idx), CarIdx = idx, CarNumber = (10 + idx).ToString(System.Globalization.CultureInfo.InvariantCulture),
+        CarNumberRaw = 10 + idx, ClassId = 4029, ClassName = "GT3 Class", CarId = 132, CarPath = "synthcar gt3", CarName = "Synthetic GT3",
+        TeamId = 910000100 + idx, TeamName = "Synthetic Team " + idx, SessionInfoVersion = 1,
+        Driver = new DriverIdentity(DriverKey.User(900000100 + idx), 900000100 + idx, "Synthetic Driver " + idx, "SD" + idx),
+    };
+
+    // As the extractor journals them: EntryId −1, the slot in CarIdx (05 §7.3: the history thread resolves the entry).
+    private static RaceEvent Registered(long seq, int car) =>
+        RaceEvent.Create(seq, RaceEventKind.EntryRegistered, 1.0, 2, -1, car, ValueOrigin.Measured, EventQuality.None,
+            new EntryRegisteredPayload { TeamId = 910000100 + car, KeyKind = EntryKeyKind.Team, ClassId = 4029, CarId = 132, SessionInfoVersion = 1 }, Car(car));
+
+    private static RaceEvent CarLap(long seq, int car, int lap, double crossing, int entry = -1) =>
+        RaceEvent.Create(seq, RaceEventKind.LapCompleted, crossing + 0.5, 2, entry, car, ValueOrigin.Measured, EventQuality.Interpolated,
+            new LapCompletedPayload { CrossingTime = crossing, LapTime = 100.0, LapNumber = lap, Position = car + 1, ClassPosition = car + 1, Source = LapTimeSource.SdkLastLap });
+
+    private static RaceEvent CarPit(long seq, RaceEventKind kind, int car, int visit, double t) =>
+        RaceEvent.Create(seq, kind, t, 2, -1, car, ValueOrigin.Observed, EventQuality.None,
+            new PitTransitionPayload { VisitNumber = visit, Lap = 2, LapDistPct = 0.95 });
+
+    private static RaceEvent CarVisit(long seq, int car, int visit, double entry, double exit) =>
+        RaceEvent.Create(seq, RaceEventKind.PitVisitCompleted, exit, 2, -1, car, ValueOrigin.Observed, EventQuality.None,
+            new PitVisitCompletedPayload { VisitNumber = visit, EntryTime = entry, ExitTime = exit, LaneSeconds = exit - entry, EntryLap = 2, ExitLap = 2 });
+
+    private static RaceEvent CarDriver(long seq, int car, int visit, double t) =>
+        RaceEvent.Create(seq, RaceEventKind.DriverChanged, t, 2, -1, car, ValueOrigin.Observed, EventQuality.None,
+            new DriverChangedPayload { NewUserId = 900000200 + car, VisitNumber = visit, SessionInfoVersion = 2, Method = DriverChangeMethod.SessionInfo },
+            new DriverIdentity(DriverKey.User(900000200 + car), 900000200 + car, "Synthetic Relief " + car, "SR" + car));
+
+    private static RaceEvent CarFlag(long seq, int car, double t) =>
+        RaceEvent.Create(seq, RaceEventKind.CarFlagChanged, t, 2, -1, car, ValueOrigin.Measured, EventQuality.None,
+            new CarFlagChangedPayload { OldFlags = 0, NewFlags = 0x0010 });
+
+    /// <summary>
+    /// Three cars, every event as the extractor journals it (EntryId −1). Their natural keys (05 §4.2) contain EntryId,
+    /// so before STOR-05-f2 the laps, pit transitions, visits, driver changes and car flags of cars 1 and 2 were dropped as
+    /// duplicates of car 0's (C11: SC-25 returned 161 of 900 events). Expected by hand: all 26 events in Seq order, none
+    /// dropped; the last session time 500.0 s (Seq 26); per car 2 laps, cars 0 and 1 one visit each, car 0 a second
+    /// visit 1 after the restart (the extractor counts visits again from 1, so a CarIdx key would drop it).
+    /// </summary>
+    [Fact]
+    public void Extractor_events_of_different_cars_are_all_restored()
+    {
+        using var t = new TempLine();
+        List<RaceEvent> journal =
+        [
+            StorageKit.SessionStarted(1),
+            Registered(2, 0), Registered(3, 1), Registered(4, 2),
+            CarLap(5, 0, 1, 100.0), CarLap(6, 1, 1, 101.0), CarLap(7, 2, 1, 102.0),
+            CarPit(8, RaceEventKind.PitEntered, 0, 1, 190.0), CarPit(9, RaceEventKind.PitEntered, 1, 1, 191.0),
+            CarPit(10, RaceEventKind.PitStallReached, 0, 1, 200.0), CarPit(11, RaceEventKind.PitStallReached, 1, 1, 201.0),
+            CarDriver(12, 0, 1, 210.0), CarDriver(13, 1, 1, 211.0),
+            CarPit(14, RaceEventKind.PitStallLeft, 0, 1, 240.0), CarPit(15, RaceEventKind.PitStallLeft, 1, 1, 241.0),
+            CarPit(16, RaceEventKind.PitExited, 0, 1, 260.0), CarPit(17, RaceEventKind.PitExited, 1, 1, 261.0),
+            CarVisit(18, 0, 1, 190.0, 260.0), CarVisit(19, 1, 1, 191.0, 261.0),
+            CarFlag(20, 0, 300.0), CarFlag(21, 1, 300.0), // the same moment, two cars
+            CarLap(22, 0, 2, 305.0), CarLap(23, 1, 2, 306.0), CarLap(24, 2, 2, 307.0),
+            JournalKit.Gap(25, 307.5, 400.0),
+            CarPit(26, RaceEventKind.PitEntered, 0, 1, 500.0), // after the restart: visit 1 of the slot again
+        ];
+        string dir = StorageKit.MakeLine(t.Dir, StorageKit.TimelineA, StorageKit.OnlineKey, journal, sessionStartedUtc: SessionStart, sessionLength: 86400);
+
+        var r = Recovery.RecoverActive(t.Dir, Now);
+        Assert.Equal(RecoveryOutcome.Recovered, r.Outcome);
+        Assert.Equal(Enumerable.Range(1, 26).Select(i => (long)i).ToArray(), r.Events.Select(e => e.Seq).ToArray());
+        AssertSameEvents(journal, r.Events);
+        Assert.Equal(0, r.DuplicatesDropped);
+        Assert.Equal(27, r.NextSeq);
+        Assert.Equal(500.0, r.LastSessionTime);
+        Assert.Equal(2, r.Events.Count(e => e.Kind == RaceEventKind.LapCompleted && e.Header.CarIdx == 1));
+        Assert.Equal(2, r.Events.Count(e => e.Kind == RaceEventKind.LapCompleted && e.Header.CarIdx == 2));
+        Assert.Equal(2, r.Events.Count(e => e.Kind == RaceEventKind.PitEntered && e.Header.CarIdx == 0));
+
+        // Folded, every car has its own laps and visits (the reducers resolve the entry from the slot).
+        var info = new TimelineInfo { TimelineId = r.Line!.TimelineId, RaceKey = r.Line.RaceKey };
+        var state = RaceReducer.ApplyAll(RaceHistoryState.Empty(info), r.Events);
+        var car1 = state.EntryAt(state.EntryIdByCarIdx[1])!;
+        var car2 = state.EntryAt(state.EntryIdByCarIdx[2])!;
+        Assert.Equal([1, 2], car1.Laps.Select(l => l.LapNumber).ToArray());
+        Assert.Equal([1, 2], car2.Laps.Select(l => l.LapNumber).ToArray());
+        Assert.Single(car1.Visits);
+        Assert.Empty(car2.Visits);
+
+        // A second recovery restores the same list and folds to the same state; the journal is not changed.
+        var again = Recovery.RecoverActive(t.Dir, Now);
+        AssertSameEvents(journal, again.Events);
+        Assert.Equal(0, again.DuplicatesDropped);
+        Assert.Equal(27, again.NextSeq);
+        Assert.Equal(500.0, again.LastSessionTime);
+        Assert.Equal(Fold(r), Fold(again));
+        Assert.Single(Directory.GetDirectories(t.Dir));
+    }
+
+    /// <summary>
+    /// True duplicates are still dropped (05 §7.3): the same lap of a resolved entry (EntryId 3) again after a gap, and
+    /// the same ObservationId again. The last session time is of the journal (06 §8.2 p.5): 900.0 s of the dropped repeat
+    /// at Seq 6, not 700.0 s of the last restored event. Expected by hand: Seq 1, 2, 3, 5; 2 dropped.
+    /// </summary>
+    [Fact]
+    public void Duplicates_of_a_resolved_entry_are_dropped_and_the_last_time_is_of_the_journal()
+    {
+        using var t = new TempLine();
+        List<RaceEvent> journal =
+        [
+            StorageKit.SessionStarted(1),
+            CarLap(2, 5, 7, 600.0, entry: 3),
+            StorageKit.Mark(3, 650.0, 1),
+            StorageKit.Mark(4, 660.0, 1),       // the same ObservationId again
+            CarLap(5, 6, 7, 699.5, entry: 4),   // another entry, the same lap number: kept
+            CarLap(6, 5, 7, 899.5, entry: 3),   // the same lap of entry 3 again: dropped
+        ];
+        StorageKit.MakeLine(t.Dir, StorageKit.TimelineA, StorageKit.OnlineKey, journal, sessionStartedUtc: SessionStart, sessionLength: 86400);
+
+        var r = Recovery.RecoverActive(t.Dir, Now);
+        Assert.Equal([1L, 2, 3, 5], r.Events.Select(e => e.Seq).ToArray());
+        Assert.Equal(2, r.DuplicatesDropped);
+        Assert.Equal(7, r.NextSeq);
+        Assert.Equal(900.0, r.LastSessionTime);
+
+        var again = Recovery.RecoverActive(t.Dir, Now);
+        Assert.Equal([1L, 2, 3, 5], again.Events.Select(e => e.Seq).ToArray());
+        Assert.Equal(2, again.DuplicatesDropped);
+        Assert.Equal(900.0, again.LastSessionTime);
+        Assert.Equal(Fold(r), Fold(again));
+    }
+
     // ================================================================ no space, no access, size limit (06 §14.3)
 
     [Fact]

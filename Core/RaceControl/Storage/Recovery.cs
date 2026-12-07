@@ -93,7 +93,8 @@ public sealed class RecoveryResult
     public JournalState Journal { get; internal set; }
 
     /// <summary>Events of the whole valid batches of all segments, in <c>Seq</c> order, without duplicates by <c>Seq</c>
-    /// or natural key (05 §7.3). Unknown kinds are left out (<see cref="SkippedUnknown"/>).</summary>
+    /// or natural key (05 §7.3); the natural key is used only where it does not depend on an unresolved <c>EntryId</c>
+    /// (−1 of extractor events: those are kept, STOR-05-f2). Unknown kinds are left out (<see cref="SkippedUnknown"/>).</summary>
     public IReadOnlyList<RaceEvent> Events { get; internal set; } = [];
 
     /// <summary>Events skipped as unknown kind or newer schema (06 §14.3); the projections mark a quality gap.</summary>
@@ -105,7 +106,8 @@ public sealed class RecoveryResult
     /// <summary>The <c>Seq</c> the first new event of the timeline carries: last valid <c>Seq</c> of the journal + 1.</summary>
     public long NextSeq { get; internal set; } = 1;
 
-    /// <summary>Latest session time in the journal; NaN when it has no event. Start of the continuation gap.</summary>
+    /// <summary>Latest session time in the journal (every event read, duplicates and skipped unknown ones included); NaN
+    /// when it has no event. Start of the continuation gap.</summary>
     public double LastSessionTime { get; internal set; } = double.NaN;
 
     /// <summary>Why the valid data of the journal ends (<see cref="JournalStopReason.None"/>: no damage was found).</summary>
@@ -695,6 +697,11 @@ public static class Recovery
         }
     }
 
+    /// <summary>
+    /// The events of the journal without duplicates (05 §7.3): by <c>Seq</c> always; by natural key only when the key is
+    /// complete as written (<see cref="HasResolvedKey"/>). The last session time is of every event read, duplicates and
+    /// skipped unknown ones included (06 §8.2 p.5: the continuation gap starts at the last time in the journal).
+    /// </summary>
     private static void FillEvents(JournalReadResult journal, RecoveryResult result)
     {
         var events = new List<RaceEvent>(journal.Events.Count);
@@ -704,20 +711,23 @@ public static class Recovery
         int duplicates = 0;
         foreach (var e in journal.Events)
         {
+            lastTime = RaceMax(lastTime, e.Header.SessionTime);
             if (e.Seq <= lastSeq) { duplicates++; continue; } // the reader guarantees increasing Seq; kept as a guard
             NaturalKey? key = null;
-            try
+            if (HasResolvedKey(in e))
             {
-                key = RaceEventKeys.Of(in e);
-            }
-            catch (Exception ex) when (ex is InvalidOperationException or ArgumentOutOfRangeException)
-            {
-                key = null; // no key: the event is kept
+                try
+                {
+                    key = RaceEventKeys.Of(in e);
+                }
+                catch (Exception ex) when (ex is InvalidOperationException or ArgumentOutOfRangeException)
+                {
+                    key = null; // no key: the event is kept
+                }
             }
             if (key is NaturalKey k && !keys.Add(k)) { duplicates++; continue; }
             events.Add(e);
             lastSeq = e.Seq;
-            lastTime = RaceMax(lastTime, e.Header.SessionTime);
         }
         foreach (var s in journal.Skipped) lastTime = RaceMax(lastTime, s.SessionTime);
         result.Events = events;
@@ -726,6 +736,35 @@ public static class Recovery
         result.NextSeq = journal.LastSeq + 1;
         result.LastSessionTime = lastTime;
         result.StopReason = journal.StopReason;
+    }
+
+    /// <summary>
+    /// Whether the natural key of <paramref name="e"/> identifies one event as it is written in the journal. The keys of
+    /// the kinds below contain <c>EntryId</c>, which the history thread resolves from the slot (05 §7.3); events of the
+    /// extractor are journaled with <c>EntryId</c> −1, so their keys would make laps, pit transitions, driver changes and
+    /// car flags of different cars equal (STOR-05-f2, DL-057). Such events are deduplicated by <c>Seq</c> only: a key with
+    /// <c>CarIdx</c> instead is not used, because a slot can change its entry and the extractor counts visits again from 1
+    /// after a restart, so it would also drop events that differ. True duplicates of these events are dropped by the
+    /// reducers when the list is folded (05 §7.3).
+    /// </summary>
+    private static bool HasResolvedKey(in RaceEvent e)
+    {
+        switch (e.Kind)
+        {
+            case RaceEventKind.DriverChanged:
+            case RaceEventKind.LapCompleted:
+            case RaceEventKind.PitEntered:
+            case RaceEventKind.PitStallReached:
+            case RaceEventKind.PitStallLeft:
+            case RaceEventKind.PitExited:
+            case RaceEventKind.PitVisitCompleted:
+            case RaceEventKind.RefuelObserved:
+            case RaceEventKind.OwnPitServiceObserved:
+            case RaceEventKind.CarFlagChanged:
+                return e.Header.EntryId >= 0;
+            default:
+                return true;
+        }
     }
 
     /// <summary>Repairs the journal of one timeline; returns None, or why it cannot be continued on disk.</summary>
