@@ -635,6 +635,7 @@ public sealed class StrategyEngine : IStrategyView, IDisposable
     private Guid _timelineId;
 
     private int _started, _published, _cancelled, _failed;
+    private readonly DurationWindow _passTimes = new(); // the strategy thread writes, diagnostics read
 
     public StrategyEngine(IHistoryView history, ILiveRaceSampleView live, StrategySettings? settings = null,
         TimeProvider? time = null, StrategyCompute? compute = null, Action<string, Exception>? logError = null)
@@ -659,6 +660,14 @@ public sealed class StrategyEngine : IStrategyView, IDisposable
     public int SnapshotsPublished => Volatile.Read(ref _published);
     public int ComputationsCancelled => Volatile.Read(ref _cancelled);
     public int ComputationsFailed => Volatile.Read(ref _failed);
+
+    /// <summary>
+    /// Duration of a strategy pass (11 B-07), p50 / p99 of the last <see cref="DurationWindow.DefaultCapacity"/> published
+    /// passes (INT-03, INT-08-f2, DL-054): measured on the strategy thread from the computation to the finished snapshot
+    /// (a cancelled or failed pass is counted, not timed); percentiles computed on the reader's thread (diagnostics).
+    /// <see cref="DurationStats.None"/> before the first published pass. Only a measurement: the pass itself is unchanged.
+    /// </summary>
+    public DurationStats PassTimes => _passTimes.Read();
 
     /// <summary>Assumptions and rules (ε≈ etc.). A change is a trigger (05 §8 "изменение допущений").</summary>
     public StrategySettings Settings
@@ -736,9 +745,11 @@ public sealed class StrategyEngine : IStrategyView, IDisposable
         if (Volatile.Read(ref _triggers) != _seenTriggers && _consecutiveCancels < MaxConsecutiveCancels) cts.Cancel();
         try
         {
+            long passStarted = System.Diagnostics.Stopwatch.GetTimestamp();
             var computation = _compute(history, live, settings, cts.Token);
             cts.Token.ThrowIfCancellationRequested();
             var snapshot = Finish(history, historyVersion, live, computation, settings, cts.Token);
+            _passTimes.AddSince(passStarted);
             Volatile.Write(ref _current, snapshot);
             Interlocked.Increment(ref _published);
             Volatile.Write(ref _consecutiveCancels, 0);

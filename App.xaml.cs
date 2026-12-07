@@ -23,6 +23,7 @@ public partial class App : Application
     /// <summary>Race Control pipeline (INT-01): created after the telemetry, owns the event channel.</summary>
     private ApexHUD.Core.RaceControl.RaceControlHost? _raceControl;
     private ApexHUD.Windows.RaceControl.RaceControlWindowLauncher? _raceControlLauncher;
+    private ApexHUD.Core.Diagnostics.RaceControlSampler? _raceControlSampler;
     private ApexHUD.Windows.RaceControl.RaceControlWindow? _raceControlWindow;
     /// <summary>Latest Race Control frame waiting for the UI thread (drop-stale: only the newest is applied).</summary>
     private ApexHUD.Core.RaceControl.Contracts.RaceControlFrame? _pendingRaceFrame;
@@ -237,6 +238,11 @@ public partial class App : Application
         _raceControl.HistoryRecording = _settings.RaceControl.HistoryRecordingMode;
         _raceControl.FrameReady += OnRaceControlFrame;
         _raceControlLauncher = new ApexHUD.Windows.RaceControl.RaceControlWindowLauncher(CreateRaceControlWindow);
+        // The diagnostics section (INT-03, INT-08-f2): samples the host's published state on the UI thread, on demand
+        _raceControlSampler = new ApexHUD.Core.Diagnostics.RaceControlSampler(_raceControl, raceEvents);
+        // The Hub's entry (UI-05, 05 §10): the same open path as the tray and the hotkey, reason HubButton from the Hub
+        _hub.RaceControlHost = _raceControl;
+        _hub.OpenRaceControl = OpenRaceControl;
         _telemetry.SnapshotReady += OnTelemetrySnapshot;
         _telemetry.Start();
         StartRecordingRecovery();
@@ -302,8 +308,25 @@ public partial class App : Application
             RecordLiveEnabled = _settings.RecordLiveTelemetry,
             HotkeyProblem = _hotkeyWindow == null ? "горячие клавиши недоступны (см. журнал)" : _hotkeyWindow.Hotkeys.Summary(),
             Process = _processSampler,
-            Settings = SettingsSummary()
+            Settings = SettingsSummary(),
+            RaceControl = SampleRaceControl()
         };
+    }
+
+    /// <summary>The Race Control section (INT-03): null (section left out) before the host exists or if sampling failed.</summary>
+    private ApexHUD.Core.Diagnostics.RaceControlDiagnostics? SampleRaceControl()
+    {
+        var sampler = _raceControlSampler;
+        if (sampler == null) return null;
+        try
+        {
+            return sampler.Sample();
+        }
+        catch (Exception ex)
+        {
+            ApexHUD.Core.Diagnostics.Log.Warn("RaceControl", "Diagnostics sample failed: " + ex.Message);
+            return null;
+        }
     }
 
     /// <summary>Settings that explain overlay behaviour. No paths, monitor names or anything personal.</summary>
@@ -607,7 +630,8 @@ public partial class App : Application
 
     /// <summary>
     /// Opens the Race Control window or shows the open one (10 §7.1). From the tray and the hotkey it is shown without
-    /// activation. The first open starts history collection (04 §10). The Hub button is UI-05.
+    /// activation. The first open starts history collection (04 §10). The Hub button (UI-05) calls this same path with
+    /// <c>HubButton</c> (<see cref="HubWindow.OpenRaceControl"/>, INT-08-f2).
     /// </summary>
     private void OpenRaceControl(ApexHUD.Windows.RaceControl.RaceControlOpenReason reason)
     {

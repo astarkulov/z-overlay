@@ -1111,4 +1111,113 @@ public sealed class HostRecordingMvpTests : IDisposable
         Assert.Equal(HistoryRecordingMode.LiveRaces, rig.Host.HistoryRecording);
         Assert.Empty(rig.FaultList());
     }
+
+    // ================================================================ INT-08-f2: timings and the App's wiring (DL-054, closes INT-03)
+
+    /// <summary>
+    /// The compositor frame is timed on the host's tick (not the telemetry thread) and reaches the diagnostics: no data
+    /// before the first frame; one duration per successful composition (invariant: each lasts at least the ≥ 3 ms the
+    /// composition seam spins); a failed composition is counted in ComposeFaults, not timed; a closed window composes and
+    /// times nothing. The real strategy thread publishes its pass times too. Exact p50 / p99 of known durations are checked
+    /// on <see cref="DurationWindow"/> itself (DiagnosticSectionTests, literals).
+    /// </summary>
+    [Fact]
+    public void The_compositor_frame_and_the_strategy_pass_are_timed_and_reach_the_diagnostics()
+    {
+        int composing = 0, fail = 0;
+        using var rig = new Rig(_work, Journal(), options: new RaceControlHostOptions
+        {
+            BeforeCompose = () =>
+            {
+                Interlocked.Increment(ref composing);
+                if (Volatile.Read(ref fail) != 0) throw new InvalidOperationException("synthetic composition failure");
+                DiagnosticSectionTests.SpinAtLeast(3.0);
+            },
+        });
+        var host = rig.Host;
+
+        // Before the first frame: no data, and the section says so
+        host.Tick();
+        Assert.Equal(0, host.ComposeTimes.Samples);
+        var idle = RaceControlDiagnostics.From(host, rig.Channel);
+        Assert.Equal(0, idle.ComposeSamples);
+        Assert.True(double.IsNaN(idle.ComposeMsP50) && double.IsNaN(idle.ComposeMsP99));
+        Assert.StartsWith("нет данных (кадров ещё не было)", Row(idle, "Кадр компоновщика"));
+
+        host.WindowOpened();
+        rig.Write(RaceStart(1000, RaceA));
+        rig.WaitFor(() => rig.Current.LastSeq == 3, "race A applied");
+        for (int i = 0; i < 5; i++) host.Tick();
+        Assert.Equal(5, composing);
+        var t = host.ComposeTimes;
+        Assert.Equal(5, t.Samples);
+        Assert.True(t.P50Ms >= 3.0, $"p50 {t.P50Ms} ms < the 3 ms each composition spun");
+        Assert.True(t.P99Ms >= t.P50Ms);
+
+        // A failed composition: a fault, not a duration
+        Volatile.Write(ref fail, 1);
+        host.Tick();
+        Assert.Equal(1, host.ComposeFaults);
+        Assert.Equal(5, host.ComposeTimes.Samples);
+        Volatile.Write(ref fail, 0);
+        lock (rig.Faults) rig.Faults.Clear();
+
+        // The real strategy thread: its first published pass is timed
+        rig.WaitFor(() => host.Strategy?.Current is { IsStale: false }, "a published strategy snapshot");
+        var d = RaceControlDiagnostics.From(host, rig.Channel);
+        Assert.Equal(5, d.ComposeSamples);
+        Assert.True(d.ComposeMsP50 >= 3.0 && d.ComposeMsP99 >= d.ComposeMsP50);
+        Assert.InRange(d.StrategyPassSamples, 1, DurationWindow.DefaultCapacity);
+        Assert.True(d.StrategyPassMsP99 >= d.StrategyPassMsP50 && d.StrategyPassMsP50 >= 0);
+        Assert.Matches(new Regex(@"^p50 [\d ]+\.\d\d мс · p99 [\d ]+\.\d\d мс \(последних 5\) · кадров "), Row(d, "Кадр компоновщика"));
+        Assert.Matches(new Regex(@"^p50 [\d ]+\.\d\d мс · p99 [\d ]+\.\d\d мс \(последних \d+\)$"), Row(d, "Проход стратегии"));
+
+        // A closed window composes nothing: no new duration
+        host.WindowClosed();
+        host.Tick();
+        Assert.Equal(6, composing);
+        Assert.Equal(5, host.ComposeTimes.Samples);
+        Assert.Empty(rig.FaultList());
+    }
+
+    private static string Row(RaceControlDiagnostics d, string label) =>
+        DiagnosticReport.Rows(new DiagnosticContext { RaceControl = d })
+            .Single(r => r.Section == DiagnosticReport.RaceControlSection && r.Label == label).Value;
+
+    /// <summary>
+    /// The App's wiring (05 §10, 01 §3.4; UI-05 and INT-03 in the app): after the host is created the Hub gets the host
+    /// and the app's single open path (the Hub passes <see cref="RaceControlOpenReason.HubButton"/>), the diagnostics
+    /// sampler is created over the host and its channel, and the diagnostic context carries its sample. App.xaml.cs cannot
+    /// run in a test (it starts the application), so this reads its code with comments and strings blanked.
+    /// </summary>
+    [Fact]
+    public void App_gives_the_Hub_the_host_and_the_open_path_and_puts_the_Race_Control_sample_into_the_diagnostics()
+    {
+        string s = SourceScanner.Source("App.xaml.cs").Structure;
+        var host = Regex.Match(s, @"\b_raceControl\s*=\s*new\s+[\w.]*\bRaceControlHost\s*\(\s*_telemetry\s*,\s*raceEvents\s*\)");
+        var sampler = Regex.Match(s, @"\b_raceControlSampler\s*=\s*new\s+[\w.]*\bRaceControlSampler\s*\(\s*_raceControl\s*,\s*raceEvents\s*\)");
+        var hubHost = Regex.Match(s, @"\b_hub\s*\.\s*RaceControlHost\s*=\s*_raceControl\s*;");
+        var hubOpen = Regex.Match(s, @"\b_hub\s*\.\s*OpenRaceControl\s*=\s*OpenRaceControl\s*;");
+        Assert.True(host.Success, "the host is created over the telemetry and the channel");
+        foreach (var (m, what) in new[] { (sampler, "the sampler"), (hubHost, "Hub.RaceControlHost"), (hubOpen, "Hub.OpenRaceControl") })
+        {
+            Assert.True(m.Success, what + " is wired");
+            Assert.True(m.Index > host.Index, what + " is wired after the host is created");
+        }
+        Assert.Single(Regex.Matches(s, @"\bnew\s+[\w.]*\bRaceControlSampler\s*\(")); // one sampler: the rate needs its previous sample
+
+        var context = Regex.Match(s, @"DiagnosticContext\s+BuildDiagnosticContext\s*\(\s*\)[\s\S]*?\n    \}");
+        Assert.True(context.Success);
+        Assert.Matches(@"\bRaceControl\s*=\s*SampleRaceControl\s*\(\s*\)", context.Value);
+        var sample = Regex.Match(s, @"RaceControlDiagnostics\?\s+SampleRaceControl\s*\(\s*\)[\s\S]*?\n    \}");
+        Assert.True(sample.Success);
+        Assert.Matches(@"\b_raceControlSampler\b", sample.Value);
+        Assert.Matches(@"\.\s*Sample\s*\(\s*\)", sample.Value);
+
+        // The Hub's button goes through that path with the reason HubButton (UI-05)
+        var reasons = new List<RaceControlOpenReason>();
+        Assert.True(ApexHUD.Windows.HubWindow.RequestRaceControl(reasons.Add));
+        Assert.Equal(new[] { RaceControlOpenReason.HubButton }, reasons);
+        Assert.False(ApexHUD.Windows.HubWindow.RequestRaceControl(null));
+    }
 }
