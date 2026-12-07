@@ -1008,6 +1008,7 @@ PitStateTracker пишет переходы визита в буфер кадр�
 - **Входы:** [01 §3.1](01-PHASE2-INTEGRATION.md), [05 §2](05-SYSTEM-ARCHITECTURE.md), [05 §5](05-SYSTEM-ARCHITECTURE.md), [05 §9](05-SYSTEM-ARCHITECTURE.md)
 - **Создаёт:** `tests/ApexHUD.Tests/RaceControl/Extraction/TelemetryServiceEventsTests.cs`
 - **Меняет:** `Core/Telemetry/TelemetryService.cs`, `Core/Telemetry/TelemetryConfig.cs`
+- **Чужие файлы:** `Core/RaceControl/History/TimelineRouter.cs` (владелец HIST-06: DL-048: разрыв ReplayNotLive выпускает сервис по окну просмотра; маршрутизатор не добавляет второй); `tests/ApexHUD.Tests/RaceControl/Scenarios/MvpScenarioTests.cs` (владелец QA-04: DL-048: снять Skip с наблюдаемой части SC-19 после исправления; ожидание не меняется)
 - **Выходы:** TelemetryServiceOptions.RaceEvents, ConnectionId, PlaybackEpoch, слот LiveRaceSample, TelemetryConfig.EmitRaceEvents
 - **Тесты:** SC-10 (разрыв с границами), SC-22 (эпохи), LifecycleTests и ServiceAndSoakTests — без правок
 - **Критерии приёмки:** AC-M-02, AC-M-03, AC-M-14
@@ -1019,6 +1020,7 @@ PitStateTracker пишет переходы визита в буфер кадр�
 - разрывы: Fresh ↔ Stale/Lost, переподключение, рост GapFrames, перемотка вперёд без кадров, смена Generation
 - EmitRaceEvents не входит в SourceKey: включение не увеличивает Generation
 - в потоке телеметрии нет IO
+- доработка (DL-048, ветка rc/TEL-04-f1): дефект из results/qa04-findings.md §5 — TransferFrame выпускает разрыв ReplayNotLive при начале и конце просмотра реплея (границы — окно просмотра, 05 §9.4), даже если в окне нет событий; маршрутизатор не добавляет второй разрыв (общая правка TimelineRouter.cs, владелец HIST-06); тест SC-19 в MvpScenarioTests разделяется по 12 §4: наблюдаемая часть (разрыв по окну просмотра) — без Skip, часть «кадры идут в IracingReplay» без событий не наблюдаема — помечается так в 12 §4 оркестратором
 
 <a id="math-02"></a>
 
@@ -1031,6 +1033,7 @@ PitStateTracker пишет переходы визита в буфер кадр�
 - **Входы:** [07 §7](07-STRATEGY-MATHEMATICS.md), [07 §9](07-STRATEGY-MATHEMATICS.md), [07 §10](07-STRATEGY-MATHEMATICS.md), [04 §7.3](04-PRODUCT-REQUIREMENTS.md), [04 §7.4](04-PRODUCT-REQUIREMENTS.md), [05 §8](05-SYSTEM-ARCHITECTURE.md), [07 §13](07-STRATEGY-MATHEMATICS.md)
 - **Создаёт:** `Core/RaceControl/Strategy/NetPositionModel.cs`, `Core/RaceControl/Strategy/Alerts.cs`, `Core/RaceControl/Strategy/Explanations.cs`, `Core/RaceControl/Strategy/StrategyEngine.cs`, `tests/ApexHUD.Tests/RaceControl/Strategy/NetPositionTests.cs`, `tests/ApexHUD.Tests/RaceControl/Strategy/AlertsTests.cs`, `tests/ApexHUD.Tests/RaceControl/Strategy/StrategyEngineTests.cs`
 - **Меняет:** —
+- **Чужие файлы:** `tests/ApexHUD.Tests/RaceControl/Scenarios/MvpScenarioTests.cs` (владелец QA-04: DL-048: снять Skip с SC04 после исправления перевода круга визита; ожидание не меняется)
 - **Выходы:** StrategyEngine : IStrategyView, StrategySnapshot (MVP)
 - **Тесты:** T-MATH-11…14, E4 литералами, StrategyEngineTests: частота, отмена, ошибка, T-MATH-25, T-MATH-26
 - **Критерии приёмки:** AC-M-08, AC-M-11, AC-M-17, AC-M-22
@@ -1045,6 +1048,7 @@ PitStateTracker пишет переходы визита в буфер кадр�
 - «почему изменилось» (MVP): какие входы изменились
 - поправка B (07 §13, случаи 1, 2, 5, 6, 7, 12): текущий пит учитывается один раз; неизвестные данные не улучшают чистую позицию соперников; детерминированное правило ничьей; пересекающиеся диапазоны; только внутри класса
 - доработка (DL-044, ветка rc/MATH-02-f1, решение пользователя): алерт FuelSaveNeeded по 07 §5.1 — целевая дистанция до следующей запланированной остановки, на последнем стинте до финиша; s = b − F_now / (D + m) из существующих величин FuelTracker и модели остановок, без второй модели расхода и резерва; без достоверной D алерта нет; текст — необходимая экономия «оценка», не гарантированно достижимая; тесты по E7b (оба случая, отсутствие плана, неизвестный конец гонки, непригодные данные топлива, 24-часовая гонка с остановками впереди не даёт постоянного алерта)
+- доработка 2 (DL-048, ветка rc/MATH-02-f2): дефект из results/qa04-findings.md §2–§3 — номер круга визита (CarIdxLap, RaceEventExtractor) переводится в прогресс 07 §2.1 (круг − 1 + доля) во всех местах StrategyEngine (LapProgress и места использования отметок визита, включая запасной путь начала стинта StintStartProgress и PartialStart после разрыва); фикстуры StrategyEngineTests выражаются в CarIdxLap; тесты: E3 через конвейер даёт окно 107–109, E[L_stop] сценария SC-01 = 27.2 с (B 25.9 с) по аналитике сценария; Skip с MvpScenarioTests.SC04 снимается (общая правка, владелец QA-04), ожидание не меняется
 
 <a id="ui-04"></a>
 
