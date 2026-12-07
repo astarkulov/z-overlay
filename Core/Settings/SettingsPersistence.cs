@@ -96,6 +96,7 @@ public static class SettingsPersistence
                 Log.Info("Settings", $"settings.json migrated from schema {version} to {AppSettings.CurrentSchemaVersion}");
             }
 
+            IsolateDamagedRaceControl(root);
             var loaded = root.Deserialize<AppSettings>();
             if (loaded == null)
             {
@@ -141,6 +142,35 @@ public static class SettingsPersistence
             // v2 → v3: layout profiles. Nothing is rewritten: after loading, EnsureProfiles keeps the current layout
             // as the "Default" profile (LayoutProfiles.EnsureProfiles)
             root["SchemaVersion"] = 3;
+        }
+        if (fromVersion < 4)
+        {
+            // v3 → v4: the Race Control section (04 §10, 05 §10, DL-047). Only defaults are added: a file without the
+            // section gets the defaults of 04 §10 on deserialization (RaceControlSettings), the new hotkey
+            // OpenRaceControl comes unbound (HotkeyMap.Normalize). No value of the user is rewritten or removed.
+            root["SchemaVersion"] = 4;
+        }
+    }
+
+    /// <summary>
+    /// The Race Control section (04 §10) is read on its own first: a damaged section (a value of the wrong JSON type) would
+    /// otherwise make the whole file unreadable and cost the user every overlay setting. Such a section is dropped and the
+    /// defaults of 04 §10 are used for it alone (logged). True when dropped.
+    /// A missing section needs nothing: the defaults come with deserialization, the user's values are never rewritten.
+    /// </summary>
+    internal static bool IsolateDamagedRaceControl(JsonObject root)
+    {
+        if (!root.TryGetPropertyValue(nameof(AppSettings.RaceControl), out var node) || node is null) return false;
+        try
+        {
+            node.Deserialize<RaceControlSettings>();
+            return false;
+        }
+        catch (Exception ex) when (ex is JsonException or NotSupportedException or InvalidOperationException or FormatException)
+        {
+            Log.Warn("Settings", "Race Control settings unreadable (" + ex.Message + "); its defaults are used, other settings are kept");
+            root.Remove(nameof(AppSettings.RaceControl));
+            return true;
         }
     }
 
