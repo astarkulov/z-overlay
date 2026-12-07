@@ -4,6 +4,10 @@ using System.IO;
 using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text.RegularExpressions;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Documents;
+using System.Windows.Interop;
 using ApexHUD.Core.Diagnostics;
 using ApexHUD.Core.RaceControl;
 using ApexHUD.Core.RaceControl.Contracts;
@@ -14,10 +18,15 @@ using ApexHUD.Core.Settings;
 using ApexHUD.Core.Telemetry;
 using ApexHUD.Core.Telemetry.Sdk;
 using ApexHUD.Core.Telemetry.Simulation;
+using ApexHUD.Core.Telemetry.TrackMap;
+using ApexHUD.Core.Theme;
 using ApexHUD.Tests.Compliance;
 using ApexHUD.Tests.RaceControl.History;
 using ApexHUD.Tests.RaceControl.Storage;
+using ApexHUD.Tests.RaceControl.UI;
+using ApexHUD.Windows.RaceControl;
 using Xunit;
+using StatusView = ApexHUD.Windows.RaceControl.Views.Recording.RecordingStatusView;
 using Xunit.Abstractions;
 
 namespace ApexHUD.Tests.RaceControl.Integration;
@@ -50,7 +59,8 @@ internal static class HostJournalRootForTests
 /// Race events come from the test through the host's channel (the telemetry is created but not started, so it writes
 /// nothing into the channel and the history sees only the script), except the two tests of the overlays and of the
 /// telemetry start, which run the real telemetry thread. Every file lives in a temporary folder of the test (never
-/// %AppData%); all identities are synthetic. No window is created.
+/// %AppData%); all identities are synthetic. Only the INT-08-f1 test creates the real window: on an STA thread, an HWND
+/// that is never shown, laid out in a hidden presentation source (DL-024).
 /// </summary>
 [Collection("RaceControlHost")]
 public sealed class HostRecordingMvpTests : IDisposable
@@ -918,5 +928,187 @@ public sealed class HostRecordingMvpTests : IDisposable
         {
             RaceControlHost.DefaultJournalRoot = HostJournalRootForTests.Root;
         }
+    }
+
+    // ================================================================ INT-08-f1: the window's switch (UI-09) in the real window (DL-053)
+
+    private const int WsPopup = unchecked((int)0x80000000); // WS_POPUP without WS_VISIBLE: the HWND is never shown (DL-024)
+
+    private static List<T> LogicalOf<T>(DependencyObject root) where T : DependencyObject
+    {
+        var list = new List<T>();
+        Walk(root);
+        return list;
+
+        void Walk(DependencyObject d)
+        {
+            if (d is T t) list.Add(t);
+            foreach (var child in LogicalTreeHelper.GetChildren(d))
+                if (child is DependencyObject c) Walk(c);
+        }
+    }
+
+    [Fact]
+    [Trait("Test", "AC-M-20")]
+    public void The_real_window_shows_the_recording_status_and_its_switch_reaches_the_host_and_the_App_save_path_once()
+    {
+        var files = new DiskFiles();
+        var io = new ThreadIo();
+        using var rig = new Rig(_work, Journal(files, io));
+        var settings = new RaceControlSettings(); // 04 §10: HistoryRecording = Off
+        var saved = new List<HistoryRecordingMode>(); // what the App's settings save path receives
+        string maps = Path.Combine(_work, "maps");
+        Directory.CreateDirectory(maps);
+
+        // The App: the window from the factory, then WindowOpened; race A comes (session, teams 1001 and 1002: Seq 1…3)
+        Sta.Run(() =>
+        {
+            var monitor = new MonitorInfo("TEST-1", new Rect(0, 0, 1920, 1080), new Rect(0, 0, 1920, 1040), true, 1920, 1080);
+            var window = RaceControlWindowFactory.Create(rig.Host, settings, new TrackMapStore(maps), _ => [monitor],
+                () => TimeSpan.FromHours(1), recordingChosen: saved.Add);
+            rig.Host.WindowOpened();
+            new WindowInteropHelper(window).EnsureHandle(); // an HWND, never shown
+            HwndSource? source = null;
+            try
+            {
+                rig.Write(RaceStart(1000, RaceA));
+                rig.WaitFor(() => rig.Current.LastSeq == 3, "race A applied");
+
+                // Installed once, in the status line (the S-01 strip), on the shell's state
+                var view = Assert.Single(LogicalOf<StatusView>(window));
+                Assert.Single(LogicalOf<StatusView>(window.OverviewStrip));
+                Assert.Same(window.Shell.Recording, view.ViewModel);
+
+                // Laid out in a hidden presentation source at 1920 × 1001 DIP (as INT-01)
+                var root = window.ShellRoot;
+                window.Content = null;
+                var host = new Border { Width = 1920, Height = 1001, Background = window.Background, Child = root, Resources = window.Resources };
+                host.SetValue(TextElement.FontFamilyProperty, window.FontFamily);
+                host.SetValue(TextElement.ForegroundProperty, window.Foreground);
+                host.SetResourceReference(TextElement.FontSizeProperty, LabWorkspace.SizeKeys.TextFontSize);
+                var canvas = new Canvas();
+                canvas.Children.Add(host);
+                source = new HwndSource(new HwndSourceParameters("ApexHUD INT-08-f1 test")
+                {
+                    WindowStyle = WsPopup, PositionX = -32000, PositionY = -32000, Width = 1, Height = 1,
+                })
+                {
+                    RootVisual = canvas,
+                };
+                for (int i = 0; i < 5; i++)
+                {
+                    RaceControlCapture.PumpUi();
+                    host.UpdateLayout();
+                }
+                Assert.True(view.IsVisible);
+                Assert.True(view.ActualWidth > 0 && view.ActualHeight > 0);
+
+                // Off by default: the status says so, the switch is off, nothing sent, saved or written (04 §10)
+                Assert.Equal("запись выкл · история только в памяти", view.StatusTextBlock.Text);
+                Assert.False(view.RecordSwitch.IsChecked);
+                Assert.Equal(HistoryRecordingMode.Off, rig.Host.HistoryRecording);
+                Assert.Empty(saved);
+                Assert.False(Directory.Exists(_root));
+
+                // The user switches it on: the host's mode (the one path), the setting, one save by the App
+                view.ClickSwitch();
+                Assert.True(view.RecordSwitch.IsChecked);
+                Assert.Equal(HistoryRecordingMode.LiveRaces, rig.Host.HistoryRecording);
+                Assert.Equal("LiveRaces", settings.HistoryRecording);
+                Assert.Equal(new[] { HistoryRecordingMode.LiveRaces }, saved);
+                rig.WaitFor(() => rig.Current.Runtime.Recording == RecordingState.Recording, "recording on", tick: true);
+                Assert.True(rig.Host.Commands.TryEnqueue(Mark(MarkA)));
+                rig.WaitFor(() => rig.Current.Runtime.DurabilityOf(MarkA) == DurabilityState.Durable, "mark A on disk", tick: true);
+
+                // The host's frame reaches the status in the window
+                rig.WaitFor(() => rig.Host.LatestFrame is { Recording.State: RecordingState.Recording }, "a frame that says recording", tick: true);
+                window.ApplyFrame(rig.Host.LatestFrame!);
+                host.UpdateLayout();
+                Assert.Equal("пишется на диск", view.StatusTextBlock.Text);
+
+                // The same choice again — from the switch, the command path or the App's copy — changes nothing
+                Assert.True(view.ViewModel.SetRecording(true));
+                Assert.True(rig.Host.Commands.TryEnqueue(new SetHistoryRecording(HistoryRecordingMode.LiveRaces)));
+                rig.Host.HistoryRecording = settings.HistoryRecordingMode;
+                rig.Host.Tick();
+                Assert.Equal(new[] { HistoryRecordingMode.LiveRaces }, saved);
+                Assert.Equal(HistoryRecordingMode.LiveRaces, rig.Host.HistoryRecording);
+                Assert.Equal(RecordingState.Recording, rig.Current.Runtime.Recording);
+                Assert.Equal(1, rig.Host.SessionsStarted);
+
+                // Off again: the journal stops, the flag after it stays in memory
+                view.ClickSwitch();
+                Assert.False(view.RecordSwitch.IsChecked);
+                Assert.Equal(HistoryRecordingMode.Off, rig.Host.HistoryRecording);
+                Assert.Equal("Off", settings.HistoryRecording);
+                Assert.Equal(new[] { HistoryRecordingMode.LiveRaces, HistoryRecordingMode.Off }, saved);
+                rig.WaitFor(() => rig.Current.Runtime.Recording == RecordingState.Off, "recording off", tick: true);
+                rig.Write(Flag(1010, 1));
+                rig.WaitFor(() => rig.Current.LastSeq == 5, "flag 1 applied");
+
+                Assert.False(window.IsVisible);
+                Assert.False(ApexHUD.Core.Native.Win32.IsWindowVisible(source.Handle));
+            }
+            finally
+            {
+                window.Close();
+                rig.Host.WindowClosed();
+                source?.Dispose();
+            }
+        });
+
+        // On disk (an independent reader): race A from Seq 1 up to mark A — session, 2 teams, mark A; nothing after «off»
+        var events = JournalOf(Assert.Single(Lines()));
+        AssertSeq1ToN(events, 4);
+        Assert.Equal(new[] { MarkA }, MarksOf(events));
+        Assert.Empty(FlagsOf(events));
+
+        // Every file operation is the journal's, on the history thread: the window and the switch write no file
+        Assert.NotEmpty(files.Threads);
+        Assert.All(files.Threads.Concat(io.Threads), name => Assert.Equal("ApexHUD-History", name));
+        Assert.Empty(rig.FaultList());
+    }
+
+    [Fact]
+    public void SetHistoryRecording_on_the_window_command_path_sets_the_hosts_mode_with_or_without_a_collection()
+    {
+        using var rig = new Rig(_work, Journal(), started: false);
+        Assert.Equal(HistoryRecordingMode.Off, rig.Host.HistoryRecording); // 04 §10
+
+        // Invalid → refused, nothing changes; other commands need a collection
+        Assert.False(rig.Host.Commands.TryEnqueue(new SetHistoryRecording((HistoryRecordingMode)9)));
+        Assert.Equal(HistoryRecordingMode.Off, rig.Host.HistoryRecording);
+        Assert.False(rig.Host.Commands.TryEnqueue(new SetOwnEntry(1)));
+
+        // Accepted without a collection: the host's mode, so the startup recovery is armed (06 §14.4, DL-053)
+        Assert.True(rig.Host.Commands.TryEnqueue(new SetHistoryRecording(HistoryRecordingMode.LiveRaces)));
+        Assert.Equal(HistoryRecordingMode.LiveRaces, rig.Host.HistoryRecording);
+        rig.Host.Tick();
+        Assert.False(rig.Host.IsCollecting); // waits for the telemetry (06 §8.2)
+        rig.Started = true;
+        rig.Host.Tick();
+        Assert.True(rig.Host.IsFollowingRestoredRace);
+        rig.WaitFor(() => !rig.Host.IsCollecting, "the startup recovery found nothing and ended", tick: true);
+        Assert.Equal((1, 1), (rig.Host.SessionsStarted, rig.Host.SessionsStopped));
+
+        // The same mode again changes nothing: not re-armed
+        Assert.True(rig.Host.Commands.TryEnqueue(new SetHistoryRecording(HistoryRecordingMode.LiveRaces)));
+        for (int i = 0; i < 3; i++) rig.Host.Tick();
+        Assert.False(rig.Host.IsCollecting);
+        Assert.Equal(1, rig.Host.SessionsStarted);
+
+        // Off → LiveRaces re-arms it (06 §14.4)
+        Assert.True(rig.Host.Commands.TryEnqueue(new SetHistoryRecording(HistoryRecordingMode.Off)));
+        Assert.Equal(HistoryRecordingMode.Off, rig.Host.HistoryRecording);
+        Assert.True(rig.Host.Commands.TryEnqueue(new SetHistoryRecording(HistoryRecordingMode.LiveRaces)));
+        rig.Host.Tick();
+        Assert.Equal(2, rig.Host.SessionsStarted);
+        rig.WaitFor(() => !rig.Host.IsCollecting, "the second startup recovery ended", tick: true);
+
+        // After Dispose: refused, the mode stays
+        rig.Dispose();
+        Assert.False(rig.Host.Commands.TryEnqueue(new SetHistoryRecording(HistoryRecordingMode.Off)));
+        Assert.Equal(HistoryRecordingMode.LiveRaces, rig.Host.HistoryRecording);
+        Assert.Empty(rig.FaultList());
     }
 }

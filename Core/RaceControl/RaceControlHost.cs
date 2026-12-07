@@ -13,6 +13,7 @@ using ApexHUD.Windows.RaceControl;
 using ApexHUD.Windows.RaceControl.Controls.Charts;
 using ApexHUD.Windows.RaceControl.Shell;
 using ApexHUD.Windows.RaceControl.Views.PitWall;
+using RecordingStatusView = ApexHUD.Windows.RaceControl.Views.Recording.RecordingStatusView;
 
 namespace ApexHUD.Core.RaceControl;
 
@@ -85,10 +86,13 @@ public sealed record RaceControlHostOptions
 /// both threads end, the history is dropped (memory freed, the unwritten buffer of the journal with it).</item>
 /// <item><b>Recording</b> (04 §10, 06 §14, INT-08): every collection has the journal of the live history
 /// (<see cref="HistoryEngineOptions.Journal"/>, folder <see cref="RaceDirectory.DefaultLiveRoot"/>). It writes only while
-/// <see cref="HistoryRecording"/> is LiveRaces — Off by default, switched on only by the user (UI-09 → settings → App sets
-/// the property); a change reaches the running history as <see cref="SetHistoryRecording"/>. With recording off the
-/// journal keeps the events of the live timelines in memory (≤ <see cref="HistoryJournalOptions.MaxUnwrittenEvents"/> per
-/// timeline, 06 §8.2), so switching it on during a race writes that race from <c>Seq</c> 1.</item>
+/// <see cref="HistoryRecording"/> is LiveRaces — Off by default, switched on only by the user: the window's switch (UI-09)
+/// sends <see cref="SetHistoryRecording"/> through <see cref="Commands"/>, which sets this property (one path, INT-08-f1);
+/// the App saves the choice in the settings and copies the setting here at start and on every settings change (the same
+/// value again changes nothing). A change reaches the running history as <see cref="SetHistoryRecording"/>. With
+/// recording off the journal keeps the events of the live timelines in memory
+/// (≤ <see cref="HistoryJournalOptions.MaxUnwrittenEvents"/> per timeline, 06 §8.2), so switching it on during a race
+/// writes that race from <c>Seq</c> 1.</item>
 /// <item><b>Startup recovery</b> (06 §8.2, §14.4, DL-022): with recording on, the first host tick after the telemetry
 /// started begins a collection without the window, telemetry emission still off. Its history thread restores the newest
 /// Active timeline from the journal before it reads the channel. Nothing restored → the collection ends (a race the window
@@ -166,7 +170,13 @@ public sealed class RaceControlHost : IDisposable
         set => Volatile.Write(ref _defaultJournalRoot, value);
     }
 
-    /// <summary>User commands of the window (05 §6.3): to the running history, false while nothing is collected.</summary>
+    /// <summary>
+    /// User commands of the window (05 §6.3): to the running history, false while nothing is collected.
+    /// <see cref="SetHistoryRecording"/> is the exception (INT-08-f1, DL-053): it is not queued directly but sets
+    /// <see cref="HistoryRecording"/>, so the host's mode, the mode it hands to the history and the startup recovery never
+    /// disagree; it is accepted (true) whether or not a collection runs, refused only when invalid or after
+    /// <see cref="Dispose"/>. The same mode again changes nothing.
+    /// </summary>
     public IRaceCommandSink Commands { get; }
 
     /// <summary>
@@ -620,7 +630,21 @@ public sealed class RaceControlHost : IDisposable
 
     private sealed class CommandSink(RaceControlHost host) : IRaceCommandSink
     {
-        public bool TryEnqueue(RaceCommand command) => Volatile.Read(ref host._session)?.History.TryEnqueue(command) ?? false;
+        public bool TryEnqueue(RaceCommand command)
+        {
+            if (command is SetHistoryRecording rec)
+            {
+                // The window's recording switch (UI-09): one path, through the host's mode (INT-08-f1)
+                if (!Enum.IsDefined(rec.Mode)) return false;
+                lock (host._gate)
+                {
+                    if (host._disposed) return false;
+                    host.HistoryRecording = rec.Mode; // the same mode again changes nothing
+                }
+                return true;
+            }
+            return Volatile.Read(ref host._session)?.History.TryEnqueue(command) ?? false;
+        }
     }
 }
 
@@ -628,13 +652,21 @@ public sealed class RaceControlHost : IDisposable
 /// Creates the real Race Control window for <see cref="RaceControlWindowLauncher"/> (INT-01): the shell from the
 /// settings (workspace, density, scale, collapsed panels), placement from and to <c>RaceControl.Window</c>, the Pit Wall
 /// (UI-03) and the Strategist workspace (UI-04, DL-043: charts, commands, track maps, UI clock) — S-01 in the strip,
-/// S-03 and S-05 in the Strategist, S-10 in Engineer and Pit Wall. The window is a normal window (not topmost, not
-/// click-through); closing it does not end ApexHUD.
+/// S-03 and S-05 in the Strategist, S-10 in Engineer and Pit Wall — and the recording status with its switch in the status
+/// line (UI-09, INT-08-f1). The window is a normal window (not topmost, not click-through); closing it does not end ApexHUD.
 /// </summary>
 public static class RaceControlWindowFactory
 {
+    /// <param name="recordingChosen">
+    /// The user's recording choice after the host took it (INT-08-f1, DL-053): the App saves it through its existing
+    /// settings path. The switch itself only sends <see cref="SetHistoryRecording"/> through
+    /// <see cref="RaceControlHost.Commands"/> (which sets <see cref="RaceControlHost.HistoryRecording"/>) and writes
+    /// <c>settings.HistoryRecording</c> in memory; the UI writes no file. Called once per real change, never for the same
+    /// mode again.
+    /// </param>
     public static RaceControlWindow Create(RaceControlHost host, RaceControlSettings settings, TrackMapStore? trackMaps,
-        Func<Matrix, IReadOnlyList<MonitorInfo>>? monitors = null, Func<TimeSpan>? uiClock = null, TimeProvider? time = null)
+        Func<Matrix, IReadOnlyList<MonitorInfo>>? monitors = null, Func<TimeSpan>? uiClock = null, TimeProvider? time = null,
+        Action<HistoryRecordingMode>? recordingChosen = null)
     {
         ArgumentNullException.ThrowIfNull(host);
         ArgumentNullException.ThrowIfNull(settings);
@@ -645,8 +677,30 @@ public static class RaceControlWindowFactory
             monitors);
         PitWallView.Register(window, new PitWallViewModel(host.Commands, time));
         StrategistWorkspace.Register(window, new ChartWorkspace(), host.Commands, trackMaps, uiClock);
+        InstallRecording(window, host, settings, recordingChosen);
         window.Closing += (_, _) => settings.CaptureShell(shell);
         if (host.LatestFrame is { } frame) window.ApplyFrame(frame);
         return window;
+    }
+
+    /// <summary>
+    /// UI-09 in the real window (INT-08-f1, DL-053): the status in the status line, the switch on the host's command path
+    /// and the setting (Off by default); each real change of the user's choice goes to <paramref name="recordingChosen"/>
+    /// once — a frame, an error text or the same choice again is not a change.
+    /// </summary>
+    private static void InstallRecording(RaceControlWindow window, RaceControlHost host, RaceControlSettings settings,
+        Action<HistoryRecordingMode>? recordingChosen)
+    {
+        RecordingStatusView.Install(window, host.Commands, settings);
+        if (recordingChosen == null) return;
+        var vm = window.Shell.Recording;
+        var chosen = vm.RequestedMode;
+        vm.Changed += (_, _) =>
+        {
+            var mode = vm.RequestedMode;
+            if (mode == chosen) return;
+            chosen = mode;
+            recordingChosen(mode);
+        };
     }
 }

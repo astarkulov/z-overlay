@@ -620,7 +620,8 @@ public partial class App : Application
     {
         var host = _raceControl!;
         var window = ApexHUD.Core.RaceControl.RaceControlWindowFactory.Create(
-            host, _settings.RaceControl, new ApexHUD.Core.Telemetry.TrackMap.TrackMapStore());
+            host, _settings.RaceControl, new ApexHUD.Core.Telemetry.TrackMap.TrackMapStore(),
+            recordingChosen: OnRaceControlRecordingChosen);
         window.Closed += (_, _) =>
         {
             // Closing the window closes only the window: collection goes on to the end of the race, ApexHUD keeps running
@@ -631,6 +632,18 @@ public partial class App : Application
         _raceControlWindow = window;
         host.WindowOpened();
         return window;
+    }
+
+    /// <summary>
+    /// The recording switch of the window (UI-09, INT-08-f1; UI thread): the host already took the mode through its command
+    /// path; here the choice is kept in <c>RaceControl.HistoryRecording</c> and saved by the usual settings path (its copy
+    /// to the host is the same value, so it changes nothing). The UI writes no file itself.
+    /// </summary>
+    private void OnRaceControlRecordingChosen(ApexHUD.Core.RaceControl.Contracts.HistoryRecordingMode mode)
+    {
+        if (_shuttingDown || _settings == null) return;
+        _settings.RaceControl.HistoryRecordingMode = mode; // the same section the window writes, unless it was reset meanwhile
+        ApplyAllSettingsAndSave();
     }
 
     /// <summary>Timer thread of the host: only the newest frame goes to the UI thread (05 §12).</summary>
