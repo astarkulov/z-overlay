@@ -304,6 +304,7 @@ flowchart LR
 - поправка A (06 §14): Persistence.cs — JournalPosition, минимальный RaceManifest (TimelineId, RaceKey, статус Active/Closed/Recovered/Aborted/Incomplete, formatVersion), DurabilityState отметки (Pending, Durable, Failed, MemoryOnly) в представлении отметки, команда SetHistoryRecording, состояние записи в HistoryState (Off, Recording, MemoryOnly с причиной)
 - поправка C (05 §7.5): состояние канала содержит накопленный разрыв (from/to ExtractorSeq и SessionTime, dropped u64, SourceGeneration); HistoryState различает линию Incomplete с причиной
 - поправка E (10 §12): в Views — DensityMode (Compact, Comfortable, Large); числа в RowModel без форматирования (форматирует UI)
+- доработка (DL-035, ветка rc/CORE-01-f1): Enum.IsDefined убран с горячего пути контрактов (конструктор RaceEvent, RaceEventDraft.Create, CheckPayloadType, ToMarker) — после каждой сборки мусора он выделяет 288 Б (отчёт PERF-06, раздел 3.2); проверка допустимого вида события без выделений (диапазон или таблица), поведение для недопустимых значений то же (ArgumentOutOfRangeException); тест: после GC.Collect первый вызов создания события выделяет 0 Б; версия контрактов не меняется (только реализация проверки)
 
 <a id="comp-01"></a>
 
@@ -469,6 +470,7 @@ SPSC-канал с честными разрывами и флаг EmitRaceEvent
 - ExtractorSeq монотонен
 - при EmitRaceEvents = false поведение и аллокации SnapshotBuilder как в v1.4.0, 532 теста проходят
 - доработка (DL-020, ветка rc/TEL-01-f1): классы с замерами аллокаций — в коллекции AllocationSensitive (QA-12)
+- доработка 2 (DL-035, ветка rc/TEL-01-f2): EmitRaceEventsOff_AddsNoAllocationPerFrame измеряет окна A и B внутри GC.TryStartNoGCRegion с запасом больше выделений окна (отчёт PERF-06, разделы 3.5 и 7); если область не удержалась (сборка мусора в окне), тест падает с явным сообщением об этом, без повтора; утверждение allocA == allocB и число кадров не меняются; мутация «Build при выключенном флаге выделяет на кадр» по-прежнему ловится
 
 <a id="tel-02"></a>
 
