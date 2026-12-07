@@ -288,39 +288,184 @@ public class StrategistPanelRuleTests
 
     private static LiveRaceSample Fuel(OwnFuelSample fuel) => new() { OwnFuel = fuel };
 
+    // 07 §5.1 E7b (b = 3.10 л/круг, F_now = 40.0 л, m = 1): s = 3.10 − 40/15 = 0.4333 to the planned stop (D = 14),
+    // s = 3.10 − 40/13 = 0.0231 to the finish (D = 12). The values are the literals of the document, not computed here.
+    private const double E7bToStop = 0.4333, E7bToFinish = 0.0231;
+    private const int OwnId = 7;
+
+    private static StrategyAlert SaveAlert(double value, double stopLap, double time = 1000, int entry = OwnId) => new()
+    {
+        Kind = AlertKind.FuelSaveNeeded, Severity = AlertSeverity.Warning, EntryId = entry, SessionTime = time,
+        Value = value, Reference = stopLap,
+    };
+
+    private static OwnFuelSample E7bFuel(int stopsLeft, double phase2Save = double.NaN) => new()
+    {
+        Available = true, Confidence = FuelConfidence.Good, BurnPerLap = 3.10, FuelLevelLiters = 40.0,
+        PitStopsRemaining = stopsLeft, RaceLapsRemaining = 12, LapsOnFuel = 40.0 / 3.10, SaveNeededPerLap = phase2Save,
+    };
+
+    private static RowModel OwnRow(int lapsDone) =>
+        LT.Row(OwnId, 3, 2) with { Laps = ValueCell.Known(lapsDone, ValueOrigin.Observed, Freshness.Fresh) };
+
+    /// <summary>History with entries 0…7 (index = EntryId), our entry 7 with the given pit visits.</summary>
+    private static RaceHistoryState OwnHistory(params PitVisit[] ownVisits) =>
+        ApexHUD.Tests.RaceControl.Charts.ChartData.History(
+            Enumerable.Range(0, OwnId + 1).Select(i => ApexHUD.Tests.RaceControl.Charts.ChartData.Entry(
+                i, (10 + i).ToString(System.Globalization.CultureInfo.InvariantCulture), "Team " + (char)('A' + i),
+                visits: i == OwnId ? ownVisits : null)),
+            own: OwnId);
+
     [Fact]
     public void Fuel_tile_answers_Q6_with_save_or_no_save()
     {
-        var row = LT.Row(7, 3, 2) with { Laps = ValueCell.Known(400, ValueOrigin.Observed, Freshness.Fresh) };
-        // no stop left, the target needs 0.12 l/lap less: «экономить 0.12 л/кр до финиша», finish lap 400 + 12 = 412
-        var save = StrategySummaryViewModel.FuelTile(Fuel(new OwnFuelSample
+        // 07 §5.1, DL-046: the tile shows the needed saving s of the strategy alert, as an estimate, to the stop or the finish
+        var current = new FuelSaveFocus(FuelSaveState.Current, SaveAlert(E7bToStop, 100));
+        var save = StrategySummaryViewModel.FuelTile(Fuel(E7bFuel(stopsLeft: 1)), hasOwn: true, hasStrategy: true, current);
+        Assert.Equal("экономить 0.43 л/кр", save.Value);
+        Assert.Equal("до пита на круге 100 · оценка", save.Detail);
+        Assert.Equal(PlanTone.Action, save.Tone);
+
+        var finish = new FuelSaveFocus(FuelSaveState.Current, SaveAlert(E7bToFinish, double.NaN));
+        var last = StrategySummaryViewModel.FuelTile(Fuel(E7bFuel(stopsLeft: 0)), hasOwn: true, hasStrategy: true, finish);
+        Assert.Equal("экономить 0.02 л/кр", last.Value);
+        Assert.Equal("до финиша · оценка", last.Detail);
+        Assert.Equal(PlanTone.Action, last.Tone);
+
+        // the phase-2 SaveNeededPerLap is not the answer: 0.12 without a strategy alert is «✓ не экономить», not «экономить 0.12»
+        var phase2Only = StrategySummaryViewModel.FuelTile(Fuel(new OwnFuelSample
         {
             Available = true, Confidence = FuelConfidence.Good, BurnPerLap = 2.62, PitStopsRemaining = 0,
             SaveNeededPerLap = 0.12, RaceLapsRemaining = 12, LapsOnFuel = 11.5,
-        }), row, hasOwn: true);
-        Assert.Equal("экономить 0.12 л/кр", save.Value);
-        Assert.Equal("до финиша · ≈ круг 412", save.Detail);
-        Assert.Equal(PlanTone.Action, save.Tone);
+        }), hasOwn: true, hasStrategy: true, FuelSaveFocus.None);
+        Assert.Equal("✓ не экономить", phase2Only.Value);
+        Assert.Equal("до финиша хватает", phase2Only.Detail);
+        Assert.DoesNotContain("0.12", phase2Only.Value + phase2Only.Detail);
 
         var enough = StrategySummaryViewModel.FuelTile(Fuel(new OwnFuelSample
         {
             Available = true, Confidence = FuelConfidence.Good, BurnPerLap = 2.62, PitStopsRemaining = 0, SaveNeededPerLap = 0, RaceLapsRemaining = 12,
-        }), row, hasOwn: true);
+        }), hasOwn: true, hasStrategy: true, FuelSaveFocus.None);
         Assert.Equal("✓ не экономить", enough.Value);
         Assert.Equal("до финиша хватает", enough.Detail);
 
         var beforePit = StrategySummaryViewModel.FuelTile(Fuel(new OwnFuelSample
         {
             Available = true, Confidence = FuelConfidence.Good, BurnPerLap = 2.62, PitStopsRemaining = 2, SaveNeededPerLap = 1.3, LapsOnFuel = 14.0,
-        }), row, hasOwn: true);
+        }), hasOwn: true, hasStrategy: true, FuelSaveFocus.None);
         Assert.Equal("✓ не экономить", beforePit.Value);
         Assert.Equal("до пита · топлива на 14.0 кр", beforePit.Detail);
 
+        // an alert that no longer matches the plan: unknown «—», never «✓» (the episode may still be on)
+        var outdated = StrategySummaryViewModel.FuelTile(Fuel(E7bFuel(stopsLeft: 1)), hasOwn: true, hasStrategy: true,
+            new FuelSaveFocus(FuelSaveState.Outdated, SaveAlert(E7bToStop, 100)));
+        Assert.Equal(StrategyText.Dash, outdated.Value);
+        Assert.Equal(PlanTone.Unknown, outdated.Tone);
+
+        // before the first strategy computation there is no answer to Q6
+        var noStrategy = StrategySummaryViewModel.FuelTile(Fuel(E7bFuel(stopsLeft: 0, phase2Save: 0.12)), hasOwn: true, hasStrategy: false, FuelSaveFocus.None);
+        Assert.Equal(StrategyText.Dash, noStrategy.Value);
+        Assert.Equal("стратегия ещё не посчитана", noStrategy.Detail);
+
         // a crew member or a spectator: no fuel data, «—» with the reason, never 0 (L-05)
-        var crew = StrategySummaryViewModel.FuelTile(Fuel(new OwnFuelSample { Available = false }), row, hasOwn: true);
+        var crew = StrategySummaryViewModel.FuelTile(Fuel(new OwnFuelSample { Available = false }), hasOwn: true, hasStrategy: true, current);
         Assert.Equal(StrategyText.Dash, crew.Value);
         Assert.Equal(PlanTone.Unknown, crew.Tone);
-        Assert.Equal(StrategyText.Dash, StrategySummaryViewModel.FuelTile(null, row, hasOwn: false).Value);
+        Assert.Equal(StrategyText.Dash, StrategySummaryViewModel.FuelTile(null, hasOwn: false, hasStrategy: true, FuelSaveFocus.None).Value);
+
+        foreach (var tile in new[] { save, last })
+        {
+            string text = tile.Value + " " + tile.Detail;
+            Assert.DoesNotContain("гарант", text);
+            Assert.DoesNotContain("достиж", text);
+            Assert.DoesNotContain("доехать", text);
+        }
+    }
+
+    [Fact]
+    public void The_fuel_alert_text_is_the_needed_saving_to_the_stop_or_the_finish()
+    {
+        // 07 §5.1: «нужно ≈ s л/круг до планового пита на круге K» or «… до финиша» with «оценка»; Alerts.FuelSaveText (DL-046)
+        var toStop = SaveAlert(E7bToStop, 100);
+        Assert.Equal("Топливо: нужно ≈ 0.43 л/круг до планового пита на круге 100 (оценка)", StrategyText.AlertText(in toStop, null));
+        var toFinish = SaveAlert(E7bToFinish, double.NaN);
+        Assert.Equal("Топливо: нужно ≈ 0.02 л/круг до финиша (оценка)", StrategyText.AlertText(in toFinish, null));
+        foreach (var text in new[] { StrategyText.AlertText(in toStop, null), StrategyText.AlertText(in toFinish, null) })
+        {
+            Assert.DoesNotContain("без ещё одной остановки", text);
+            Assert.DoesNotContain("гарант", text);
+            Assert.DoesNotContain("достиж", text);
+        }
+        Assert.Equal("СТРАТ", StrategyText.AlertTag(AlertKind.FuelSaveNeeded));
+    }
+
+    [Fact]
+    public void The_fuel_tile_takes_s_from_the_newest_alert_of_our_stint_only()
+    {
+        var rival = new StrategyAlert { Kind = AlertKind.RivalPitEntry, EntryId = 3, SessionTime = 1100, Value = 2 };
+        var snapshot = new StrategySnapshot { Version = 1, Alerts = [SaveAlert(0.5, 50, time: 400), SaveAlert(E7bToStop, 100), rival] };
+        var fuel = E7bFuel(stopsLeft: 1);
+
+        // the newest FuelSaveNeeded of ours, its stop lap 100 still ahead (90 laps done), no pit after it
+        var current = StrategySummaryViewModel.CurrentFuelSave(snapshot, OwnHistory(new PitVisit { VisitNumber = 1, EntryTime = 500, ExitTime = 560 }),
+            OwnId, fuel, OwnRow(90));
+        Assert.Equal(FuelSaveState.Current, current.State);
+        Assert.Equal(E7bToStop, current.Alert.Value);
+        Assert.Equal(100, current.Alert.Reference);
+
+        // we pitted after the alert: its stint is over, the condition cleared on pit road — no saving known for this stint
+        var pitted = StrategySummaryViewModel.CurrentFuelSave(snapshot, OwnHistory(new PitVisit { VisitNumber = 2, EntryTime = 1200 }), OwnId, fuel, OwnRow(99));
+        Assert.Equal(FuelSaveState.None, pitted.State);
+
+        // lap K completed without a pit, or the stops left no longer match the target: outdated (unknown), not «✓»
+        Assert.Equal(FuelSaveState.Outdated, StrategySummaryViewModel.CurrentFuelSave(snapshot, OwnHistory(), OwnId, fuel, OwnRow(100)).State);
+        Assert.Equal(FuelSaveState.Outdated, StrategySummaryViewModel.CurrentFuelSave(snapshot, OwnHistory(), OwnId, E7bFuel(stopsLeft: 0), OwnRow(90)).State);
+        // the alert of another own entry is not ours
+        Assert.Equal(FuelSaveState.Outdated, StrategySummaryViewModel.CurrentFuelSave(snapshot, OwnHistory(), 5, fuel, null).State);
+
+        // to the finish: current while no stop is left
+        var last = new StrategySnapshot { Version = 2, Alerts = [SaveAlert(E7bToFinish, double.NaN)] };
+        var toFinish = StrategySummaryViewModel.CurrentFuelSave(last, OwnHistory(), OwnId, E7bFuel(stopsLeft: 0), OwnRow(388));
+        Assert.Equal(FuelSaveState.Current, toFinish.State);
+        Assert.Equal(E7bToFinish, toFinish.Alert.Value);
+        Assert.Equal(FuelSaveState.Outdated, StrategySummaryViewModel.CurrentFuelSave(last, OwnHistory(), OwnId, fuel, OwnRow(388)).State);
+
+        // no alert, no strategy: none
+        Assert.Equal(FuelSaveState.None, StrategySummaryViewModel.CurrentFuelSave(new StrategySnapshot { Alerts = [rival] }, OwnHistory(), OwnId, fuel, OwnRow(90)).State);
+        Assert.Equal(FuelSaveState.None, StrategySummaryViewModel.CurrentFuelSave(null, OwnHistory(), OwnId, fuel, OwnRow(90)).State);
+    }
+
+    [Fact]
+    public void The_fuel_tile_of_S03_shows_the_same_s_as_the_alert()
+    {
+        var history = OwnHistory();
+        var alert = SaveAlert(E7bToStop, 100);
+        var frame = new RaceControlFrame
+        {
+            FrameSeq = 1, HistoryVersion = 1, StrategyVersion = 1, SessionTime = 1001,
+            Summary = new RaceSummary { OwnEntryId = OwnId },
+            Rows = [OwnRow(90)],
+            // the phase-2 SaveNeededPerLap differs (0.90): the tile must not show it
+            Live = Fuel(E7bFuel(stopsLeft: 1, phase2Save: 0.90)),
+            History = history,
+            Strategy = new StrategySnapshot { Version = 1, HistoryVersion = 1, SessionTime = 1000, Alerts = [alert] },
+        };
+        var vm = new StrategySummaryViewModel(new ChartSelection());
+        vm.ApplyFrame(frame);
+        Assert.Equal("экономить 0.43 л/кр", vm.Fuel.Value);
+        Assert.Equal("до пита на круге 100 · оценка", vm.Fuel.Detail);
+        Assert.Equal(PlanTone.Action, vm.Fuel.Tone);
+        // the feed line of the same alert carries the same number and lap
+        Assert.Equal("Топливо: нужно ≈ 0.43 л/круг до планового пита на круге 100 (оценка)", StrategyText.AlertText(in alert, history));
+
+        // after our pit the alert of the old stint no longer drives the tile
+        vm.ApplyFrame(frame with
+        {
+            FrameSeq = 2, HistoryVersion = 2,
+            History = OwnHistory(new PitVisit { VisitNumber = 1, EntryTime = 1300 }),
+        });
+        Assert.Equal("✓ не экономить", vm.Fuel.Value);
+        vm.Detach();
     }
 
     [Fact]
