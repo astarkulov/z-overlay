@@ -11,7 +11,10 @@ namespace ApexHUD.Core.RaceControl.History.Reducers;
 /// <item>Natural key (reason, from). Every gap is kept with its bounds, ExtractorSeq range and lost-event count.</item>
 /// <item><see cref="GapReason.LateJoin"/> (05 §3.3): the timeline began after the start. Every entry gets
 /// <see cref="CoverageFlags.PartialStart"/> (counts are "≥"), its base lap becomes unknown until
-/// <c>ResultsSnapshotObserved</c>; it is not counted as a coverage gap.</item>
+/// <c>ResultsSnapshotObserved</c>; it is not counted as a coverage gap. A LateJoin of the source generation that
+/// continues a line (after a <see cref="GapReason.ProcessRestart"/> or <see cref="GapReason.SourceChanged"/> gap) does not
+/// change the entries the line observed before that gap (HIST-01-f4, DL-056): their base, coverage and Backfilled laps
+/// stay, the laps lost in the gap are counted by the next results as Backfilled, without time (06 §14.4).</item>
 /// <item>Any other reason: entries present get <see cref="CoverageFlags.Gap"/>, <c>GapCount</c>+1 and the gap length;
 /// the stints it overlaps are marked; a visit open at the gap start (the car was on pit road or in the box when the
 /// observation stopped) is marked <see cref="EventQuality.AfterGap"/>: what happened to it in the gap is unknown.</item>
@@ -41,6 +44,8 @@ internal static class GapReducer
 
         // Λ_min from the visits folded before this gap (the fold order is the order of observation).
         double minLane = MinLaneSeconds(s);
+        // A LateJoin after the line was continued (HIST-01-f4): start of the latest continuation gap, NaN when none.
+        double continuedFrom = p.Reason == GapReason.LateJoin ? ContinuationFrom(s) : double.NaN;
         s = s with
         {
             Gaps = gaps.Add(new GapPeriod(p.Reason, p.FromSessionTime, p.ToSessionTime, p.FromExtractorSeq, p.ToExtractorSeq,
@@ -57,7 +62,11 @@ internal static class GapReducer
         {
             var en = entries[i];
             if (en.Status == EntryStatus.Left) continue;
-            en = p.Reason == GapReason.LateJoin ? ApplyLateJoin(en) : ApplyGap(en, p.FromSessionTime, p.ToSessionTime);
+            if (p.Reason == GapReason.LateJoin)
+            {
+                if (!SeenBefore(en, continuedFrom)) en = ApplyLateJoin(en);
+            }
+            else en = ApplyGap(en, p.FromSessionTime, p.ToSessionTime);
             if (restart) en = ApplyRestart(en, p.ToSessionTime);
             else if (split) en = ApplySplit(en, p.ToSessionTime);
             if (!ReferenceEquals(en, entries[i])) entries = entries.SetItem(i, en);
@@ -102,6 +111,34 @@ internal static class GapReducer
             if (g.Reason == GapReason.LateJoin) return true;
         return false;
     }
+
+    /// <summary>
+    /// Start of the latest continuation gap of the line (<see cref="GapReason.ProcessRestart"/> or
+    /// <see cref="GapReason.SourceChanged"/>: the line was observed, lost and continued, 06 §14.4, §14.5); NaN when the
+    /// line was never continued. A continuation gap with an unknown start counts from −∞.
+    /// </summary>
+    private static double ContinuationFrom(RaceHistoryState s)
+    {
+        var gaps = s.Gaps;
+        for (int i = gaps.Count - 1; i >= 0; i--)
+        {
+            var g = gaps[i];
+            if (g.Reason is GapReason.ProcessRestart or GapReason.SourceChanged)
+                return double.IsNaN(g.From) ? double.NegativeInfinity : g.From;
+        }
+        return double.NaN;
+    }
+
+    /// <summary>
+    /// The entry was observed by the line before its continuation gap starting at <paramref name="continuedFrom"/>
+    /// (HIST-01-f4). The new source generation that continues the line joins a running race and reports
+    /// <see cref="GapReason.LateJoin"/>, but the line itself began at the entry's first observation: its base lap, the
+    /// laps counted as Backfilled and its coverage are the line's own and stay. The time not observed is the continuation
+    /// gap, already applied; its laps are counted by the results as Backfilled, without time (06 §14.4).
+    /// </summary>
+    private static bool SeenBefore(EntryHistory en, double continuedFrom) =>
+        !double.IsNaN(continuedFrom) && double.IsFinite(en.FirstSeenSessionTime)
+        && (double.IsNegativeInfinity(continuedFrom) || en.FirstSeenSessionTime <= continuedFrom);
 
     /// <summary>A gap other than LateJoin overlaps (<paramref name="lo"/>, <paramref name="hi"/>]; with an unknown <paramref name="lo"/> — contains <paramref name="hi"/>.</summary>
     public static bool GapDuring(RaceHistoryState s, double lo, double hi)

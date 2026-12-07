@@ -90,7 +90,7 @@ public sealed class PersistenceScenarioTests(ITestOutputHelper output) : IDispos
     public void SC24_crash_torn_tail_at_5_points_recovers_whole_batches_twice_and_continues_with_ProcessRestart() => RunSc24(strictFrom: false);
 
     /// <summary>SC-24, the restart gap starts at the last SessionTime in the journal (06 §8.2 p.5).</summary>
-    [Fact(Skip = "QA-11 finding F1 (FAILED): the continuation gap starts at the restored state LastSessionTime (6988.117 s), before the latest SessionTime in the journal (6997.317 s, Seq 716 DriverChanged and 717 PitEntered); 06 §8.2 p.5 and Recovery.LastSessionTime say from the last time in the journal")]
+    [Fact]
     [Trait("Test", "SC-24")]
     public void SC24_restart_gap_starts_at_the_last_SessionTime_in_the_journal() => RunSc24(strictFrom: true);
 
@@ -258,7 +258,7 @@ public sealed class PersistenceScenarioTests(ITestOutputHelper output) : IDispos
     public void SC25_return_after_7_hours_continues_the_line_and_another_race_is_a_new_line() => RunSc25(backfill: false);
 
     /// <summary>SC-25, the laps of the 7 h gap only backfilled: laps seen + laps backfilled = laps driven (12 §4).</summary>
-    [Fact(Skip = "QA-11 finding F2 (FAILED): laps lost in a gap of a line seen from the race start are not counted in Coverage.BackfilledLaps (LapReducer.Reconcile returns while Coverage.StartLap < 0; GapReducer sets BackfilledLaps = 0 at ProcessRestart); 12 §4 SC-25, SC-26: laps of the gap only Backfilled")]
+    [Fact]
     [Trait("Test", "SC-25")]
     public void SC25_laps_of_the_7_hour_gap_are_counted_as_Backfilled() => RunSc25(backfill: true);
 
@@ -338,8 +338,11 @@ public sealed class PersistenceScenarioTests(ITestOutputHelper output) : IDispos
         Assert.Equal(DurabilityState.Durable, h.Runtime.DurabilityOf(markId));
         Assert.Equal((own, OwnEntrySource.User), (h.OwnEntryId, h.OwnEntrySource));
 
-        // Strategy: remaining stops of the rivals are a range and never 0 (≈ 12.9 h and ≈ 460 laps of the 24 h race remain:
-        // at least one more stop by the stint lengths of the scenario, 100…110 laps).
+        // Strategy: remaining stops of the rivals are an interval Lo…Hi and never 0 (≈ 12.9 h and ≈ 460 laps of the 24 h
+        // race remain: at least one more stop by the stint lengths of the scenario, 100…110 laps).
+        // DL-058 (user decision, variant 1): Hi ≥ Lo, not Hi > Lo. With one representative stint the 07 П7 interval may
+        // collapse to a point (independent calculation in DL-058: car 3 5…5, car 2 5…6); it is not widened for the test.
+        // Lo = Hi is not high confidence: the existing marks of an estimate and of incomplete data must stay.
         var comp = StrategyCalculator.Compute(h, rig2.Service.LiveSample, StrategySettings.Default, CancellationToken.None);
         int rivalsKnown = 0;
         foreach (var c in sim.Cars.Where(c => c.Idx != sim.PlayerIdx))
@@ -347,9 +350,25 @@ public sealed class PersistenceScenarioTests(ITestOutputHelper output) : IDispos
             var es = comp.Entries[h.EntryIdByCarIdx[c.Idx]];
             if (es is null || !es.StopsRemaining.IsKnown) continue;
             rivalsKnown++;
-            output.WriteLine($"car {c.Idx}: stops remaining {es.StopsRemaining.Lo}…{es.StopsRemaining.Hi} ({es.StopsRemaining.Origin}), net position {es.NetPosition.Lo}…{es.NetPosition.Hi}");
-            Assert.True(es.StopsRemaining.Lo >= 1, $"car {c.Idx}: remaining stops {es.StopsRemaining.Lo}");
-            Assert.True(es.StopsRemaining.Hi > es.StopsRemaining.Lo, $"car {c.Idx}: remaining stops not a range");
+            var n = es.StopsRemaining;
+            output.WriteLine($"car {c.Idx}: stops remaining {n.Lo}…{n.Hi} (mid {n.Mid}; {n.Origin}, {n.Strength}, {n.Freshness}, flags {n.Flags}), " +
+                $"capacity {es.StintCapacity.Lo}…{es.StintCapacity.Hi} ({es.StintCapacity.Origin}, {es.StintCapacity.Strength}), net position {es.NetPosition.Lo}…{es.NetPosition.Hi}");
+            Assert.True(n.Lo >= 1, $"car {c.Idx}: remaining stops {n.Lo}");
+            Assert.True(n.Hi >= n.Lo, $"car {c.Idx}: remaining stops {n.Lo}…{n.Hi}, Hi < Lo");
+            // An estimate, not a fact: rival stops are a model with assumptions from the past (ValueOrigin, 03 §2.1).
+            Assert.Equal(ValueOrigin.Estimated, n.Origin);
+            Assert.Equal(ValueOrigin.Estimated, es.StintCapacity.Origin);
+            // Not strong (07 §9 p.2): before the gap each rival completed one full stint (the stop on lap 90 + k); the next
+            // stint is cut by the end of observation (PartialEnd) and the current one starts after the gap (PartialStart).
+            // One full stint is "medium" for the capacity; the stops may be weaker still (the age of the current fuel stint
+            // is known only from below after the gap), never stronger.
+            Assert.Equal(Strength.Medium, es.StintCapacity.Strength);
+            Assert.InRange(n.Strength, Strength.Weak, Strength.Medium);
+            // The current stint of the rival is still marked incomplete: open, started after the gap, PartialStart.
+            var current = h.EntryAt(h.EntryIdByCarIdx[c.Idx])!.Stints[^1];
+            Assert.True(double.IsNaN(current.EndTime), $"car {c.Idx}: the current stint is closed");
+            Assert.True(current.Coverage.HasFlag(CoverageFlags.PartialStart) && current.StartTime >= from,
+                $"car {c.Idx}: current stint from {current.StartTime:0.000} ({current.Coverage}), gap from {from:0.000}");
         }
         output.WriteLine($"rivals with known remaining stops: {rivalsKnown} of {sim.Cars.Count - 1}; live sample {(rig2.Service.LiveSample is { } ls ? ls.Session + " at " + ls.SessionTime.ToString("0.0", CultureInfo.InvariantCulture) : "null")}; " +
             $"entries with a strategy: {comp.Entries.Count(e => e is not null)}; " + string.Join(", ", comp.Entries.Where(e => e is not null).Select(e => $"{e!.EntryId}: stops {e.StopsRemaining.Origin}, capacity {e.StintCapacity.Origin}")));
@@ -408,7 +427,7 @@ public sealed class PersistenceScenarioTests(ITestOutputHelper output) : IDispos
     public void SC26_A_then_B_then_back_to_A_continues_A_with_the_gap_first(bool restart) => RunSc26(restart, backfill: false);
 
     /// <summary>SC-26, the laps of the gap only backfilled: laps seen + laps backfilled = laps driven (12 §4).</summary>
-    [Theory(Skip = "QA-11 finding F2 (FAILED): laps lost in a gap of a line seen from the race start are not counted in Coverage.BackfilledLaps (LapReducer.Reconcile returns while Coverage.StartLap < 0; GapReducer sets BackfilledLaps = 0 at ProcessRestart); 12 §4 SC-25, SC-26: laps of the gap only Backfilled")]
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     [Trait("Test", "SC-26")]
@@ -632,7 +651,7 @@ public sealed class PersistenceScenarioTests(ITestOutputHelper output) : IDispos
     public void A_gen1_then_B_gen2_Live_then_A_gen3_continues_the_line_of_A() => RunGenerations(strict: false);
 
     /// <summary>DL-043 (в), strict: the first event of the return is the SourceChanged gap with SessionTime bounds.</summary>
-    [Fact(Skip = "QA-11 finding F3 (FAILED): A gen 1 -> B gen 2 -> A gen 3 continues the line of A, but its first event is TelemetryGapDetected{LateJoin} 0..730 s (gen 3), not SourceChanged 600..730 s; the gen-1 SourceChanged gap at 600 s has To = NaN (DL-043 (c), 06 §14.5)")]
+    [Fact]
     [Trait("Test", "HIST-06-review")]
     public void A_gen1_then_B_gen2_Live_then_A_gen3_continues_A_with_SourceChanged_first() => RunGenerations(strict: true);
 
@@ -1245,11 +1264,13 @@ internal sealed class FeedSource : ITelemetrySource
             _yaml = _sim.Yaml
                 .Replace(" SubSessionID: 9001\n", " SubSessionID: " + _sub.ToString(CultureInfo.InvariantCulture) + "\n", StringComparison.Ordinal)
                 .Replace(" TrackID: 999\n", " TrackID: " + _track.ToString(CultureInfo.InvariantCulture) + "\n", StringComparison.Ordinal);
-            if (LiveResults && _resultsBlock is not null && !_yaml.Contains("ResultsPositions:", StringComparison.Ordinal))
+            // The simulator writes an empty "ResultsPositions: " line for a session without final results, so the race
+            // session always has the key: the live block replaces that empty line (DL-057). Final results written by the
+            // simulator at the end of the session ("ResultsPositions:" with rows) are left as they are.
+            if (LiveResults && _resultsBlock is not null)
             {
                 const string RaceType = "   SessionType: Race\n";
-                int at = _yaml.IndexOf(RaceType, StringComparison.Ordinal);
-                if (at >= 0) _yaml = _yaml.Insert(at + RaceType.Length, _resultsBlock);
+                _yaml = _yaml.Replace(RaceType + "   ResultsPositions: \n", RaceType + _resultsBlock, StringComparison.Ordinal);
             }
             _yamlVersion = v;
         }

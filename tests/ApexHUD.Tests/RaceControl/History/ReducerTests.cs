@@ -627,6 +627,103 @@ public class ReducerTests
         }
     }
 
+    // ================================================================ HIST-01-f4 (DL-056, QA-11 F2): a continued line seen from the start
+
+    /// <summary>
+    /// QA-11 F2: the line saw the race from the start; ApexHUD restarts after 7 h and the new source generation joins the
+    /// running race, so it reports LateJoin right after the continuation gap. Team A (slot 3) laps 1..10 at 100·k, lap 5
+    /// lost; team B (slot 5) laps 1..10 at 100·k + 2. Results v40: A 10, B 10 → A lap 5 Backfilled. ProcessRestart
+    /// 1060 → 26260, LateJoin 0 → 26260. Results v1: A 262, B 255; A lap 263 at 26300, B lap 256 at 26350.
+    /// </summary>
+    [Fact]
+    public void Continued_line_from_the_start_keeps_its_Backfilled_through_restart_and_LateJoin_and_counts_the_gap_laps()
+    {
+        var s = new Script();
+        s.Register(Script.TeamA, 0);
+        s.Register(Script.TeamB, 0);
+        for (int k = 1; k <= 10; k++)
+        {
+            if (k != 5) s.Lap(3, k, 100 * k, 100);
+            s.Lap(5, k, 100 * k + 2, 100);
+        }
+        s.Results(40, (3, 10), (5, 10));
+        var beforeGap = s.Fold();
+        s.Gap(GapReason.ProcessRestart, 1060, 26260);
+        var afterRestart = s.Fold();
+        s.Gap(GapReason.LateJoin, 0, 26260);   // the new source generation joins the running race
+        var afterJoin = s.Fold();
+        s.Results(1, (3, 262), (5, 255));
+        s.Lap(3, 263, 26300, 100);
+        s.Lap(5, 256, 26350, 100);
+        var final = s.Fold();
+
+        Assert.Equal((0, 1), (beforeGap.Entries[0].Coverage.StartLap, beforeGap.Entries[0].Coverage.BackfilledLaps));
+        // ProcessRestart does not reset the Backfilled laps counted before it; the LateJoin of the new generation does not either.
+        Assert.Equal((0, 1), (afterRestart.Entries[0].Coverage.StartLap, afterRestart.Entries[0].Coverage.BackfilledLaps));
+        Assert.Equal((0, 1), (afterJoin.Entries[0].Coverage.StartLap, afterJoin.Entries[0].Coverage.BackfilledLaps));
+        Assert.Equal((0, 0), (afterJoin.Entries[1].Coverage.StartLap, afterJoin.Entries[1].Coverage.BackfilledLaps));
+        // Seen from the start: not a partial start, its first stint neither.
+        Assert.Equal(CoverageFlags.Gap, afterJoin.Entries[0].Coverage.Flags);
+        Assert.Equal(CoverageFlags.Gap, afterJoin.Entries[1].Coverage.Flags);
+        Assert.Equal((CoverageFlags.Gap | CoverageFlags.PartialEnd, 0), (afterJoin.Entries[0].Stints[0].Coverage, afterJoin.Entries[0].Stints[0].StartLap));
+        Assert.Equal(new[] { GapReason.ProcessRestart, GapReason.LateJoin }, afterJoin.Gaps.Select(g => g.Reason));   // both kept as facts
+
+        var a = final.Entries[0];
+        Assert.Equal(new[] { 1, 2, 3, 4, 6, 7, 8, 9, 10, 263 }, a.Laps.Select(l => l.LapNumber));   // no lap of the gap created
+        Assert.Equal(0, a.Coverage.StartLap);
+        Assert.Equal(253, a.Coverage.BackfilledLaps);   // 262 − 9 seen: lap 5 and laps 11…262, without time
+        Assert.Equal(263, a.Laps.Count + a.Coverage.BackfilledLaps);   // laps seen + Backfilled = laps driven
+        Assert.Equal(CoverageFlags.Gap, a.Coverage.Flags);
+        var b = final.Entries[1];
+        Assert.Equal(new[] { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 256 }, b.Laps.Select(l => l.LapNumber));
+        Assert.Equal(245, b.Coverage.BackfilledLaps);   // 255 − 10 seen
+        Assert.Equal(256, b.Laps.Count + b.Coverage.BackfilledLaps);
+        Assert.Empty(b.Visits);   // no visit in the gap
+    }
+
+    /// <summary>
+    /// QA-11 F2 with SourceChanged (06 §14.5, the user came back without a restart). Team A (slot 3) lap 1 at 100; team B
+    /// (slot 5) registered at the start, no lap completed before the gap. SourceChanged 150 → 2550; team C (slot 7) first
+    /// seen at 2550; LateJoin 0 → 2550. Results v7: A 25, B 24, C 24; A lap 26 at 2600, B lap 25 at 2650, C lap 25 at 2700.
+    /// </summary>
+    [Fact]
+    public void Continued_line_counts_laps_of_a_SourceChanged_gap_as_Backfilled_and_LateJoin_applies_only_to_entries_seen_after_it()
+    {
+        var s = new Script();
+        s.Register(Script.TeamA, 0);
+        s.Register(Script.TeamB, 0);
+        s.Lap(3, 1, 100, 100);
+        s.Gap(GapReason.SourceChanged, 150, 2550);
+        s.Register(TeamC, 2550);
+        s.Gap(GapReason.LateJoin, 0, 2550);
+        s.Results(7, (3, 25), (5, 24), (7, 24));
+        s.Lap(3, 26, 2600, 100);
+        s.Lap(5, 25, 2650, 100);
+        s.Lap(7, 25, 2700, 100);
+        var final = s.Fold();
+
+        var a = final.Entries[0];
+        Assert.Equal(new[] { 1, 26 }, a.Laps.Select(l => l.LapNumber));
+        Assert.Equal((0, 24), (a.Coverage.StartLap, a.Coverage.BackfilledLaps));   // 25 − 1 seen
+        Assert.Equal(26, a.Laps.Count + a.Coverage.BackfilledLaps);
+        Assert.Equal(CoverageFlags.Gap, a.Coverage.Flags);
+        Assert.Equal(new[] { CoverageFlags.Gap | CoverageFlags.PartialEnd, CoverageFlags.PartialStart }, a.Stints.Select(st => st.Coverage));
+
+        // No lap seen before the gap: the base is still lap 0 of the start, not the count after the gap.
+        var b = final.Entries[1];
+        Assert.Equal(new[] { 25 }, b.Laps.Select(l => l.LapNumber));
+        Assert.Equal((0, 24), (b.Coverage.StartLap, b.Coverage.BackfilledLaps));   // laps 1…24, without time
+        Assert.Equal(25, b.Laps.Count + b.Coverage.BackfilledLaps);
+        Assert.Equal(CoverageFlags.Gap, b.Coverage.Flags);
+
+        // First seen after the continuation: a late join, laps before it are neither created nor Backfilled.
+        var c = final.Entries[2];
+        Assert.Equal(new[] { 25 }, c.Laps.Select(l => l.LapNumber));
+        Assert.Equal((24, 0), (c.Coverage.StartLap, c.Coverage.BackfilledLaps));
+        Assert.Equal(CoverageFlags.PartialStart, c.Coverage.Flags);
+        Assert.Equal(0, c.Coverage.GapCount);
+    }
+
     [Fact]
     public void Short_gap_does_not_split_the_stint()
     {
