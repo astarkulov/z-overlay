@@ -180,6 +180,93 @@ public class LiveRaceSampleTests
         Assert.Equal(ReplayMode.NotReplay, h.Builder.LiveSample!.Replay);
     }
 
+    // ------------------------------------------------------------------ DL-033: the service's slot gets the builder's sample
+
+    private static void WaitFor(Func<bool> cond, double seconds, string what)
+    {
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        while (!cond())
+        {
+            if (sw.Elapsed.TotalSeconds > seconds) throw new Xunit.Sdk.XunitException("Timed out waiting for " + what);
+            Thread.Sleep(5);
+        }
+    }
+
+    private static TelemetryConfig Scenario(bool emit) =>
+        new() { Source = SourceChoice.Scenario, ScenarioId = "multiclass", EmitRaceEvents = emit };
+
+    [Fact]
+    public void TelemetryService_WithRaceControl_PublishesTheBuildersSample_StampedBeforeBuild()
+    {
+        // The simulator through the real service: the builder's own sample reaches the slot (BuilderLiveSample → builder.LiveSample)
+        using var ch = new RaceEventChannel();
+        var seen = new HashSet<LiveRaceSample>(ReferenceEqualityComparer.Instance);
+        var stamps = new List<RaceEventSource>();
+        var gate = new object();
+        using var svc = new TelemetryService(Scenario(emit: true), new TelemetryServiceOptions
+        {
+            RaceEvents = ch,
+            DisableTrackMap = true,
+            AfterBuild = (b, o, f) =>
+            {
+                lock (gate)
+                {
+                    stamps.Add(b.EventSource);
+                    if (b.LiveSample != null) seen.Add(b.LiveSample);
+                }
+            },
+        });
+        svc.Start();
+        WaitFor(() => svc.LiveSample != null, 10, "a sample in the slot");
+        // The slot holds the builder's object itself: the builder was stamped with the service's source before Build, so
+        // the service did not have to copy it with its own stamp
+        WaitFor(() => { var s = svc.LiveSample; lock (gate) return s != null && seen.Contains(s); }, 10, "the builder's sample in the slot");
+        var sample = svc.LiveSample!;
+        svc.Dispose();
+
+        // Stamp of the service: generation 1, first connection, no playback epoch, simulation space (05 §3.1)
+        Assert.Equal((1L, 1, 0, HistorySpace.Simulation), (sample.SourceGeneration, sample.ConnectionId, sample.PlaybackEpoch, sample.Space));
+        Assert.Equal(Freshness.Fresh, sample.Freshness);
+        Assert.Equal(LiveRaceSample.MaxCars, sample.Cars.Length);
+        Assert.Contains(sample.Cars.ToArray(), c => c.InWorld);
+        lock (gate)
+        {
+            Assert.NotEmpty(stamps);
+            Assert.All(stamps, x => Assert.Equal((1L, 1, 0, HistorySpace.Simulation), (x.SourceGeneration, x.ConnectionId, x.PlaybackEpoch, x.Space)));
+        }
+
+        // The frame events went to the channel: the timeline begins with RaceSessionStarted
+        var drained = new RaceEventDraft[64];
+        Assert.True(ch.Drain(drained) > 0);
+        Assert.Equal(RaceEventKind.RaceSessionStarted, drained[0].Kind);
+    }
+
+    [Theory]
+    [InlineData(true)]  // a channel, but Race Control switched off
+    [InlineData(false)] // no channel at all (v1.4.0)
+    public void TelemetryService_WithoutRaceControl_LeavesTheSlotEmpty(bool withChannel)
+    {
+        using var ch = new RaceEventChannel();
+        int frames = 0, samples = 0;
+        using var svc = new TelemetryService(Scenario(emit: withChannel ? false : true), new TelemetryServiceOptions
+        {
+            RaceEvents = withChannel ? ch : null,
+            DisableTrackMap = true,
+            AfterBuild = (b, o, f) =>
+            {
+                Interlocked.Increment(ref frames);
+                if (b.LiveSample != null || o.EmitRaceEvents) Interlocked.Increment(ref samples);
+            },
+        });
+        svc.Start();
+        WaitFor(() => Volatile.Read(ref frames) > 60, 10, "frames");
+        svc.Dispose();
+
+        Assert.Equal(0, Volatile.Read(ref samples)); // the builder neither extracted nor built a sample
+        Assert.Null(svc.LiveSample);
+        Assert.Equal(0, ch.State.Count);
+    }
+
     [Fact]
     public void LiveCarSample_PhaseMapping()
     {

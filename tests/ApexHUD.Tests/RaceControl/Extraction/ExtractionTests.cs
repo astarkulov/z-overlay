@@ -240,6 +240,84 @@ public class ExtractionTests
         Assert.All(neu.Laps, l => Assert.True(l.CrossingTime > 380.0));
     }
 
+    /// <summary>
+    /// SC-11 by the refined text of 12 §4 (DL-028 (3)): slot 7 left the world from its stall before the change, so its
+    /// visit is already closed as <c>Garage</c> (07 §4.1, PIT-01) and the service in it is unknown; the old entry's stint is
+    /// closed; nothing is carried over to the newcomer.
+    /// </summary>
+    [Fact]
+    public void SC11_CarIdxReuse_OldVisitIsGarageWithUnknownService_OldStintClosed_NothingCarriedOver()
+    {
+        var r = new Recorder("SC-11");
+        r.Run(450);
+        var s = r.Fold();
+
+        var old = s.Entries.Single(e => e.Identity.Key == EntryKey.Team(EnduranceScenarios.TeamId(7)));
+        var neu = EntryOfSlot(s, 7);
+        Assert.NotEqual(old.EntryId, neu.EntryId);
+
+        // The visit open when the car left the world: closed as Garage at the exit from the world, service unknown
+        var visit = Assert.Single(old.Visits);
+        Assert.Equal(VisitKind.Garage, visit.Kind);
+        Assert.Equal(VisitEnd.Completed, visit.End);
+        Assert.True(double.IsNaN(visit.ServiceSeconds), $"service {visit.ServiceSeconds}");
+        Assert.Empty(old.PitServices);                         // no refuel or service observation (not the own car)
+        Assert.InRange(visit.EntryTime, 0.0, 320.0);            // the stop began before the car left at 320 s
+
+        // Every stint of the old entry is closed (none open after the identity change)
+        Assert.NotEmpty(old.Stints);
+        Assert.All(old.Stints, st => Assert.True(st.EndVisit != 0 || !double.IsNaN(st.EndTime) || (st.Coverage & CoverageFlags.PartialEnd) != 0,
+            $"stint {st.StintNumber} still open"));
+
+        // The newcomer starts empty: no visit, no service, no lap or stint before it took the slot at 380 s
+        Assert.Empty(neu.Visits);
+        Assert.Empty(neu.PitServices);
+        Assert.All(neu.Laps, l => Assert.True(l.CrossingTime > 380.0));
+        Assert.All(neu.Stints, st => Assert.True(double.IsNaN(st.StartTime) || st.StartTime >= 380.0, $"stint from {st.StartTime}"));
+        Assert.DoesNotContain(r.Of(RaceEventKind.PitVisitCompleted, 7), e => e.Header.SessionTime >= 380.0);
+    }
+
+    // ------------------------------------------------------------------ 06 §14.5: race identity from the journal (DL-028 (2))
+
+    [Fact]
+    public void RaceSessionStarted_FromTheJournal_GivesTheOnlineKeyAndTheMatchAttributes_WithoutRosterHash()
+    {
+        var r = new Recorder(PracticeThenRace());
+        r.Run(60 + 30);
+
+        // Journal round trip (06 §3): the events as STOR writes and reads them
+        var decoded = new List<RaceEvent>();
+        long seq = 0;
+        foreach (var d in r.Of(RaceEventKind.RaceSessionStarted))
+        {
+            var json = ApexHUD.Core.RaceControl.Storage.EventCodec.Encode(RaceEvent.FromDraft(d, ++seq));
+            Assert.DoesNotContain("roster", System.Text.Encoding.UTF8.GetString(json), StringComparison.OrdinalIgnoreCase);
+            Assert.Equal(ApexHUD.Core.RaceControl.Storage.EventDecodeStatus.Ok,
+                ApexHUD.Core.RaceControl.Storage.EventCodec.Decode(json, seq, out var e, out _));
+            decoded.Add(e);
+        }
+        Assert.Equal(2, decoded.Count); // practice, then race
+
+        // Scenario parameters (12 §3 (д)): simulator SessionInfo SubSessionID 9001, TrackID 999; practice = session 0,
+        // race = session 1; the race began at the first frame after the practice's 60 s
+        var p = decoded.Select(e => e.PayloadAs<SessionStartedPayload>()).ToList();
+        Assert.Equal(new long[] { 9001, 9001 }, p.Select(x => x.SubSessionId).ToArray());
+        Assert.Equal(new[] { 999, 999 }, p.Select(x => x.TrackId).ToArray());
+        Assert.Equal(new[] { SessionKind.Practice, SessionKind.Race }, p.Select(x => x.Session).ToArray());
+        Assert.Equal(new[] { 0, 1 }, decoded.Select(e => e.Header.SessionNum).ToArray());
+        Assert.All(decoded, e => Assert.True(double.IsFinite(e.Header.SessionTime)));
+        Assert.InRange(decoded[1].Header.SessionTime, 0.0, 0.1);
+
+        // The online key of 05 §3.1 is rebuilt from the journal alone and is the key the extractor holds for the race
+        var raceKey = RaceKey.LiveOnline(p[1].SubSessionId, decoded[1].Header.SessionNum);
+        Assert.Equal(r.B.Extractor!.LiveRaceKey, raceKey);
+        Assert.Equal(HistorySpace.Live, raceKey.Space);
+        // Practice and race of one subsession are different races (SessionNum), never merged
+        Assert.NotEqual(RaceKey.LiveOnline(p[0].SubSessionId, decoded[0].Header.SessionNum), raceKey);
+        // DL-028 (2): the contract carries no roster hash
+        Assert.Null(typeof(SessionStartedPayload).GetProperty("RosterHash"));
+    }
+
     // ------------------------------------------------------------------ T-EXT-07: flags, sessions, results
 
     /// <summary>

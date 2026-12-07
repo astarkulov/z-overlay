@@ -198,11 +198,10 @@ public sealed class TelemetryService : IDisposable
     public LiveRaceSample? LiveSample => Volatile.Read(ref _liveSample);
 
     /// <summary>
-    /// The builder's latest <see cref="LiveRaceSample"/>. The builder publishes it with TEL-03
-    /// (<c>SnapshotBuilder.LiveSample</c>, not in this baseline): when TEL-03 is merged this returns
-    /// <c>builder.LiveSample</c>; until then the builder has none.
+    /// The builder's latest <see cref="LiveRaceSample"/> (<see cref="SnapshotBuilder.LiveSample"/>, TEL-03): replaced on
+    /// every heavy tick while the builder extracts, null otherwise (DL-033).
     /// </summary>
-    internal static LiveRaceSample? BuilderLiveSample(SnapshotBuilder builder) => null;
+    internal static LiveRaceSample? BuilderLiveSample(SnapshotBuilder builder) => builder.LiveSample;
 
     /// <summary>Waits (bounded) for a track map save still being written, so a map learned just before exit is kept.</summary>
     public void FlushTrackMap(TimeSpan timeout)
@@ -450,6 +449,9 @@ public sealed class TelemetryService : IDisposable
         _builder.UpdateSessionInfo(source.SessionInfoVersion, source.GetSessionInfoYaml);
         UpdateRecording(w, frame, cfg);
         ApplyBuildOptions(cfg, source.Kind);
+        // The builder stamps its drafts and its sample with the service's source (05 §7.2) before it extracts, so the
+        // sample matches the slot's stamp and is handed over without a copy (TEL-03, DL-033)
+        if (w.EmitActive) _builder.EventSource = StampOf(w, source);
 
         TelemetrySnapshot? built;
         try
