@@ -65,7 +65,7 @@ $last5=$keep[($keep.Count-5)..($keep.Count-1)]; $avg5=($last5 | Measure-Object -
 
 # =====================================================================================================
 # E10 and later: edge cases of 07 section 13 (E10-E19: task MATH-06; rules 3, 4, 5, 7, 10, 11 as decided by
-# the user on 2026-12-06 and E20-E23: task MATH-07).
+# the user on 2026-12-06 and E20-E24: task MATH-07; the time line, the E22 stop laps and E24: MATH-07-f1).
 # Recomputed from the INPUTS of each example with generic helpers below; no intermediate number is copied
 # from the text. Rule 3 is computed twice, as written by the user ("the race leader at the moment of the
 # crossing") and as "first completion of lap K"; the two must agree in every run. Each check rebuilds, from the script's own numbers, the exact expression written in 07
@@ -89,6 +89,9 @@ foreach ($kv in @(@('again', '%u0421%u043d%u043e%u0432%u0430 %u043d%u0438%u0447%
                   @('their', '%u0418%u0445 62-%u0435 %u043f%u0435%u0440%u0435%u0441%u0435%u0447%u0435%u043d%u0438%u044f'), @('lastlap', '%u043f%u043e%u0441%u043b%u0435%u0434%u043d%u0438%u0439 %u043a%u0440%u0443%u0433 %u043d%u0435 %u0434%u043e%u0435%u0437%u0436%u0430%u0435%u0442%u0441%u044f'), @('max', '%u043c%u0430%u043a%u0441%u0438%u043c%u0443%u043c'), @('med', '%u043c%u0435%u0434%u0438%u0430%u043d%u0430'), @('give', '%u0434%u0430%u044e%u0442'), @('plays', '%u0444%u0438%u043d%u0438%u0448%u0438%u0440%u0443%u0435%u0442'),
                   @('less', '%u043c%u0435%u043d%u044c%u0448%u0435'), @('notmore', '%u043d%u0435 %u0431%u043e%u043b%u044c%u0448%u0435'), @('notless', '%u043d%u0435 %u043c%u0435%u043d%u044c%u0448%u0435'),
                   @('already', '%u0443%u0436%u0435 %u0431%u043e%u043b%u044c%u0448%u0435'), @('was', '%u0431%u044b%u043b%u043e'), @('became', '%u0441%u0442%u0430%u043b%u043e'), @('diff', '%u0420%u0430%u0437%u043d%u0438%u0446%u0430'))) { $CY[$kv[0]] = [regex]::Unescape($kv[1].Replace('%u', '\u')) }
+# MATH-07-f1: words of the time-line steps (E22, E24): on, rest, "lap of", window, centre, laps
+foreach ($kv in @(@('on', '%u043d%u0430'), @('rest', '%u043e%u0441%u0442%u0430%u0442%u043e%u043a'), @('lapof', '%u043a%u0440%u0443%u0433 %u0438%u0437'),
+                  @('win', '%u043e%u043a%u043d%u043e'), @('centre', '%u0446%u0435%u043d%u0442%u0440'), @('laps', '%u043a%u0440%u0443%u0433%u0438'))) { $CY[$kv[0]] = [regex]::Unescape($kv[1].Replace('%u', '\u')) }
 $LQ = [string][char]0x00AB; $RQ = [string][char]0x00BB   # guillemets
 $APX = [string][char]0x2248; $SHAT = [string][char]0x015C; $DLT = [string][char]0x0394; $TAU = [string][char]0x03C4; $SDL = [string][char]0x03B4   # approx, S-hat, Delta, tau, delta
 function T([string]$s) { $s = [regex]::Replace($s, '\{cy:([a-z]+)\}', { param($m) $CY[$m.Groups[1].Value] }); $s.Replace('{<<}', $LQ).Replace('{>>}', $RQ).Replace('{-}', $MN).Replace('{.}', $DOT).Replace('{---}', $MD).Replace('{--}', $ND).Replace('{>=}', $GE).Replace('{->}', $AR).Replace('{inf}', $INF).Replace('{...}', $ELL3).Replace('{~}', $APX).Replace('{S^}', $SHAT).Replace('{D}', $DLT).Replace('{tau}', $TAU).Replace('{dl}', $SDL) }
@@ -877,6 +880,76 @@ Step 'E22' 'wrong: rule 8 by a_hi' "``$(NFrag $L22 25 $aHi22 $n8[1])``"
 Check 'E22' 'wrong: rule 8 by a_hi' (T (Rng $n8)) (T '2 (2{--}2)') "{->} ``$(Rng $n8)``;"
 Check 'E22' 'wrong: no clamp, window in the past' (T "$($lap22 + 24 - $aHi22){--}$($sr22.W[1])") (T '324{--}344') "$($lap22 + 24 - $aHi22){--}$($sr22.W[1]), "
 
+# MATH-07-f1 (DL-026, DL-027): stop laps on the time line of the stint (07 section 13, "time line and effective exit").
+# Independent of the closed form k_j = max(floor(P) + 1, ceil(p_exit + j*C)) of rule 11(i): this walks the line
+# crossings one by one with the fuel left in the tank. Fuel now (in laps) = capacity C minus the age a of the
+# scenario since its last full tank, clamped at 0 (rule 7: no negative fuel -> minimal refuel, the tank is empty now).
+# The tank empties at the mark e = P + fuel; a stop is needed only if e is before the finish lap K_fin, it is made at
+# the first crossing k > P with e <= k, and the next stint is counted from the mark e (rule 11 i), so e grows by C.
+# The effective exit is the mark from which a full tank C leaves the same fuel now: P + fuel - C.
+# -NoClamp = the literal reading "p_exit = last normal Stop" (fuel may be negative, the empty mark in the past).
+function Walk-Stops([double]$P, [double]$C, [double]$age, [int]$Kfin, [switch]$NoClamp) {
+  $raw = $C - $age; $fuel = if ($NoClamp) { $raw } else { [math]::Max(0.0, $raw) }
+  $e = $P + $fuel; $first = $e; $laps = @()
+  for ($k = [int][math]::Floor($P) + 1; $k -le $Kfin; $k++) { if ($e -lt $Kfin -and $e -le $k) { $laps += $k; $e += $C } }
+  [pscustomobject]@{ Laps = $laps; Raw = $raw; Fuel = $fuel; Exit = $P + $fuel - $C; FirstMark = $first; NextMark = $e; C = $C }
+}
+# the three fuel scenarios of the time line on the capacities of Stops-Range (rules 7, 8, 11c):
+# lo = full tank at p_U (capacity S_hi', age a_lo); mid / hi = no refuel since p_N (S_mid' / S_lo', age a_hi), clamped
+function Walk-Scenarios($sr, [double]$P, [double]$aLo, [double]$aHi, [int]$Kfin) {
+  [ordered]@{ lo = (Walk-Stops $P $sr.Hi $aLo $Kfin); mid = (Walk-Stops $P $sr.Mid $aHi $Kfin); hi = (Walk-Stops $P $sr.Lo $aHi $Kfin) }
+}
+# invariants of the time line (07 table "check and explanation", rule 11 i): p_N <= effective exit <= p_U, the tank
+# empties not before P, the number of marks before K_fin = n of the scenario (n_hi without the rule 10 heuristic)
+function Assert-TimeLine($id, $wk, $sr, [double]$P, [double]$pN, [double]$pU) {
+  $i = 0
+  foreach ($s in 'lo', 'mid', 'hi') {
+    $w = $wk[$s]
+    Assert $id "time line ${s}: $($w.Laps.Count) stop marks before K_fin = n_$s $($sr.N[$i])" ($w.Laps.Count -eq $sr.N[$i])
+    Assert $id "time line ${s}: p_N $(Nm $pN) <= effective exit $(Nm $w.Exit) <= p_U $(Nm $pU), the tank empties at $(Nm $w.FirstMark) >= P $(Nm $P)" ($pN -le $w.Exit -and $w.Exit -le $pU -and $w.FirstMark -ge $P)
+    Assert $id "time line ${s}: stop laps $($w.Laps -join ', ') after the current lap $([math]::Floor($P))" (@($w.Laps | Where-Object { $_ -le [math]::Floor($P) }).Count -eq 0)
+    $i++
+  }
+}
+# the expression of rule 11(i) as written in 07, rebuilt from the walked laps (first lap with max(next crossing, ...))
+function Laps-Frag([double]$P, $w) {
+  (@(for ($j = 1; $j -le $w.Laps.Count; $j++) { $c = "ceil($(Nm $w.Exit) + $(Nm ($j * $w.C)))"; if ($j -eq 1) { "``max($([math]::Floor($P) + 1), $c) = $($w.Laps[0])``" } else { "``$c = $($w.Laps[$j - 1])``" } }) -join ', ')
+}
+function Closed-Laps([double]$P, $w) { (@(for ($j = 1; $j -le $w.Laps.Count; $j++) { [math]::Max([math]::Floor($P) + 1, [math]::Ceiling($w.Exit + $j * $w.C)) }) -join ', ') }
+
+# E22 stop laps (rule 11 i on the time line). p_N = the last normal Stop, p_U = the stop of unknown purpose.
+$Kf22 = $lap22 + $L22; $pN22 = 300; $pU22 = 318
+$wk22 = Walk-Scenarios $sr22 $lap22 $aLo22 $aHi22 $Kf22
+$wm = $wk22['mid']
+"E22 time line: K_fin $Kf22 | " + ((@('lo', 'mid', 'hi') | ForEach-Object { "$_ C $(Nm $wk22[$_].C) fuel $(Nm $wk22[$_].Raw) -> $(Nm $wk22[$_].Fuel) exit $(Nm $wk22[$_].Exit) stops $($wk22[$_].Laps -join ',')" }) -join ' | ')
+Assert-TimeLine 'E22' $wk22 $sr22 $lap22 $pN22 $pU22
+Step 'E22' 'S_mid prime' "``{S^}_mid' = max($(Nm (Med $S22)), $aLo22) = $(Nm $wm.C)``"
+Step 'E22' 'no refuel at S_mid' "``$(Nm $wm.C) {-} $aHi22 = $(Nm $wm.Raw)``"
+Step 'E22' 'effective age' "``a_eff = min($aHi22, $(Nm $wm.C)) = $(Nm ($lap22 - $wm.Exit))``"
+Check 'E22' 'effective exit' (Nm $wm.Exit) '303' "``p_exit = $lap22 {-} $(Nm ($lap22 - $wm.Exit)) = $(Nm $wm.Exit)``"
+Step 'E22' 'K_fin' "``K_fin = $lap22 + $L22 = $Kf22``"
+Assert 'E22' "stop laps $($wm.Laps -join ', ') (07: 329, 353, 378)" (($wm.Laps -join ', ') -eq '329, 353, 378')
+Step 'E22' 'stop laps' (Laps-Frag $lap22 $wm)
+Assert 'E22' "the closed form of rule 11(i) from the effective exit gives the walked laps $(Closed-Laps $lap22 $wm)" ((Closed-Laps $lap22 $wm) -eq ($wm.Laps -join ', '))
+Step 'E22' 'no fourth stop' "``$(Nm $wm.Exit) + $(Nm (($wm.Laps.Count + 1) * $wm.C)) = $(Nm $wm.NextMark)`` "
+Check 'E22' 'last stint' ($Kf22 - $wm.Laps[-1]) '6' "``$Kf22 {-} $($wm.Laps[-1]) = $($Kf22 - $wm.Laps[-1])``"
+$X22 = $Kf22 - $wm.Exit - $wm.C
+Step 'E22' 'consistent with n_mid (rule 9)' "``X = $Kf22 {-} $(Nm $wm.Exit) {-} $(Nm $wm.C) = $(Nm $X22)``, ``ceil($(Nm $X22)/$(Nm $wm.C)) = $([math]::Ceiling($X22 / $wm.C))``"
+# wrong: the literal p_exit = last normal Stop
+$wl = Walk-Stops $lap22 $wm.C $aHi22 $Kf22 -NoClamp
+Assert 'E22' "literal: exit $(Nm $wl.Exit) = p_N $pN22, fuel $(Nm $wl.Raw) < 0, the tank would be empty at $(Nm $wl.FirstMark) < P $lap22" ($wl.Exit -eq $pN22 -and $wl.Raw -lt 0 -and $wl.FirstMark -lt $lap22)
+Step 'E22' 'literal: empty mark' "``$(Nm $wl.Exit) + $(Nm $wm.C) = $(Nm $wl.FirstMark)`` {---} {cy:on} $(Nm ($lap22 - $wl.FirstMark)) "
+Step 'E22' 'literal: fuel' "``P = $lap22``, {cy:rest} ``$(Nm $wl.Raw)``"
+Assert 'E22' "wrong: literal p_exit gives the stop laps $($wl.Laps -join ', ') (07: 329, 350, 375)" (($wl.Laps -join ', ') -eq '329, 350, 375')
+Step 'E22' 'wrong: literal p_exit' (Laps-Frag $lap22 $wl)
+Assert 'E22' "literal: the second forecast stint starts at the mark $(Nm ($wl.Exit + $wm.C)), before the first stop $($wl.Laps[0]): stints overlap" (($wl.Exit + $wm.C) -lt $wl.Laps[0])
+Step 'E22' 'literal: second stint after the stop' "$($wl.Laps[1] - $wl.Laps[0]) {cy:lapof} $(Nm $wm.C)"
+# the time line keeps the stop laps of E18 (Z), which did not change (E23 b: after E23 below)
+$w18 = Walk-Stops $z.P $z.S $a18 $Kf0['Z']
+Assert 'E18' "time line walk gives the stop laps $($w18.Laps -join ', ') = the run with the stops ($($sl -join ', ')), effective exit $(Fx $w18.Exit 2) = the observed exit" (($w18.Laps -join ', ') -eq ($sl -join ', ') -and [math]::Abs($w18.Exit - $z.Exit) -lt 1e-9)
+Assert 'E18' "stop laps on the time line $($w18.Laps -join ', ') (07: 75, 100)" (($w18.Laps -join ', ') -eq '75, 100')
+Step 'E18' 'stop laps on the time line' "ceil($(Fx $w18.Exit 2) + $(Nm $z.S)) = $($w18.Laps[0])`` "
+
 # E23: rule 11 as decided by the user: representative stints, stint longer than the median, no pit in the past (cases 8, 11, 13, 16)
 $firstSeen = 4; $LamMin = 60.0; $pExit = 200.05; $Kfin23 = 265
 $visits23 = @(@{ Lap = 24; Normal = $true }, @{ Lap = 50; Normal = $true }, @{ Lap = 77; Normal = $true }, @{ Lap = 108; Normal = $true }, @{ Lap = 136; Normal = $true },
@@ -885,7 +958,7 @@ $yellow23 = @{ 108 = 6 }; $gap23 = @{ 200 = 150.0 }    # by the visit that ends 
 $st23 = @(); $prev = $null
 foreach ($v in $visits23) {
   $start = if ($null -eq $prev) { $firstSeen } else { $prev.Lap }
-  $why = if ($null -eq $prev) { 'incomplete' } elseif (-not $v.Normal) { 'not full' } elseif (-not $prev.Normal) { 'after unknown' } elseif ($yellow23.ContainsKey($v.Lap)) { 'yellow' } elseif ($gap23.ContainsKey($v.Lap) -and $gap23[$v.Lap] -gt $LamMin) { 'gap' } else { 'rep' }
+  $why = if ($null -eq $prev) { 'incomplete' } elseif (-not $v.Normal) { 'not full' } elseif (-not $prev.Normal) { 'after unknown' } elseif ($yellow23.ContainsKey($v.Lap)) { 'yellow' } elseif ($gap23.ContainsKey($v.Lap) -and $gap23[$v.Lap] -ge $LamMin) { 'gap' } else { 'rep' }
   $st23 += [pscustomobject]@{ Len = $v.Lap - $start; Why = $why; EndsNormal = $v.Normal }
   $prev = $v
 }
@@ -953,5 +1026,81 @@ $kOld = [math]::Ceiling($pExit + $Smid23)
 Assert 'E23/b' "former rule 11 without rule 8 puts the pit in the past: lap $kOld <= $lap23b" ($kOld -le $lap23b)
 Check 'E23/b' 'former rule 11: pit in the past' $kOld '228' "``ceil($(Fx $pExit 2) + $Smid23) = $kOld``"
 Step 'E23/b' 'changed: was / became' "{cy:was} $kOld {->} {cy:became} $($k23[0])."
+
+# MATH-07-f1: the time line keeps the stop laps of E23 (b), which did not change (no event after the last normal Stop)
+$w23 = Walk-Stops $P23b $srb.Mid $a23b $Kfin23
+Assert 'E23/b' "time line: effective exit $(Fx $w23.Exit 2) = the observed exit $(Fx $pExit 2) (no event after the last normal Stop)" ([math]::Abs($w23.Exit - $pExit) -lt 1e-9)
+Assert 'E23/b' "stop laps on the time line $($w23.Laps -join ', ') (07: 231, 261)" (($w23.Laps -join ', ') -eq '231, 261')
+Step 'E23/b' 'stop laps on the time line' (Laps-Frag $P23b $w23)
+Assert 'E23/b' "time line: $($w23.Laps.Count) stop marks before K_fin = n_mid $($srb.N[1])" ($w23.Laps.Count -eq $srb.N[1])
+
+# E24 (MATH-07-f1, DL-027): car in the box before the telemetry is lost, gap 20 s (cases 15, 16; rules 7, 8, 10, 11 h, i).
+# Rule 11(h) as decided by the user: the case is chosen by the state of the car on the edges of the gap, not by the length
+# alone. h1: pit lane or box on an edge -> visit with an unknown end, stop of unknown purpose (rule 7), any length.
+# h2: track on both edges, gap not shorter than Lambda_min (60 s without observations) -> the stint is split, rule 7 for fuel.
+# h3: track on both edges, shorter gap -> no visit, not split; centre as without the gap (signed assumption), the range is
+# the envelope of the calculation without the gap and of rule 7 with a_lo from the end of the gap.
+function Gap-Case([string]$edge0, [string]$edge1, [double]$sec, [double]$lamMin) {
+  if ($edge0 -ne 'track' -or $edge1 -ne 'track') { 'h1' } elseif ($sec -ge $lamMin) { 'h2' } else { 'h3' }
+}
+$S24 = @(30, 31, 32); $lap24 = 432; $L24 = 64; $Kf24 = $lap24 + $L24; $pN24 = 400; $g24 = 420; $gap24 = 20.0; $Lam24 = 25.0
+$caseX = Gap-Case 'box' 'track' $gap24 $Lam24; $caseY = Gap-Case 'track' 'track' $gap24 $Lam24
+Assert 'E24' "X (box before the gap, track after, 20 s < Lambda_min $Lam24 s): case $caseX = h1, the threshold does not apply" ($caseX -eq 'h1' -and (Gap-Case 'box' 'track' 1.0 $Lam24) -eq 'h1' -and (Gap-Case 'track' 'pit' 1.0 $Lam24) -eq 'h1')
+Assert 'E24' "Y (track on both edges, 20 s): case $caseY = h3; without observations (60 s) also h3" ($caseY -eq 'h3' -and (Gap-Case 'track' 'track' $gap24 60.0) -eq 'h3')
+Assert 'E23' "the 150 s gap on track is not shorter than Lambda_min $LamMin s: case $(Gap-Case 'track' 'track' $gap23[200] $LamMin) = h2" ((Gap-Case 'track' 'track' $gap23[200] $LamMin) -eq 'h2')
+Step 'E24' 'K_fin' "``K_fin = $lap24 + $L24 = $Kf24``"
+# (a) X: rule 7 with p_U = the first mark observed after the gap (the exit was not later)
+$aLo24 = $lap24 - $g24; $aHi24 = $lap24 - $pN24; $Smid24 = Med $S24
+$sa = Stops-Range 30 $Smid24 32 $aLo24 $aHi24 $L24 $lap24 0
+"E24a case $caseX a $aLo24..$aHi24 S $(Nm $sa.Lo)/$(Nm $sa.Mid)/$(Nm $sa.Hi) n $(T (Rng $sa.N)) window $($sa.W[0])-$($sa.W[1])"
+Step 'E24/a' 'ages' "``a_lo = $lap24 {-} $g24 = $aLo24``, ``a_hi = $lap24 {-} $pN24 = $aHi24``"
+Step 'E24/a' 'capacity by a_lo (rule 8)' "``max(30, $aLo24) = $(Nm (Max2 30 $aLo24))``"
+Assert 'E24/a' "rule 11(c) not active: a_lo $aLo24 <= S_mid $(Nm $Smid24)" ($aLo24 -le $Smid24 -and $sa.Hi -eq 32)
+Step 'E24/a' 'rule 11(c) not active' "``a_lo = $aLo24`` {cy:notmore} ``{S^}_mid = $(Nm $Smid24)``"
+Step 'E24/a' 'no refuel' ((@(32, 31, 30) | ForEach-Object { "``$_ {-} $aHi24 = $(Nm ($_ - $aHi24))``" }) -join ', ')
+Step 'E24/a' 'n_lo' "``n_lo = $(NFrag $L24 $sa.Hi $aLo24 $sa.N[0])``"
+$am = [math]::Min($aHi24, $sa.Mid); $ah = [math]::Min($aHi24, $sa.Lo)
+Step 'E24/a' 'n_mid' "``n_mid = n($(Nm $sa.Mid), min($aHi24, $(Nm $sa.Mid))) = ceil(($L24 {-} $(Nm ($sa.Mid - $am)))/$(Nm $sa.Mid)) = $($sa.N[1])``"
+Step 'E24/a' 'n_hi' "``n_hi = n($(Nm $sa.Lo), min($aHi24, $(Nm $sa.Lo))) = ceil(($L24 {-} $(Nm ($sa.Lo - $ah)))/$(Nm $sa.Lo)) = $($sa.N[2])``"
+Check 'E24/a' 'stops' (T (Rng $sa.N)) (T '3 (2{--}3)') "{->} ``$(Rng $sa.N)``."
+Step 'E24/a' 'window rule 7' "``[$lap24 + max(0, $(Nm $sa.Lo) {-} $aHi24), $lap24 + max(0, $(Nm $sa.Hi) {-} $aLo24)]``"
+Check 'E24/a' 'window' (T "$($sa.W[0]){--}$($sa.W[1])") (T '432{--}452') "$($sa.W[0]){--}$($sa.W[1])."
+Assert 'E24/a' "window starts now with data (rule 10): a_hi $aHi24 > S_lo $(Nm $sa.Lo)" ($aHi24 -gt $sa.Lo -and $sa.W[0] -eq $lap24)
+Step 'E24/a' 'window now backed by data' "$aHi24 {cy:already} ``{S^}_lo = $(Nm $sa.Lo)``"
+$wka = Walk-Scenarios $sa $lap24 $aLo24 $aHi24 $Kf24; $wa = $wka['mid']
+"E24a time line: K_fin $Kf24 | " + ((@('lo', 'mid', 'hi') | ForEach-Object { "$_ C $(Nm $wka[$_].C) fuel $(Nm $wka[$_].Raw) -> $(Nm $wka[$_].Fuel) exit $(Nm $wka[$_].Exit) stops $($wka[$_].Laps -join ',')" }) -join ' | ')
+Assert-TimeLine 'E24/a' $wka $sa $lap24 $pN24 $g24
+Step 'E24/a' 'effective age' "``a_eff = min($aHi24, $(Nm $wa.C)) = $(Nm ($lap24 - $wa.Exit))``"
+Check 'E24/a' 'effective exit' (Nm $wa.Exit) '401' "``p_exit = $lap24 {-} $(Nm ($lap24 - $wa.Exit)) = $(Nm $wa.Exit)``"
+Assert 'E24/a' "stop laps $($wa.Laps -join ', ') (07: 433, 463, 494)" (($wa.Laps -join ', ') -eq '433, 463, 494')
+Step 'E24/a' 'stop laps' (Laps-Frag $lap24 $wa)
+Assert 'E24/a' "the closed form of rule 11(i) gives the walked laps $(Closed-Laps $lap24 $wa)" ((Closed-Laps $lap24 $wa) -eq ($wa.Laps -join ', '))
+Check 'E24/a' 'last stint' ($Kf24 - $wa.Laps[-1]) '2' "``$Kf24 {-} $($wa.Laps[-1]) = $($Kf24 - $wa.Laps[-1])``"
+$X24 = $Kf24 - $wa.Exit - $wa.C
+Step 'E24/a' 'consistent with n_mid (rule 9)' "``X = $Kf24 {-} $(Nm $wa.Exit) {-} $(Nm $wa.C) = $(Nm $X24)``, ``ceil($(Nm $X24)/$(Nm $wa.C)) = $([math]::Ceiling($X24 / $wa.C))``"
+# wrong for X: "a gap shorter than Lambda_min cannot hide a stop" (the visit before the gap is lost, the stint is continuous)
+$se = Stops-Range 30 $Smid24 32 $aHi24 $aHi24 $L24 $lap24 0
+"E24 without the gap: S $(Nm $se.Lo)/$(Nm $se.Mid)/$(Nm $se.Hi) n $(T (Rng $se.N)) window $($se.W[0])-$($se.W[1])"
+Step 'E24/a' 'wrong: rule 11(c) widening' "``max($(Nm (Max2 32 $aHi24)), $aHi24 + ($aHi24 {-} $(Nm $Smid24))) = $(Nm $se.Hi)``"
+Step 'E24/a' 'wrong: n_lo' "``n_lo = $(NFrag $L24 $se.Hi $aHi24 $se.N[0])``"
+Check 'E24/a' 'wrong: short gap hides no stop' (T (Rng $se.N)) (T '2 (2{--}2)') "``n_mid = n_hi = $(NFrag $L24 $se.Mid $aHi24 $se.N[1])`` {->} ``$(Rng $se.N)``, {cy:win} $($se.W[0]){--}$($se.W[1])"
+# (b) Y: rule 11(h3): centre as without the gap (signed assumption), the range = envelope with rule 7 from the end of the gap
+Step 'E24/b' 'centre as without the gap' "``a = $aHi24``, ``{S^}`` lo/mid/hi = $(Nm $se.Lo)/$(Nm $se.Mid)/$(Nm $se.Hi), ``$(Rng $se.N)``, {cy:win} $($se.W[0]){--}$($se.W[1])"
+$wkb = Walk-Scenarios $se $lap24 $aHi24 $aHi24 $Kf24; $wb = $wkb['mid']
+"E24b time line (centre, no gap): " + ((@('lo', 'mid', 'hi') | ForEach-Object { "$_ C $(Nm $wkb[$_].C) exit $(Nm $wkb[$_].Exit) stops $($wkb[$_].Laps -join ',')" }) -join ' | ')
+Assert-TimeLine 'E24/b' $wkb $se $lap24 $pN24 $pN24
+Assert 'E24/b' "stop laps of the centre $($wb.Laps -join ', ') (07: 433, 464)" (($wb.Laps -join ', ') -eq '433, 464')
+Step 'E24/b' 'stop laps (centre)' (Laps-Frag $lap24 $wb)
+Assert 'E24/b' "no third stop: the next mark $(Nm $wb.NextMark) is not before K_fin $Kf24" ($wb.NextMark -ge $Kf24)
+Step 'E24/b' 'no third stop' "``$(Nm $wb.Exit) + $(Nm (($wb.Laps.Count + 1) * $wb.C)) = $(Nm $wb.NextMark)``"
+Check 'E24/b' 'if there was service in the gap: stops' (T (Rng $sa.N)) (T '3 (2{--}3)') "``$(Rng $sa.N)``, {cy:win} $($sa.W[0]){--}$($sa.W[1])"
+Check 'E24/b' 'if there was service in the gap: window' (T "$($sa.W[0]){--}$($sa.W[1])") (T '432{--}452') "``$(Rng $sa.N)``, {cy:win} $($sa.W[0]){--}$($sa.W[1])"
+$env24 = @([math]::Min($se.N[0], $sa.N[0]), $se.N[1], [math]::Max($se.N[2], $sa.N[2])); $envW = @([math]::Min($se.W[0], $sa.W[0]), [math]::Max($se.W[1], $sa.W[1]))
+$envFrag = "``n_lo = min($($se.N[0]), $($sa.N[0])) = $($env24[0])``, ``n_hi = max($($se.N[2]), $($sa.N[2])) = $($env24[2])``, {cy:centre} $($env24[1]) {->} ``$(Rng $env24)``; {cy:win} ``[min($($se.W[0]), $($sa.W[0])), max($($se.W[1]), $($sa.W[1]))]`` {---} {cy:laps} $($envW[0]){--}$($envW[1])."
+Check 'E24/b' 'envelope: stops' (T (Rng $env24)) (T '2 (2{--}3)') $envFrag
+Check 'E24/b' 'envelope: window' (T "$($envW[0]){--}$($envW[1])") (T '432{--}452') $envFrag
+Assert 'E24/b' "envelope contains both calculations and keeps the centre without the gap" ($env24[0] -le $se.N[0] -and $env24[0] -le $sa.N[0] -and $env24[2] -ge $se.N[2] -and $env24[2] -ge $sa.N[2] -and $env24[1] -eq $se.N[1] -and $envW[0] -le $sa.W[0] -and $envW[1] -ge $sa.W[1])
+Check 'E24/b' 'wrong: short gap hides no stop' (T (Rng $se.N)) (T '2 (2{--}2)') "``$(Rng $se.N)``, {cy:win} $($se.W[0]){--}$($se.W[1])"
+Check 'E24/b' 'wrong: rule 7 as a whole' (T (Rng $sa.N)) (T '3 (2{--}3)') "``$(Rng $sa.N)`` {---} "
 
 if ($script:fails -gt 0) { "E10+ : $($script:fails) of $($script:checks) checks MISMATCH"; exit 1 } else { "E10+ : all $($script:checks) checks match 07 section 13" }
