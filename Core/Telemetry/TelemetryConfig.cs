@@ -35,6 +35,14 @@ public sealed record TelemetryConfig
     public bool FuelTimedRaceExtraLap { get; init; }
     public int RelativeCarsEachSide { get; init; } = 4;
     public int StandingsMaxRows { get; init; } = 10;
+    /// <summary>
+    /// Race Control collects history: the telemetry thread extracts events and passes them to the channel of
+    /// <see cref="TelemetryServiceOptions.RaceEvents"/> (01 §3.1, 05 §5). Set by <c>App</c> with <c>with</c> while
+    /// <c>RaceControlHost</c> runs; not read from <see cref="AppSettings"/>. Without a channel it changes nothing.
+    /// <para>Not part of <see cref="SourceKey"/>: switching Race Control on or off never starts a new generation and never
+    /// resets the overlays.</para>
+    /// </summary>
+    public bool EmitRaceEvents { get; init; }
 
     /// <summary>Identity of the data source: a change means "switch source" (new generation).</summary>
     public string SourceKey => Source switch
