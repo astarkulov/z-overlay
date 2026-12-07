@@ -79,6 +79,11 @@ public class TimelineRouterTests
     [Fact]
     public void T_HIST_08_new_generation_closes_the_old_timeline_even_for_the_same_race()
     {
+        // DL-040 (06 §14.5, DL-027, DL-031 (а)): converted from HIST-03, the name kept for traceability. Contradicted and
+        // changed: the same online race in the new generation (reliable match: same RaceKey, track, session type, time not
+        // back) no longer opens a second timeline — the closed one continues after TelemetryGapDetected{SourceChanged}.
+        // Kept: the old generation is closed first (RaceSessionEnded{SourceChanged} before any event of the new one), no event
+        // of the new generation is folded before that, Seq has no holes.
         var sink = new SinkRecorder();
         var router = new TimelineRouter(sink, Ids.Sequential());
         router.Route(Drafts.Session(Drafts.Src(1), 100, 5001));
@@ -86,31 +91,61 @@ public class TimelineRouterTests
         router.Route(Drafts.Session(Drafts.Src(2), 120, 5001));
         router.Route(Drafts.Flag(Drafts.Src(2), 130, 2));
 
+        var tl = Assert.Single(router.Timelines);
+        Assert.Equal(RaceKey.LiveOnline(5001, 2), tl.Timeline.RaceKey);
+
+        var all = sink.Of(tl.Timeline.TimelineId);
+        Assert.Equal(new[]
+            {
+                RaceEventKind.RaceSessionStarted, RaceEventKind.RaceFlagChanged, RaceEventKind.RaceSessionEnded,
+                RaceEventKind.TelemetryGapDetected, RaceEventKind.RaceFlagChanged,
+            },
+            all.Select(a => a.Kind).ToArray());
+        Assert.Equal(SessionEndReason.SourceChanged, tl.Session!.EndReason);
+        var gap = Assert.Single(tl.Gaps);
+        Assert.Equal((GapReason.SourceChanged, 110.0, 120.0), (gap.Reason, gap.From, gap.To));
+        Assert.Equal(TimelineStatus.Active, tl.Timeline.Status);
+        Assert.Equal(2, tl.Timeline.SourceGeneration);
+        Assert.Equal(new uint[] { 1, 2 }, all.Where(a => a.Kind == RaceEventKind.RaceFlagChanged).Select(a => a.FlagId).ToArray());
+        Assert.Contains(sink.Changes, c => c.TimelineId == tl.Timeline.TimelineId && c.Change == TimelineChange.Resumed);
+        SinkRecorder.AssertSeqContinuous(all, 5);
+        Assert.Same(tl, router.Primary);
+    }
+
+    [Fact]
+    public void Same_race_in_a_new_generation_with_time_going_back_opens_a_new_timeline_and_leaves_the_old_one()
+    {
+        // 06 §14.5, DL-028: SubSessionId equal but the session time went back (admin restart of the session) → no reliable match.
+        var sink = new SinkRecorder();
+        var router = new TimelineRouter(sink, Ids.Sequential());
+        router.Route(Drafts.Session(Drafts.Src(1), 100, 5001));
+        router.Route(Drafts.Flag(Drafts.Src(1), 110, 1));
+        router.Route(Drafts.Session(Drafts.Src(2), 50, 5001));
+        router.Route(Drafts.Flag(Drafts.Src(2), 60, 2));
+
         var tl = router.Timelines;
         Assert.Equal(2, tl.Length);
-        Assert.NotEqual(tl[0].Timeline.TimelineId, tl[1].Timeline.TimelineId);
-        Assert.Equal(tl[0].Timeline.RaceKey, tl[1].Timeline.RaceKey);
-
         var old = sink.Of(tl[0].Timeline.TimelineId);
         Assert.Equal(new[] { RaceEventKind.RaceSessionStarted, RaceEventKind.RaceFlagChanged, RaceEventKind.RaceSessionEnded },
             old.Select(a => a.Kind).ToArray());
-        Assert.Equal(SessionEndReason.SourceChanged, tl[0].Session!.EndReason);
         Assert.Equal(TimelineStatus.Closed, tl[0].Timeline.Status);
-        Assert.DoesNotContain(old, a => a.FlagId == 2);
+        Assert.Equal(3, tl[0].LastSeq);
         Assert.Equal(new uint[] { 2 }, sink.Of(tl[1].Timeline.TimelineId).Where(a => a.Kind == RaceEventKind.RaceFlagChanged).Select(a => a.FlagId).ToArray());
-        Assert.Same(tl[1], router.Primary);
+        Assert.Empty(tl[1].Gaps);
     }
 
     [Fact]
     public void A_gap_marker_of_the_old_generation_goes_to_the_old_timeline_before_it_is_closed()
     {
         // 05 §7.5: the channel writes the gap closed by BeginGeneration before any draft of the new generation.
+        // HIST-06 (DL-040, DL-031 (а)): generation 2 is another race (5002) — the same race would now continue the old
+        // timeline (see the next test); the expectations below are unchanged.
         var sink = new SinkRecorder();
         var router = new TimelineRouter(sink, Ids.Sequential());
         router.Route(Drafts.Session(Drafts.Src(1), 100, 5001));
         router.Route(Drafts.Flag(Drafts.Src(1), 110, 1));
         router.Route(Drafts.Overflow(Drafts.Src(1), 111, 115, from: 3, to: 7));
-        router.Route(Drafts.Session(Drafts.Src(2), 120, 5001));
+        router.Route(Drafts.Session(Drafts.Src(2), 120, 5002));
 
         var old = router.Timelines[0];
         var kinds = sink.Of(old.Timeline.TimelineId).Select(a => a.Kind).ToArray();
@@ -127,6 +162,39 @@ public class TimelineRouterTests
         router.Route(Drafts.Flag(Drafts.Src(1), 118, 3));
         Assert.Equal(1, router.Counters.Orphaned);
         Assert.DoesNotContain(sink.All, a => a.FlagId == 3);
+    }
+
+    [Fact]
+    public void A_gap_marker_of_the_old_generation_goes_to_the_timeline_that_held_it_also_after_its_race_continued()
+    {
+        // 05 §7.5 with DL-031 (а): the same race continued the timeline in generation 2; a late marker of generation 1 still
+        // goes to it (it held generation 1) — never lost, never into another race; a data draft of generation 1 is orphaned.
+        var sink = new SinkRecorder();
+        var router = new TimelineRouter(sink, Ids.Sequential());
+        router.Route(Drafts.Session(Drafts.Src(1), 100, 5001));
+        router.Route(Drafts.Flag(Drafts.Src(1), 110, 1));
+        router.Route(Drafts.Overflow(Drafts.Src(1), 111, 115, from: 3, to: 7));
+        router.Route(Drafts.Session(Drafts.Src(2), 120, 5001));
+        router.Route(Drafts.Session(Drafts.Src(2), 121, 5002)); // another race in generation 2
+        router.Route(Drafts.Overflow(Drafts.Src(1), 116, 117, from: 9, to: 10));
+        router.Route(Drafts.Flag(Drafts.Src(1), 118, 3));
+
+        var tl = router.Timelines;
+        Assert.Equal(2, tl.Length);
+        var first = sink.Of(tl[0].Timeline.TimelineId);
+        Assert.Equal(new[]
+            {
+                RaceEventKind.RaceSessionStarted, RaceEventKind.RaceFlagChanged, RaceEventKind.TelemetryGapDetected,
+                RaceEventKind.RaceSessionEnded, RaceEventKind.TelemetryGapDetected, RaceEventKind.TelemetryGapDetected,
+            },
+            first.Select(a => a.Kind).ToArray());
+        Assert.Equal(new[] { GapReason.ChannelOverflow, GapReason.SourceChanged, GapReason.ChannelOverflow },
+            first.Where(a => a.Kind == RaceEventKind.TelemetryGapDetected).Select(a => a.GapReason).ToArray());
+        Assert.Equal((9u, 10u), (first[^1].FromSeq, first[^1].ToSeq));
+        Assert.Empty(tl[1].Gaps);
+        Assert.Equal(1, router.Counters.Orphaned);
+        Assert.DoesNotContain(sink.All, a => a.FlagId == 3);
+        SinkRecorder.AssertSeqContinuous(first, tl[0].LastSeq);
     }
 
     // ================================================================ SC-19: iRacing replay frames
@@ -388,24 +456,187 @@ public class TimelineRouterTests
     [Fact]
     public void Offline_session_continues_only_on_the_same_track_and_session_with_time_not_going_back()
     {
+        // DL-040 (06 §14.5, DL-031 (б)): converted from HIST-03, the name kept for traceability. Contradicted and changed: an
+        // offline RaceSessionStarted carries no roster hash, so "same track and session, time not going back" is not enough —
+        // every new offline session start opens a new timeline (continuity not guaranteed); before, the one at 500 continued.
+        // Kept: time going back and another track open a new timeline, the previous one is closed, nothing is merged.
         var router = new TimelineRouter(null, Ids.Sequential());
         var src = Drafts.Src(1);
         router.Route(Drafts.Session(src, 100, 0, sessionNum: 0, trackId: 42));
         router.Route(Drafts.Flag(src, 200, 1, sessionNum: 0));
-        // Same offline session seen again later (time 500 ≥ 200): continues.
+        // Same offline track and session seen again later (time 500 ≥ 200): a new timeline (was: continues).
         router.Route(Drafts.Session(src, 500, 0, sessionNum: 0, trackId: 42));
-        Assert.Single(router.Timelines);
+        Assert.Equal(2, router.Timelines.Length);
         Assert.True(router.Timelines[0].Timeline.ContinuityNotGuaranteed);
+        Assert.True(router.Timelines[1].Timeline.ContinuityNotGuaranteed);
+        Assert.Equal(3, router.Timelines[0].LastSeq); // session start, flag, RaceSessionEnded{SessionChanged}; nothing of the later one
+        Assert.Equal(TimelineStatus.Closed, router.Timelines[0].Timeline.Status);
 
         // iRacing restarted: session time back to 5 → another session, a new timeline.
         router.Route(Drafts.Session(src, 5, 0, sessionNum: 0, trackId: 42));
-        Assert.Equal(2, router.Timelines.Length);
-        Assert.Equal(TimelineStatus.Closed, router.Timelines[0].Timeline.Status);
-        Assert.True(router.Timelines[1].Timeline.ContinuityNotGuaranteed);
+        Assert.Equal(3, router.Timelines.Length);
+        Assert.Equal(TimelineStatus.Closed, router.Timelines[1].Timeline.Status);
+        Assert.True(router.Timelines[2].Timeline.ContinuityNotGuaranteed);
 
         // Another track: a new timeline too.
         router.Route(Drafts.Session(src, 600, 0, sessionNum: 0, trackId: 43));
-        Assert.Equal(3, router.Timelines.Length);
+        Assert.Equal(4, router.Timelines.Length);
+    }
+
+    [Fact]
+    public void Offline_events_without_a_new_session_start_continue_the_timeline_in_the_same_generation()
+    {
+        // DL-031 (б): continuation only inside one source generation without a new RaceSessionStarted or RaceSessionEnded.
+        var sink = new SinkRecorder();
+        var router = new TimelineRouter(sink, Ids.Sequential());
+        var src = Drafts.Src(1);
+        router.Route(Drafts.Session(src, 100, 0, sessionNum: 0, trackId: 42));
+        router.Route(Drafts.Flag(src, 200, 1, sessionNum: 0));
+        router.Route(Drafts.Session(src, 100, 0, sessionNum: 0, trackId: 42)); // the same start repeated: no new timeline
+        router.Route(Drafts.Flag(src, 300, 2, sessionNum: 0));
+
+        var tl = Assert.Single(router.Timelines);
+        Assert.Equal(RaceKey.LiveOffline(0, 42, 0, 100), tl.Timeline.RaceKey);
+        Assert.Equal(new uint[] { 1, 2 }, sink.Of(tl.Timeline.TimelineId).Where(a => a.Kind == RaceEventKind.RaceFlagChanged).Select(a => a.FlagId).ToArray());
+        Assert.Equal(1, tl.Counters.DuplicatesSkipped);
+        SinkRecorder.AssertSeqContinuous(sink.Of(tl.Timeline.TimelineId), 3);
+    }
+
+    [Fact]
+    public void Two_offline_drives_on_one_track_in_a_row_or_through_a_reconnect_are_never_merged()
+    {
+        // DL-028, DL-031 (б): offline (SubSessionId 0), same track and session number.
+        var sink = new SinkRecorder();
+        var router = new TimelineRouter(sink, Ids.Sequential());
+        // Drive 1 ends, drive 2 starts in the same generation.
+        router.Route(Drafts.Session(Drafts.Src(1), 100, 0, sessionNum: 0, trackId: 42));
+        router.Route(Drafts.Flag(Drafts.Src(1), 200, 1, sessionNum: 0));
+        router.Route(Drafts.Ended(Drafts.Src(1), 250, 0, SessionEndReason.SessionChanged, sessionNum: 0));
+        router.Route(Drafts.Session(Drafts.Src(1), 300, 0, sessionNum: 0, trackId: 42));
+        router.Route(Drafts.Flag(Drafts.Src(1), 310, 2, sessionNum: 0));
+        // Reconnect with a new generation, the same track and session number, time going on: drive 3, still new.
+        router.Route(Drafts.Session(Drafts.Src(2), 400, 0, sessionNum: 0, trackId: 42));
+        router.Route(Drafts.Flag(Drafts.Src(2), 410, 3, sessionNum: 0));
+
+        var tl = router.Timelines;
+        Assert.Equal(3, tl.Length);
+        for (int i = 0; i < 3; i++)
+        {
+            var applied = sink.Of(tl[i].Timeline.TimelineId);
+            Assert.Equal(new uint[] { (uint)(i + 1) }, applied.Where(a => a.Kind == RaceEventKind.RaceFlagChanged).Select(a => a.FlagId).ToArray());
+            Assert.True(tl[i].Timeline.ContinuityNotGuaranteed);
+            Assert.DoesNotContain(applied, a => a.GapReason == GapReason.SourceChanged && a.Kind == RaceEventKind.TelemetryGapDetected);
+            SinkRecorder.AssertSeqContinuous(applied, tl[i].LastSeq);
+        }
+        Assert.Equal(TimelineStatus.Closed, tl[0].Timeline.Status);
+        Assert.Equal(TimelineStatus.Closed, tl[1].Timeline.Status);
+        Assert.Equal(TimelineStatus.Active, tl[2].Timeline.Status);
+        Assert.DoesNotContain(sink.Changes, c => c.Change == TimelineChange.Resumed);
+    }
+
+    // ================================================================ return to a race (06 §14.5, DL-027, DL-028, DL-031)
+
+    [Fact]
+    public void A_then_B_then_A_without_restart_continues_A_with_a_SourceChanged_gap()
+    {
+        var sink = new SinkRecorder();
+        var router = new TimelineRouter(sink, Ids.Sequential());
+        var src = Drafts.Src(1);
+        router.Route(Drafts.Session(src, 1000, 5001));
+        router.Route(Drafts.Flag(src, 1010, 1));
+        router.Route(Drafts.Session(src, 200, 5002));
+        router.Route(Drafts.Flag(src, 210, 2));
+        router.Route(Drafts.Session(src, 1500, 5001)); // A again, its session time went on
+        router.Route(Drafts.Flag(src, 1510, 3));
+
+        var tl = router.Timelines;
+        Assert.Equal(2, tl.Length);
+        var a = sink.Of(tl[0].Timeline.TimelineId);
+        var b = sink.Of(tl[1].Timeline.TimelineId);
+        Assert.Equal(new uint[] { 1, 3 }, a.Where(x => x.Kind == RaceEventKind.RaceFlagChanged).Select(x => x.FlagId).ToArray());
+        Assert.Equal(new uint[] { 2 }, b.Where(x => x.Kind == RaceEventKind.RaceFlagChanged).Select(x => x.FlagId).ToArray());
+        Assert.Equal(new[] { RaceEventKind.RaceSessionStarted, RaceEventKind.RaceFlagChanged, RaceEventKind.RaceSessionEnded,
+                RaceEventKind.TelemetryGapDetected, RaceEventKind.RaceFlagChanged },
+            a.Select(x => x.Kind).ToArray());
+        Assert.Equal((GapReason.SourceChanged, 1010.0, 1500.0), (tl[0].Gaps[0].Reason, tl[0].Gaps[0].From, tl[0].Gaps[0].To));
+        Assert.Equal(TimelineStatus.Active, tl[0].Timeline.Status);
+        Assert.Equal(TimelineStatus.Closed, tl[1].Timeline.Status);
+        Assert.Same(tl[0], router.Primary);
+        SinkRecorder.AssertSeqContinuous(a, 5);
+        SinkRecorder.AssertSeqContinuous(b, tl[1].LastSeq);
+        Assert.DoesNotContain(sink.Changes, c => c.Change == TimelineChange.Adopted);
+    }
+
+    [Fact]
+    public void Live_then_playback_then_the_same_live_race_continues_through_the_generation_change()
+    {
+        var sink = new SinkRecorder();
+        var router = new TimelineRouter(sink, Ids.Sequential());
+        router.Route(Drafts.Session(Drafts.Src(1), 1000, 5001));
+        router.Route(Drafts.Flag(Drafts.Src(1), 1010, 1));
+        var playback = Drafts.Src(2, HistorySpace.FilePlayback);
+        router.Route(Drafts.Session(playback, 10, 5001)); // the same race played back: another space, never merged
+        router.Route(Drafts.Flag(playback, 20, 2));
+        router.Route(Drafts.Session(Drafts.Src(3), 1200, 5001));
+        router.Route(Drafts.Flag(Drafts.Src(3), 1210, 3));
+
+        var live = router.Timelines.Where(t => t.Timeline.Space == HistorySpace.Live).ToArray();
+        var a = Assert.Single(live);
+        Assert.Equal(3, a.Timeline.SourceGeneration);
+        var applied = sink.Of(a.Timeline.TimelineId);
+        Assert.Equal(new uint[] { 1, 3 }, applied.Where(x => x.Kind == RaceEventKind.RaceFlagChanged).Select(x => x.FlagId).ToArray());
+        Assert.Equal((GapReason.SourceChanged, 1010.0, 1200.0), (a.Gaps[^1].Reason, a.Gaps[^1].From, a.Gaps[^1].To));
+        var pb = router.Timelines.Single(t => t.Timeline.Space == HistorySpace.FilePlayback);
+        Assert.Equal(new uint[] { 2 }, sink.Of(pb.Timeline.TimelineId).Where(x => x.Kind == RaceEventKind.RaceFlagChanged).Select(x => x.FlagId).ToArray());
+        SinkRecorder.AssertSeqContinuous(applied, a.LastSeq);
+    }
+
+    [Theory]
+    [InlineData(5003, 2, 42, SessionKind.Race, 1500)]     // another SubSessionId, same track and time going on
+    [InlineData(5001, 3, 42, SessionKind.Race, 1500)]     // same SubSessionId, another SessionNum
+    [InlineData(5001, 2, 42, SessionKind.Qualify, 1500)]  // same SubSessionId and SessionNum, another session type
+    [InlineData(5001, 2, 43, SessionKind.Race, 1500)]     // another track
+    [InlineData(5001, 2, 42, SessionKind.Race, 900)]      // admin restart: the session time went back
+    public void Without_a_reliable_match_a_new_timeline_opens_and_the_old_one_is_not_changed(long sub, int sessionNum, int track, SessionKind kind, double t)
+    {
+        var sink = new SinkRecorder();
+        var router = new TimelineRouter(sink, Ids.Sequential());
+        var src = Drafts.Src(1);
+        router.Route(Drafts.Session(src, 1000, 5001));
+        router.Route(Drafts.Flag(src, 1010, 1));
+        router.Route(Drafts.Session(src, 200, 5002));    // A closed by another race
+        router.Route(Drafts.Flag(src, 210, 2));
+        var aBefore = router.Timelines[0];
+        router.Route(Drafts.Session(src, t, sub, sessionNum, track, kind));
+        router.Route(Drafts.Flag(src, t + 10, 3, sessionNum));
+
+        var tl = router.Timelines;
+        Assert.Equal(3, tl.Length);
+        Assert.Same(aBefore, tl[0]); // not changed at all
+        Assert.Equal(new uint[] { 1 }, sink.Of(tl[0].Timeline.TimelineId).Where(x => x.Kind == RaceEventKind.RaceFlagChanged).Select(x => x.FlagId).ToArray());
+        Assert.Equal(new uint[] { 3 }, sink.Of(tl[2].Timeline.TimelineId).Where(x => x.Kind == RaceEventKind.RaceFlagChanged).Select(x => x.FlagId).ToArray());
+        Assert.Empty(tl[2].Gaps);
+        Assert.DoesNotContain(sink.Changes, c => c.Change is TimelineChange.Resumed or TimelineChange.Adopted);
+    }
+
+    [Fact]
+    public void IsReliableMatch_needs_every_condition_of_06_14_5()
+    {
+        var a = new TimelineRouter(null, Ids.Sequential());
+        a.Route(Drafts.Session(Drafts.Src(1), 1000, 5001));
+        a.Route(Drafts.Flag(Drafts.Src(1), 1010, 1));
+        var saved = a.Primary!;
+        var start = new SessionStartedPayload { SubSessionId = 5001, TrackId = 42, Session = SessionKind.Race };
+        var key = RaceKey.LiveOnline(5001, 2);
+
+        Assert.True(TimelineRouter.IsReliableMatch(saved, key, in start, 1010));          // equal time is not going back
+        Assert.False(TimelineRouter.IsReliableMatch(saved, key, in start, 1009.5));       // time back
+        Assert.False(TimelineRouter.IsReliableMatch(saved, RaceKey.LiveOnline(5001, 3), in start, 2000));
+        Assert.False(TimelineRouter.IsReliableMatch(saved, RaceKey.LiveOnline(5002, 2), start with { SubSessionId = 5002 }, 2000));
+        Assert.False(TimelineRouter.IsReliableMatch(saved, key, start with { TrackId = 43 }, 2000));
+        Assert.False(TimelineRouter.IsReliableMatch(saved, key, start with { Session = SessionKind.Practice }, 2000));
+        Assert.False(TimelineRouter.IsReliableMatch(saved, RaceKey.LiveOffline(2, 42, 0, 1000), start with { SubSessionId = 0 }, 2000));
+        Assert.False(TimelineRouter.IsReliableMatch(saved, key, in start, double.NaN));
     }
 
     // ================================================================ restored timelines (06 §14.4, API for HIST-06)
@@ -515,6 +746,10 @@ public class TimelineRouterTests
     [Fact]
     public void User_close_ends_the_timeline_and_later_events_of_the_race_start_a_new_one()
     {
+        // DL-040 (06 §14.5, DL-027 (3)): converted from HIST-03, the name kept for traceability. Contradicted and changed:
+        // closing does not delete, and a race is not split in two — later events of the same race in the same generation
+        // continue the closed timeline after TelemetryGapDetected{SourceChanged} (before: a second timeline of the race).
+        // Kept: the close itself (Closed, a second close refused), Seq without holes, nothing of another race mixed in.
         var sink = new SinkRecorder();
         var router = new TimelineRouter(sink, Ids.Sequential());
         var src = Drafts.Src(1);
@@ -526,9 +761,43 @@ public class TimelineRouterTests
         Assert.Equal(TimelineStatus.Closed, router.Timelines[0].Timeline.Status);
 
         router.Route(Drafts.Flag(src, 120, 2));
-        Assert.Equal(2, router.Timelines.Length);
-        Assert.Equal(RaceKey.LiveOnline(5001, 2), router.Timelines[1].Timeline.RaceKey);
-        Assert.Equal(new uint[] { 1 }, sink.Of(first).Where(a => a.Kind == RaceEventKind.RaceFlagChanged).Select(a => a.FlagId).ToArray());
+        var tl = Assert.Single(router.Timelines);
+        Assert.Equal(first, tl.Timeline.TimelineId);
+        Assert.Equal(RaceKey.LiveOnline(5001, 2), tl.Timeline.RaceKey);
+        Assert.Equal(TimelineStatus.Active, tl.Timeline.Status);
+        var applied = sink.Of(first);
+        Assert.Equal(new uint[] { 1, 2 }, applied.Where(a => a.Kind == RaceEventKind.RaceFlagChanged).Select(a => a.FlagId).ToArray());
+        var gap = Assert.Single(tl.Gaps);
+        Assert.Equal((GapReason.SourceChanged, 110.0, 120.0), (gap.Reason, gap.From, gap.To));
+        Assert.Contains(sink.Changes, c => c.TimelineId == first && c.Change == TimelineChange.Resumed);
+        SinkRecorder.AssertSeqContinuous(applied, 4); // session, flag 1, SourceChanged gap, flag 2
+    }
+
+    [Fact]
+    public void A_user_closed_timeline_continues_when_its_race_starts_again_but_another_race_opens_its_own()
+    {
+        // 06 §14.5, DL-027 (3), DL-031 (а): after the user's close, the RaceSessionStarted of the same race (reliable match)
+        // continues the timeline; another race never does.
+        var sink = new SinkRecorder();
+        var router = new TimelineRouter(sink, Ids.Sequential());
+        var src = Drafts.Src(1);
+        router.Route(Drafts.Session(src, 100, 5001));
+        router.Route(Drafts.Flag(src, 110, 1));
+        var first = router.Primary!.Timeline.TimelineId;
+        router.CloseTimeline(first);
+        router.Route(Drafts.Session(src, 130, 5002));
+        router.Route(Drafts.Flag(src, 140, 2));
+        router.Route(Drafts.Session(src, 150, 5001));
+        router.Route(Drafts.Flag(src, 160, 3));
+
+        var tl = router.Timelines;
+        Assert.Equal(2, tl.Length);
+        Assert.Equal(new uint[] { 1, 3 }, sink.Of(first).Where(a => a.Kind == RaceEventKind.RaceFlagChanged).Select(a => a.FlagId).ToArray());
+        Assert.Equal(new uint[] { 2 }, sink.Of(tl[1].Timeline.TimelineId).Where(a => a.Kind == RaceEventKind.RaceFlagChanged).Select(a => a.FlagId).ToArray());
+        Assert.Equal((GapReason.SourceChanged, 110.0, 150.0), (tl[0].Gaps[^1].Reason, tl[0].Gaps[^1].From, tl[0].Gaps[^1].To));
+        Assert.Equal(TimelineStatus.Active, tl[0].Timeline.Status);
+        Assert.Equal(TimelineStatus.Closed, tl[1].Timeline.Status);
+        SinkRecorder.AssertSeqContinuous(sink.Of(first), tl[0].LastSeq);
     }
 
     [Fact]
@@ -698,11 +967,12 @@ internal static class Drafts
     public static RaceEventSource Src(long gen, HistorySpace space = HistorySpace.Live, ReplayMode replay = ReplayMode.NotReplay,
         int epoch = 0, int connection = 1) => new(gen, connection, epoch, space, replay);
 
-    public static RaceEventDraft Session(RaceEventSource src, double t, long subSessionId, int sessionNum = 2, int trackId = 42) =>
+    public static RaceEventDraft Session(RaceEventSource src, double t, long subSessionId, int sessionNum = 2, int trackId = 42,
+        SessionKind kind = SessionKind.Race) =>
         RaceEventDraft.Create(RaceEventKind.RaceSessionStarted, t, sessionNum, -1, -1, ValueOrigin.Observed, EventQuality.None,
             new SessionStartedPayload
             {
-                SubSessionId = subSessionId, TrackId = trackId, Session = SessionKind.Race, EndRule = RaceEndRule.Time, TimeTotalSeconds = 86400,
+                SubSessionId = subSessionId, TrackId = trackId, Session = kind, EndRule = RaceEndRule.Time, TimeTotalSeconds = 86400,
             },
             new SessionDescriptor { TrackName = "Synthetic Track" }, src);
 
