@@ -40,6 +40,32 @@ public sealed record StrategySettings
     public TimeSpan Tick { get; init; } = TimeSpan.FromSeconds(1);
 }
 
+/// <summary>Where E[S | type] of a future stop came from (07 §4.3, DL-067, DL-069).</summary>
+public enum ExpectedStationarySource : byte
+{
+    /// <summary>No green stop of the type in the entry or the class: E[S] and E[L_stop] unknown.</summary>
+    Unknown = 0,
+    /// <summary>The entry's own median of its typical stops of the type (≥ 2 of them).</summary>
+    Own = 1,
+    /// <summary>
+    /// The class median of the type: «по классу», not by this car. Its range is the σ̂ of the class stops of the type —
+    /// the spread between cars — and is not narrowed by the car's own stop.
+    /// </summary>
+    Class = 2,
+}
+
+/// <summary>
+/// E[S | type] of an entry's future stop as the pass used it (07 §4.3; DL-069: the origin is kept). <see cref="StopsOfType"/>
+/// is n_тип — the stops in the sample E[S] was taken from (own stops of the type with ≥ 2 of them, else the comparable
+/// stops of the type in the class); it caps the strength of E[L_stop]: 0 unknown, 1 at most weak, 2 at most medium.
+/// Stops of the other type are never counted.
+/// </summary>
+public readonly record struct ExpectedStationaryOrigin(bool DriverChange, ExpectedStationarySource Source, int StopsOfType,
+    double Median, double Sigma)
+{
+    public static ExpectedStationaryOrigin Unknown => new(false, ExpectedStationarySource.Unknown, 0, double.NaN, double.NaN);
+}
+
 /// <summary>Result of one strategy pass before alerts and explanations (05 §8).</summary>
 public sealed record StrategyComputation
 {
@@ -48,6 +74,12 @@ public sealed record StrategyComputation
     /// <summary>07 §4.4 verdicts by (entry, visit) for the stationary alerts.</summary>
     public IReadOnlyDictionary<(int Entry, int Visit), StationaryVerdict> Verdicts { get; init; } =
         new Dictionary<(int, int), StationaryVerdict>();
+    /// <summary>
+    /// E[S | type] of each competitor's future stop by EntryId (07 §4.3, DL-069): type, own or class median, n_тип, median
+    /// and σ̂. Internal state of the strategy model; the snapshot contract has no field for it (a CORE decision).
+    /// </summary>
+    public IReadOnlyDictionary<int, ExpectedStationaryOrigin> ExpectedStationary { get; init; } =
+        new Dictionary<int, ExpectedStationaryOrigin>();
     public double SessionTime { get; init; } = double.NaN;
     /// <summary>
     /// The next planned stop of the own car for 07 §5.1 (DL-044): K_next and its mark from the stop model
@@ -85,8 +117,15 @@ public delegate StrategyComputation StrategyCompute(RaceHistoryState history, Li
 /// from below: <see cref="NetPositionModel.WithUnknownUpperAge"/> — a range, never "0 stops"; unknown capacity → "?".</item>
 /// <item>E[S | type] of a future stop (07 §4.3, DL-067): the type is that of the entry's last comparable stop, else
 /// the prevailing type of the class (<see cref="PitAnomaly.FutureStopHasDriverChange"/>); stops with and without a
-/// driver change never mix. A driver change by itself neither drops a stop or a stint from the samples nor changes the
-/// stints, the stint capacity or the stops (07 §5.2, П6, П11 unchanged): it only chooses the stationary times.</item>
+/// driver change never mix. The strength of E[L_stop] is the lesser of the one by class visits
+/// (<see cref="PitLossModel.ExpectedStopLoss"/>) and the cap by n_тип, the stops in the sample of E[S | type]
+/// (<see cref="TypeSampleLimit"/>, DL-069); the origin of E[S] is kept in <see cref="StrategyComputation.ExpectedStationary"/>.</item>
+/// <item>Stints (07 §13 П6, П7, П10, П11; DL-069, DL-070 option A): a stop with a driver change closes a full stint
+/// only when <see cref="PitAnomaly.StintAnomalyTest"/> confirms it against comparable stops of the class (the stops
+/// with a driver change, itself included, with at least one other; else the stops without one) — the 30 s exemption
+/// of the 07 §4.4 verdict is not a proof of the end of a full fuel stint; otherwise it is a stop of unknown purpose (П7).
+/// Stops without a driver change keep their 07 §4.4 verdict. The one predicate serves every stint rule: the full
+/// stints and the half-median (П6, П10), unknown purpose and the ages (П7) and representativeness (П11 а, е).</item>
 /// <item>G: the live same-point gap; the class leader by progress has 0; when the live gap is unknown (e.g. out of the
 /// world) — (P_leader − P)·P̂_leader, an estimate (07 §3.1), with the car's freshness.</item>
 /// </list>
@@ -226,7 +265,7 @@ public static class StrategyCalculator
                 // 07 §4.3, DL-067: the type of the future stop and the entry's typical stops of that type only.
                 c.FutureDriverChange = PitAnomaly.FutureStopHasDriverChange(c.Entry, classEntries);
                 c.TypicalStops = PitAnomaly.TypicalStops(c.Entry, c.Verdicts, c.FutureDriverChange);
-                PrepareStints(c, history, live.SessionTime);
+                PrepareStints(c, history, live.SessionTime, classEntries);
                 var analysis = StopsModel.Analyze(RivalInput(c, cd, double.NaN, Array.Empty<double>(), Array.Empty<double>()), settings.Stops);
                 c.FullStints = analysis.FullStints;
                 cd.ClassFullStints.AddRange(analysis.FullStints);
@@ -249,6 +288,7 @@ public static class StrategyCalculator
         var inputs = new List<NetTimeInput>(cars.Count);
         var stopsOf = new Dictionary<int, StopsEstimate>();
         var lossOf = new Dictionary<int, RangeCell>();
+        var expected = new Dictionary<int, ExpectedStationaryOrigin>();
         var rhoOf = new Dictionary<int, RangeCell>();
         var ownPlannedStop = PlannedStop.None;
         double ownProgress = double.NaN;
@@ -270,7 +310,15 @@ public static class StrategyCalculator
                 // its future stop, with < 2 of them the class median of that type; the types never mix, and no stop of
                 // the type in the entry or the class leaves E[S] — and E[L_stop] — unknown.
                 var expS = PitLossModel.ExpectedStationary(c.TypicalStops, c.FutureDriverChange ? cd.SwapBaseline : cd.Baseline);
+                // DL-069: n_тип is the size of the sample E[S] came from (expS.Count: the own stops of the type or the class
+                // stops of the type — never the other type); it caps the strength by class visits.
+                expected[e.EntryId] = expS.IsKnown
+                    ? new ExpectedStationaryOrigin(c.FutureDriverChange,
+                        c.TypicalStops.Count >= PitLossModel.MinOwnStopsForExpected ? ExpectedStationarySource.Own : ExpectedStationarySource.Class,
+                        expS.Count, expS.Median, double.IsFinite(expS.Sigma) ? expS.Sigma : 0)
+                    : ExpectedStationaryOrigin.Unknown with { DriverChange = c.FutureDriverChange };
                 var loss = PitLossModel.ExpectedStopLoss(cd.Breakdowns, expS, c.Freshness);
+                if (loss.IsKnown) loss = loss with { Strength = NetPositionModel.Weakest(loss.Strength, TypeSampleLimit(expS.Count)) };
                 lossOf[e.EntryId] = loss;
 
                 // Stops (07 §5, MATH-01/MATH-08) from p_out while in the pit (П1)
@@ -366,8 +414,22 @@ public static class StrategyCalculator
         {
             Entries = entries.ToImmutableArray(), Verdicts = verdicts, SessionTime = live.SessionTime,
             OwnPlannedStop = ownPlannedStop, OwnProgress = ownProgress, OwnOnPitRoad = ownOnPitRoad,
+            ExpectedStationary = expected,
         };
     }
+
+    /// <summary>
+    /// Cap on the strength of E[L_stop] by n_тип, the stops in the sample of E[S | type] (07 §4.3, §9; decision of the
+    /// user DL-069): 0 — none (E[S] unknown); 1 — at most weak; 2 — at most medium; ≥ 3 — no cap (strong if the class
+    /// visits allow it). Only stops of the type of the future stop count.
+    /// </summary>
+    public static Strength TypeSampleLimit(int stopsOfType) => stopsOfType switch
+    {
+        <= 0 => Strength.None,
+        1 => Strength.Weak,
+        2 => Strength.Medium,
+        _ => Strength.Strong,
+    };
 
     // ------------------------------------------------------------------ inputs of one car
 
@@ -378,13 +440,14 @@ public static class StrategyCalculator
     /// <summary>
     /// Completed stints with the current pit counted once (07 §13 П1): the stint that the open visit ended is a
     /// normal-stop stint (a done stop, a refuel boundary), the age counts from p_out (0 while still in the pit).
-    /// Open-stint age, gaps in it (П11 з) and whether its start was observed (06 §14.4).
+    /// Open-stint age, gaps in it (П11 з) and whether its start was observed (06 §14.4). A stint end is anomalous by
+    /// <see cref="PitAnomaly.StintAnomalyTest"/> (П6 with DL-069): a stop with a driver change only closes a full stint
+    /// when comparable stops of the class confirm it.
     /// </summary>
-    private static void PrepareStints(Car c, RaceHistoryState h, double now)
+    private static void PrepareStints(Car c, RaceHistoryState h, double now, IReadOnlyList<EntryHistory> classEntries)
     {
         var e = c.Entry;
-        var verdicts = c.Verdicts;
-        var stints = StopsModel.CompletedStintsFrom(e, PitAnomaly.AnomalyTest(verdicts), out bool firstKnown, h.Gaps);
+        var stints = StopsModel.CompletedStintsFrom(e, PitAnomaly.StintAnomalyTest(e, c.Verdicts, classEntries), out bool firstKnown, h.Gaps);
         c.Stints = new List<CompletedStint>(stints);
         c.FirstStintStartKnown = firstKnown;
 
