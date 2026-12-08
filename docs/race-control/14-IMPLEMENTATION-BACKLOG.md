@@ -1433,7 +1433,7 @@ Race Control работает внутри ApexHUD: хост потоков, н�
 Сквозные проверки поправок A, C, D через симулятор и стенд QA-04.
 
 - **Входы:** [12 §4](12-TEST-PLAN.md), [06 §14](06-DATA-MODEL-AND-STORAGE.md), [05 §7.5](05-SYSTEM-ARCHITECTURE.md)
-- **Создаёт:** `tests/ApexHUD.Tests/RaceControl/Scenarios/PersistenceScenarioTests.cs`, `tests/ApexHUD.Tests/RaceControl/Scenarios/LossBoundaryScenarioTests.cs`
+- **Создаёт:** `tests/ApexHUD.Tests/RaceControl/Scenarios/PersistenceScenarioTests.cs`, `tests/ApexHUD.Tests/RaceControl/Scenarios/LossBoundaryScenarioTests.cs`, `tests/ApexHUD.Tests/RaceControl/Scenarios/UnknownDataNetPositionTests.cs`
 - **Меняет:** —
 - **Выходы:** —
 - **Тесты:** SC-24, SC-23 (сквозь конвейер), SC-25, SC-26, SC-27
@@ -1449,6 +1449,7 @@ Race Control работает внутри ApexHUD: хост потоков, н�
 - тесты, рекомендованные проверкой HIST-06 (DL-043): линия закрывается другой гонкой после ошибки записи, когда Incomplete ещё не на диске (отказ манифеста в момент сбоя, переполнение буфера) — манифест Incomplete, не Closed; линия с записанным TelemetryGapDetected, закрытая другой гонкой, — Closed (DL-030); A (поколение 1) → B (поколение 2, Live) → A (поколение 3) продолжает линию A с разрывом SourceChanged
 - доработка (DL-056, ветка rc/QA-11-f1): после слияния HIST-06-f4 и HIST-01-f4 сняты Skip находок F1, F2, F3 (SC24_restart_gap_starts_at_the_last_SessionTime_in_the_journal, SC25_laps_of_the_7_hour_gap_are_counted_as_Backfilled, SC26_laps_of_the_gap_are_counted_as_Backfilled, A_gen1_then_B_gen2_Live_then_A_gen3_continues_A_with_SourceChanged_first) без изменения тестов; стенд FeedSource вставляет живые ResultsPositions (RaceSimulator пишет пустую строку «ResultsPositions:», из-за которой условие вставки всегда ложно; DL-057) — это правка стенда, не ожиданий; по решению пользователя DL-058 проверка оставшихся остановок соперников SC-25 — Hi ≥ Lo и Lo ≥ 1 (вместо Hi > Lo); при Lo = Hi тест проверяет, что существующие признаки неполноты и оценки сохранены (без новых контрактов); проверки восстановления истории, разрыва и отсутствия выдуманных событий не ослабляются; ветка включает rc/HIST-01-f4 (F2), слияние которого остановил прежний Hi > Lo
 - доработка 2 (DL-059, ветка rc/QA-11-f2): проверки SC-25 не проходят впустую — тест утверждает, что при живых результатах сценария стратегия знает оставшиеся остановки всех соперников (без F2 их 0 из 5, и проверки DL-058 не выполнялись бы), и что участники, увиденные со старта, после LateJoin продолжения не получают PartialStart на уровне участника (05 §7.3, исключение HIST-01-f4); тест падает на GapReducer без F2; прочие проверки не меняются
+- доработка 3 (DL-065, DL-066, rc/QA-11-f3): AC-M-23 — парный сценарий UnknownDataNetPositionTests (полные факты и 7 ч отсутствия), метаморфические отношения 07 П5, П7, 06 §14.4, DL-058 и отрицательный контроль; в SC-25 — утверждения диапазона и силы оценки
 
 ### Волна M7 — Отчёт MVP
 
@@ -1502,6 +1503,7 @@ REPORT_PHASE3.md: статус каждого AC-M и AC-UX с доказате�
 - в намеренно развёрнутом графике скрытие других панелей допустимо (DL-065)
 - полосы прокрутки окна Race Control в тёмной теме, без изменения оверлеев и Hub фазы 2
 - без переделки дизайна, без новых пакетов, P/Invoke и изменения математики
+- итоги (DL-066): STA-тесты на каждый пункт, признак UX-01 харнесса не применяется к развёрнутому графику; плитка топлива при оставшихся остановках показывает нейтральное «—», пока снимок стратегии не несёт K_next (UI-04-f1)
 
 ### Волна M8 — Приёмка MVP
 
