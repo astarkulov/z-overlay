@@ -978,7 +978,7 @@
                     <Grid>
                         <TextBlock x:Name="FooterHintText" Text="iRacing: Borderless Windowed"
                                    FontSize="11" Foreground="#FF6C6C75" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Margin="0,0,120,0" />
-                        <TextBlock x:Name="FooterVersionText" Text="ApexHUD 1.4.0" FontFamily="{StaticResource HudMonoFont}" FontSize="10.5" Foreground="#FF56565E" HorizontalAlignment="Right" VerticalAlignment="Center" />
+                        <TextBlock x:Name="FooterVersionText" Text="ApexHUD 1.5.0" FontFamily="{StaticResource HudMonoFont}" FontSize="10.5" Foreground="#FF56565E" HorizontalAlignment="Right" VerticalAlignment="Center" />
                     </Grid>
                 </Border>
             </Grid>
