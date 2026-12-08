@@ -120,8 +120,9 @@ public delegate StrategyComputation StrategyCompute(RaceHistoryState history, Li
 /// driver change never mix. The strength of E[L_stop] is the lesser of the one by class visits
 /// (<see cref="PitLossModel.ExpectedStopLoss"/>) and the cap by n_тип, the stops in the sample of E[S | type]
 /// (<see cref="TypeSampleLimit"/>, DL-069); the origin of E[S] is kept in <see cref="StrategyComputation.ExpectedStationary"/>.</item>
-/// <item>Stints (07 §13 П6, П7, П10, П11; DL-069): a stop with a driver change closes a full stint only when
-/// <see cref="PitAnomaly.StintAnomalyTest"/> confirms it against comparable stops of the class — the 30 s exemption
+/// <item>Stints (07 §13 П6, П7, П10, П11; DL-069, DL-070 option A): a stop with a driver change closes a full stint
+/// only when <see cref="PitAnomaly.StintAnomalyTest"/> confirms it against comparable stops of the class (the stops
+/// with a driver change, itself included, with at least one other; else the stops without one) — the 30 s exemption
 /// of the 07 §4.4 verdict is not a proof of the end of a full fuel stint; otherwise it is a stop of unknown purpose (П7).
 /// Stops without a driver change keep their 07 §4.4 verdict. The one predicate serves every stint rule: the full
 /// stints and the half-median (П6, П10), unknown purpose and the ages (П7) and representativeness (П11 а, е).</item>

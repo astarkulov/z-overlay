@@ -75,10 +75,13 @@ public readonly record struct StationaryVerdict
 
 /// <summary>
 /// Result of the 07 §13 П6 check of a completed stop with a driver change for the stint rules П6, П7, П10, П11
-/// (decision of the user DL-069): the stop against the other comparable stops with a driver change in the class, else
-/// against the class stops without one, always without the stop itself; threshold max(5 s, 3·σ̂) in both directions.
-/// Not <see cref="Confirmed"/> — outside the threshold, no base, or no known S — the stop counts for those rules as a
-/// stop of unknown purpose (П7). Never used for the 07 §4.4 verdict or the alert.
+/// (decisions of the user DL-069, DL-070 option A): the stop against the comparable stops with a driver change in the
+/// class — the stop itself included when it is comparable, the same method as the class base of 07 §4.4 for stops
+/// without one — when at least one other such stop exists; else against the class stops without a driver change (the
+/// samples never mix); threshold max(5 s, 3·σ̂) in both directions. Not <see cref="Confirmed"/> — outside the threshold,
+/// no base, or no known S — the stop counts for those rules as a stop of unknown purpose (П7). Never used for the 07
+/// §4.4 verdict or the alert. With two stops in the base an anomaly cannot be found (the threshold is always larger
+/// than the deviation) — the small-sample limit accepted by the user (07 П6, DL-070); confirmed proves no full refuel.
 /// </summary>
 public readonly record struct DriverChangeStopCheck
 {
@@ -94,7 +97,10 @@ public readonly record struct DriverChangeStopCheck
     public double Threshold { get; init; } = double.NaN;
     /// <summary>S − reference, s (signed).</summary>
     public double Deviation { get; init; } = double.NaN;
-    /// <summary>Stops in the base (the stop itself never is one).</summary>
+    /// <summary>
+    /// Stops in the base: with a driver change, the stop itself included when it is green (07 П6, DL-070); without a
+    /// driver change (the fallback), never the stop itself.
+    /// </summary>
     public int BaseCount { get; init; }
     /// <summary>No other comparable stop with a driver change in the class: the base is the class stops without one.</summary>
     public bool BaseWithoutDriverChange { get; init; }
@@ -268,7 +274,7 @@ public static class PitAnomaly
 
     /// <summary>
     /// The stint-end test of 07 §13 П6, П7, П10, П11 as a predicate for <see cref="StopsModel.CompletedStintsFrom"/>
-    /// (decision of the user DL-069). A completed <c>Stop</c> with a driver change (<see cref="HasDriverChange"/>) is
+    /// (decisions of the user DL-069, DL-070). A completed <c>Stop</c> with a driver change (<see cref="HasDriverChange"/>) is
     /// anomalous unless <see cref="CheckDriverChangeStop"/> confirms it against comparable stops of the class — whatever
     /// its length: the 30 s exemption of the verdict (07 §12) proves no end of a full fuel stint, and the length of a
     /// stop by itself proves no refuel. Every other visit — a stop without a driver change, an open visit (П1) — is
@@ -289,12 +295,14 @@ public static class PitAnomaly
     }
 
     /// <summary>
-    /// 07 §13 П6 (DL-069) for one completed stop with a driver change of entry <paramref name="entryId"/>: the base is
-    /// the median and σ̂ (07 §1) of the other comparable stops with a driver change in the class — green completed
-    /// <c>Stop</c>s with a known S of the other entries and of the other visits of this entry (<see cref="IsComparableStop"/>,
-    /// not under caution), never the stop itself; with none, the class stops without a driver change (also without the
-    /// stop itself). Threshold max(<see cref="ClassFloorSeconds"/>, <see cref="Sigmas"/>·σ̂) in both directions; within it
-    /// — confirmed. No base, or no known S of the stop — not confirmed.
+    /// 07 §13 П6 (DL-069, DL-070 option A) for one completed stop with a driver change of entry <paramref name="entryId"/>:
+    /// the base is the median and σ̂ (07 §1) of the comparable stops with a driver change in the class — green completed
+    /// <c>Stop</c>s with a known S (<see cref="IsComparableStop"/>, not under caution) of every entry, the stop itself
+    /// included when it is one of them: the same method as the class base of 07 §4.4 (<see cref="ClassBaseline"/>) for
+    /// stops without a driver change. That base counts only with at least one other such stop; otherwise the base is the
+    /// class stops without a driver change (the stop, having a change, is never in it). A stop under caution is checked
+    /// against the green bases and is never in a base. Threshold max(<see cref="ClassFloorSeconds"/>,
+    /// <see cref="Sigmas"/>·σ̂) in both directions; within it — confirmed. No base, or no known S of the stop — not confirmed.
     /// </summary>
     public static DriverChangeStopCheck CheckDriverChangeStop(int entryId, PitVisit visit, IEnumerable<EntryHistory> classEntries)
     {
@@ -302,14 +310,16 @@ public static class PitAnomaly
         if (!IsComparableStop(visit)) return check;
         var with = new List<double>();
         var without = new List<double>();
+        int others = 0;   // comparable green stops with a driver change other than this one
         foreach (var other in classEntries)
             foreach (var v in other.Visits)
             {
                 if (!IsComparableStop(v) || v.UnderCaution) continue;
-                if (other.EntryId == entryId && v.VisitNumber == visit.VisitNumber) continue;   // without the stop itself
-                (HasDriverChange(v) ? with : without).Add(v.StationarySeconds);
+                if (!HasDriverChange(v)) { without.Add(v.StationarySeconds); continue; }
+                with.Add(v.StationarySeconds);   // the stop itself included (DL-070), when green
+                if (!(other.EntryId == entryId && v.VisitNumber == visit.VisitNumber)) others++;
             }
-        bool fallback = with.Count == 0;
+        bool fallback = others == 0;
         var b = Baseline(fallback ? without : with);
         check = check with { BaseWithoutDriverChange = fallback, BaseCount = b.Count };
         if (!b.IsKnown) return check;
