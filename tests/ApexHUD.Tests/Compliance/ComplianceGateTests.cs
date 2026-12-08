@@ -10,7 +10,7 @@ using ApexHUD.Core.Updates;
 namespace ApexHUD.Tests.Compliance;
 
 /// <summary>
-/// Compliance gate C-01…C-05, C-07…C-10 (02 §7.1; C-06 comes with the Race Control window, COMP-02M). Every test first
+/// Compliance gate C-01…C-05, C-07…C-10 (02 §7.1; C-06 is in <see cref="RaceControlWindowGateTests"/>, COMP-02M). Every test first
 /// feeds its check a seeded violation and requires it to be caught (negative example), then runs it on the real code
 /// and requires no finding. A green gate only means the known forbidden mechanisms are absent (02 §7.3): it is not
 /// proof of compliance with iRacing's rules. Never weaken a check to make it pass; a new allowlist entry needs the
@@ -291,15 +291,55 @@ public sealed class ComplianceGateTests
             "C-04", "SDK event opened through EventWaitHandle");
         AssertCaught(ForbiddenApis.CheckSdkReadOnly(Snippet("static void M(string name) { var e = EventWaitHandle.OpenExisting(name); e.Set(); }")),
             "C-04", "name not resolvable");
-        // ApexHUD's own single-instance event and FileMode.CreateNew (own files) are not SDK access
+        // COMP-02M: the constructor with a name opens an existing event with EVENT_ALL_ACCESS — explicit, qualified and
+        // target-typed forms, a literal and a const name; a name the scanner cannot resolve is a finding too
+        AssertCaught(ForbiddenApis.CheckSdkReadOnly(Snippet("static void M() { var e = new EventWaitHandle(false, EventResetMode.AutoReset, \"Local\\\\IRSDKDataValidEvent\"); e.Set(); }")),
+            "C-04", "SDK event opened through the EventWaitHandle constructor");
+        AssertCaught(ForbiddenApis.CheckSdkReadOnly(Snippet("private const string Ev = \"Local\\\\IRSDKDataValidEvent\";\nstatic void M() { var e = new System.Threading.EventWaitHandle(false, EventResetMode.ManualReset, Ev, out bool created); }")),
+            "C-04", "SDK event opened through the EventWaitHandle constructor");
+        AssertCaught(ForbiddenApis.CheckSdkReadOnly(Snippet("private const string Ev = \"Local\\\\IRSDKDataValidEvent\";\nprivate static EventWaitHandle? _e;\nstatic void M() { EventWaitHandle? e = new(false, EventResetMode.AutoReset, Ev); }")),
+            "C-04", "SDK event opened through the EventWaitHandle constructor");
+        AssertCaught(ForbiddenApis.CheckSdkReadOnly(Snippet("static void M() { var e = new EventWaitHandle(false, EventResetMode.AutoReset, IRacingSdkReader.DataValidEventName); }")),
+            "C-04", "name not resolvable");
+        // An SDK object name anywhere but the single reader is a second way into the SDK objects
+        AssertCaught(ForbiddenApis.CheckSdkReadOnly(Snippet("private const string Map = \"Local\\\\IRSDKMemMapFileName\";", "Core/RaceControl/Sample.cs")),
+            "C-04", "SDK object name outside the SDK reader");
+        AssertCaught(ForbiddenApis.CheckSdkReadOnly(Snippet("private const string Ev = \"Local\\\\irsdkDataValidEvent\";", "Core/RaceControl/Sample.cs")),
+            "C-04", "SDK object name outside the SDK reader");
+        AssertNone(ForbiddenApis.CheckSdkReadOnly(Snippet("private const string Map = \"Local\\\\IRSDKMemMapFileName\";", "Core/Telemetry/IRacingSdkReader.cs")));
+        AssertNone(ForbiddenApis.CheckSdkReadOnly(Snippet("private const string Label = \"Протокол irsdk\";", "Core/Diagnostics/Sample.cs")));
+        // ApexHUD's own single-instance event, an unnamed event and FileMode.CreateNew (own files) are not SDK access
         AssertNone(ForbiddenApis.CheckSdkReadOnly(Snippet("private const string Own = \"Local\\\\ApexHUD_Sample_Event\";\nstatic void M() { EventWaitHandle.OpenExisting(Own).Set(); }")));
+        AssertNone(ForbiddenApis.CheckSdkReadOnly(Snippet("private const string Own = \"Local\\\\ApexHUD_Sample_Event\";\nstatic void M() { var e = new EventWaitHandle(false, EventResetMode.AutoReset, Own); }")));
+        AssertNone(ForbiddenApis.CheckSdkReadOnly(Snippet("static void M() { var e = new EventWaitHandle(false, EventResetMode.AutoReset); EventWaitHandle f = new(true, EventResetMode.ManualReset); }")));
         AssertNone(ForbiddenApis.CheckSdkReadOnly(Snippet("static void M() { using var fs = new FileStream(p, FileMode.CreateNew, FileAccess.Write); }")));
 
         // Not vacuous: the real SDK calls are found and pass
         SourceFile sdk = SourceScanner.Source("Core/Telemetry/Sdk/SharedMemory.cs");
         Assert.NotEmpty(SourceScanner.FindCalls(sdk, new Regex(@"\bMemoryMappedFile\s*\.\s*OpenExisting\b")));
         Assert.NotEmpty(SourceScanner.FindCalls(sdk, new Regex(@"\bOpenEvent\b")));
+        // COMP-02M, not vacuous: App's named single-instance events are found by the constructor rule (and pass), the SDK
+        // names are found in the reader (and pass there only)
+        Assert.Equal(2, SourceScanner.FindCalls(SourceScanner.Source("App.xaml.cs"), new Regex(@"\bnew\s+EventWaitHandle\b")).Count(c => c.Args.Count >= 3));
+        Assert.Contains("IRSDKDataValidEvent", SourceScanner.Source("Core/Telemetry/IRacingSdkReader.cs").Code);
         AssertNone(SourceScanner.AppSources.SelectMany(ForbiddenApis.CheckSdkReadOnly));
+    }
+
+    [Fact]
+    public void C04_named_events_through_EventWaitHandle_only_in_App_single_instance_logic()
+    {
+        // COMP-02M, IL backstop: a constructor with a name, OpenExisting and TryOpenExisting outside ApexHUD.App
+        var caught = ForbiddenApis.CheckNamedEvents(SampleIl()).ToList();
+        AssertCaught(caught, "C-04", "named EventWaitHandle (.ctor)");
+        AssertCaught(caught, "C-04", "named EventWaitHandle (OpenExisting)");
+        AssertCaught(caught, "C-04", "named EventWaitHandle (TryOpenExisting)");
+        // The unnamed constructor in the samples is not a finding
+        Assert.DoesNotContain(caught, f => f.Where == SampleType + ".CreatesAnUnnamedEvent");
+
+        // Not vacuous: App's named events are seen in ApexHUD.dll
+        Assert.Contains(AppIl.Value, u => u.CallerType == "ApexHUD.App" && u.Callee is ConstructorInfo c
+                                          && c.DeclaringType == typeof(EventWaitHandle) && c.GetParameters().Any(p => p.ParameterType == typeof(string)));
+        AssertNone(ForbiddenApis.CheckNamedEvents(AppIl.Value));
     }
 
     [Fact]
@@ -425,6 +465,30 @@ public sealed class ComplianceGateTests
         AssertCaught(ForbiddenApis.CheckInstaller(ok + "[UninstallDelete]\nType: filesandordirs; Name: \"{userappdata}\\ApexHUD\"\n"), "C-10", "uninstall deletes more");
         AssertCaught(ForbiddenApis.CheckInstaller(ok + "[InstallDelete]\nType: files; Name: \"{app}\\*.dll\"\n"), "C-10", "install-time delete");
 
+        // COMP-02M: the [Code] section (Pascal Script) is parsed too: registry writes and deletes, file deletes and process
+        // starts there are findings, wherever they sit in a line; a "//" comment is not code
+        const string codeHead = "[Code]\nprocedure CurStepChanged(CurStep: TSetupStep);\nbegin\n  if CurStep = ssPostInstall then\n  begin\n";
+        const string codeTail = "  end;\nend;\n";
+        AssertCaught(ForbiddenApis.CheckInstaller(ok + codeHead + "    RegWriteStringValue(HKCU, 'Software\\iRacing', 'x', 'y');\n" + codeTail),
+            "C-10", "[Code] calls RegWriteStringValue");
+        AssertCaught(ForbiddenApis.CheckInstaller(ok + codeHead + "    if not RegWriteDWordValue(HKLM, 'Software\\ApexHUD', 'v', 1) then Log('x');\n" + codeTail),
+            "C-10", "[Code] calls RegWriteDWordValue");
+        AssertCaught(ForbiddenApis.CheckInstaller(ok + codeHead + "    RegWriteBinaryValue(HKCU, 'Software\\ApexHUD', 'b', '');\n" + codeTail),
+            "C-10", "[Code] calls RegWriteBinaryValue");
+        AssertCaught(ForbiddenApis.CheckInstaller(ok + codeHead + "    RegDeleteValue(HKCU, 'Software\\Microsoft\\Windows\\CurrentVersion\\Run', 'Other');\n" + codeTail),
+            "C-10", "[Code] calls RegDeleteValue");
+        AssertCaught(ForbiddenApis.CheckInstaller(ok + codeHead + "    DelTree(ExpandConstant('{localappdata}\\Other'), True, True, True);\n" + codeTail),
+            "C-10", "[Code] calls DelTree");
+        AssertCaught(ForbiddenApis.CheckInstaller(ok + codeHead + "    Exec('cmd.exe', '/c x', '', SW_HIDE, ewWaitUntilTerminated, R);\n" + codeTail),
+            "C-10", "[Code] calls Exec");
+        AssertCaught(ForbiddenApis.CheckInstaller(ok + codeHead + "    SaveStringToFile(ExpandConstant('{userdocs}\\iRacing\\app.ini'), 'x', True);\n" + codeTail),
+            "C-10", "iRacing path");
+        AssertCaught(ForbiddenApis.CheckInstaller(ok + codeHead + "    SaveStringToFile(ExpandConstant('{userdocs}\\iRacing\\app.ini'), 'x', True);\n" + codeTail),
+            "C-10", "[Code] calls SaveStringToFile");
+        // A [Code] that only reads and a comment that names a write are not findings; a later section is parsed as before
+        AssertNone(ForbiddenApis.CheckInstaller(ok + codeHead + "    // RegWriteStringValue is not used here\n    if RegValueExists(HKCU, 'Software\\ApexHUD', 'x') then Log('x');\n" + codeTail));
+        AssertCaught(ForbiddenApis.CheckInstaller(ok + codeHead + codeTail + "[InstallDelete]\nType: files; Name: \"{app}\\*.dll\"\n"), "C-10", "install-time delete");
+
         string iss = File.ReadAllText(Path.Combine(SourceScanner.RepoRoot, "installer", "Z-Overlay.iss"));
         Assert.Contains("[Registry]", iss);
         AssertNone(ForbiddenApis.CheckInstaller(iss));
@@ -449,5 +513,9 @@ public sealed class ComplianceGateTests
         public static IntPtr ReadsAProcessHandle(Process p) => p.Handle;
         public static void EndsAProcess(Process p) => p.Kill();
         public static Func<ProcessStartInfo, Process?> StartsAProcess() => Process.Start;
+        public static EventWaitHandle OpensANamedEvent() => new(false, EventResetMode.AutoReset, "Local\\Sample_Event");
+        public static EventWaitHandle OpensAnExistingEvent() => EventWaitHandle.OpenExisting("Local\\Sample_Event");
+        public static bool TriesAnExistingEvent() => EventWaitHandle.TryOpenExisting("Local\\Sample_Event", out _);
+        public static EventWaitHandle CreatesAnUnnamedEvent() => new(false, EventResetMode.ManualReset);
     }
 }

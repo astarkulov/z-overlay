@@ -17,6 +17,10 @@ public sealed class ComplianceTextTests
     // "no guarantee" are disclaimers, not claims.
     private const string NotNegated = @"(?<!(?:\bне|\bни|\bнет|\bбез|\bnot|\bno|\bnever|\bnor|\bwithout|n't)\s+(?:\w+\s+)?)\b";
     private const string Gap = @"(?:\S+\s+){0,2}?";
+    // COMP-02M: no negation anywhere earlier in the same sentence (up to 60 characters back) — "there is no guarantee that
+    // your account is safe", "нет гарантии, что аккаунт в безопасности" are disclaimers.
+    private const string EnSentenceNotNegated = @"(?<!(?:\b(?:no|not|never|nor|without|cannot)\b|n't)[^.!?;]{0,60})\b";
+    private const string RuSentenceNotNegated = @"(?<!(?:\b(?:не|ни|нет|без|нельзя)\b)[^.!?;]{0,60})\b";
 
     private static readonly Regex[] ForbiddenClaims =
     [
@@ -34,12 +38,19 @@ public sealed class ComplianceTextTests
         Claim($@"{NotNegated}(?:защит|защищ)\w*\s+{Gap}от\s+(?:\S+\s+)?(?:бан|блокировк)"),
         Claim($@"{NotNegated}безопас\w*\s+(?:\S+\s+)?для\s+(?:\S+\s+)?аккаунт"),
         Claim(@"(?:\bполностью|\bабсолютно|100\s*%)\s+безопас"),
+        // RU (COMP-02M): «ApexHUD безопасен» — the short form is a predicate, so it is a claim on its own;
+        // «безопасно использовать»; «аккаунт в безопасности»
+        Claim($@"{NotNegated}безопас(?:ен|на|ны)\b"),
+        Claim($@"{NotNegated}безопасно\s+(?:\S+\s+)?(?:использовать|пользоваться|запускать|применять)"),
+        Claim($@"{RuSentenceNotNegated}аккаунт\w*\s+(?:\S+\s+){{0,2}}?в\s+(?:полной\s+)?безопасности"),
         // EN: approval, permission, official status
         Claim($@"{NotNegated}(?:approved|endorsed|sanctioned|certified|authori[sz]ed|whitelisted|allowed|permitted)\s+by\s+iracing"),
         Claim(@"\biracing[- ](?:approved|endorsed|sanctioned|certified|compliant)"),
         Claim($@"iracing\s+{Gap}{NotNegated}(?:approves|approved|endorses|endorsed|allows|permits|sanctions|sanctioned|certified)\b"),
         Claim($@"{NotNegated}officially\s+(?:\S+\s+)?(?:approved|supported|endorsed|sanctioned|licensed|allowed)"),
         Claim($@"{NotNegated}official\s+(?:iracing\s+)?(?:app|application|partner|tool)\b"),
+        // EN (COMP-02M): «approved for use in iRacing», «allowed in official races»
+        Claim($@"{NotNegated}(?:approved|endorsed|sanctioned|certified|authori[sz]ed|whitelisted|allowed|permitted|legal)\s+(?:for\s+(?:use\s+)?)?(?:in|with|on|for)\s+(?:\S+\s+)?(?:iracing|official\s+(?:races?|events?|series|competitions?))"),
         // EN: ban, account safety, no risk
         Claim(@"\bban[- ]?(?:proof|safe|free)\b"),
         Claim($@"{NotNegated}(?:no|zero|without)\s+(?:\S+\s+)?risk\b"),
@@ -48,6 +59,9 @@ public sealed class ComplianceTextTests
         Claim($@"{NotNegated}(?:protect|protects|protected|protection)\s+{Gap}(?:from|against)\s+(?:\S+\s+)?ban"),
         Claim($@"{NotNegated}(?:100\s*%|completely|totally|fully|perfectly)\s+safe"),
         Claim($@"{NotNegated}safe\s+(?:for|to\s+use\s+with)\s+(?:\S+\s+)?(?:account|iracing)"),
+        // EN (COMP-02M): «your account is safe», «ApexHUD is safe»
+        Claim($@"{EnSentenceNotNegated}accounts?\s+(?:is|are|stays|stay|remains|remain|will\s+(?:be|stay|remain))\s+(?:(?!not\b|never\b)\S+\s+)?safe\b"),
+        Claim($@"{EnSentenceNotNegated}(?:apexhud|the\s+app|this\s+app|the\s+overlay|this\s+overlay)\s+is\s+(?:(?!not\b|never\b)\S+\s+)?safe\b"),
     ];
 
     private static Regex Claim(string pattern) =>
@@ -134,6 +148,20 @@ public sealed class ComplianceTextTests
     [InlineData("It protects you from a ban.")]
     [InlineData("100% safe.")]
     [InlineData("Completely safe to use with iRacing.")]
+    // COMP-02M (remark of the COMP-03 review): the short forms and the account / "for use in" forms
+    [InlineData("ApexHUD безопасен.")]
+    [InlineData("Программа безопасна.")]
+    [InlineData("Приложение безопасно использовать в гонках.")]
+    [InlineData("Ваш аккаунт в безопасности.")]
+    [InlineData("С ApexHUD ваш аккаунт iRacing в полной безопасности.")]
+    [InlineData("Your account is safe.")]
+    [InlineData("Your iRacing account will remain safe.")]
+    [InlineData("Accounts stay perfectly safe.")]
+    [InlineData("ApexHUD is safe.")]
+    [InlineData("ApexHUD is approved for use in iRacing.")]
+    [InlineData("Approved for iRacing.")]
+    [InlineData("Allowed in official iRacing races.")]
+    [InlineData("Permitted in official races.")]
     public void Detector_catches_approval_and_ban_claims(string claim)
     {
         Assert.NotEmpty(FindClaims(claim));
@@ -154,6 +182,17 @@ public sealed class ComplianceTextTests
     [InlineData("There is no guarantee that your account is safe.")]
     [InlineData("It is not safe to assume your account is protected.")]
     [InlineData("Use ApexHUD at your own risk.")]
+    // COMP-02M: negated forms of the new patterns, and words that only look alike
+    [InlineData("ApexHUD не безопасен по определению: риск остаётся.")]
+    [InlineData("Нет гарантии, что ваш аккаунт в безопасности.")]
+    [InlineData("Никто не обещает, что аккаунт будет в безопасности.")]
+    [InlineData("We cannot promise that your account is safe.")]
+    [InlineData("No one can say that your account is safe.")]
+    [InlineData("ApexHUD has not been approved for use in iRacing.")]
+    [InlineData("ApexHUD is not approved for use in official races.")]
+    [InlineData("Your account is not safe from a review by iRacing.")]
+    [InlineData("Безопасность Rating, Safety Rating, iRating и SOF.")]
+    [InlineData("Безопасные обновления: подпись проверяется.")]
     public void Detector_passes_disclaimers(string disclaimer)
     {
         Assert.Empty(FindClaims(disclaimer));
