@@ -1266,6 +1266,422 @@ public class FutureStopTypeTests
 }
 
 /// <summary>
+/// MATH-02-f4 (decision of the user DL-069, 07 §13 П6 refinement, §4.3, §9). Two fixes:
+/// <list type="number">
+/// <item>The 07 §12 rule "a stop with a driver change of at least 30 s is not an anomaly" stays for the 07 §4.4 verdict
+/// and the alert, but proves no end of a full fuel stint. For the stint rules (П6, П7, П10, П11) a stop with a driver
+/// change is compared with the other comparable stops with a driver change in the class (green completed Stops with a
+/// known S, of other cars and other visits of the same car, never the stop itself), else with the class stops without a
+/// change (also without itself); threshold max(5 s, 3·σ̂) both ways; over it, or no base — not confirmed: it does not
+/// close a full stint and the next stint is not representative (П7, П11 а, е).</item>
+/// <item>The strength of E[L_stop] is the lesser of the one by class visits and the cap by n_тип — the stops in the
+/// sample E[S | type] came from (own of the type with ≥ 2, else the class stops of the type): 0 unknown, 1 at most weak,
+/// 2 at most medium, ≥ 3 strong allowed. Stops of the other type never count. The origin of E[S] (own / class) is kept
+/// in the strategy model.</item>
+/// </list>
+/// Fixture: <see cref="FutureStopTypeTests.Car"/> (оракул б, as SC-01): E[L_stop] = 7.2 + E[S] with the range E[S] ± σ̂.
+/// Medians and σ̂ = 1.4826·MAD are hand arithmetic in the comments, checked by an independent script (not the code
+/// under test); thresholds and stint lists follow from 07 П6, П7, П11 by hand. Everything is synthetic.
+/// </summary>
+public class DriverChangeStintTests
+{
+    private const double Sigma1 = 1.4826;     // 1.4826·1
+    private const double Sigma05 = 0.7413;    // 1.4826·0.5
+    private const double Sigma2 = 2.9652;     // 1.4826·2
+    private const double Sigma25 = 3.7065;    // 1.4826·2.5
+
+    private static FutureStopTypeTests.StopSpec S(int lap, double s, bool swap, bool caution = false) => new(lap, s, swap, caution);
+    private static FutureStopTypeTests.StopSpec[] Stops(params FutureStopTypeTests.StopSpec[] s) => s;
+    private static EntryHistory Car(int id, int laps, params FutureStopTypeTests.StopSpec[] stops) =>
+        FutureStopTypeTests.Car(id, Fx.OwnClass, laps, stops);
+
+    /// <summary>A Green laps race at <paramref name="now"/>: entry i on track at <paramref name="progress"/>[i], 30 laps left.</summary>
+    private static LiveRaceSample Live(double now, params (int Id, double Progress, double Gap)[] cars) =>
+        Fx.Live(now, cars.Select(c => (Fx.SlotOf(c.Id), Fx.Car() with { Progress = c.Progress, GapToClassLeader = c.Gap, LastLapTime = 100 })).ToArray()) with
+        {
+            EndRule = RaceEndRule.Laps,
+            LapsRemaining = ValueCell.Known(30, ValueOrigin.Measured, Freshness.Fresh),
+        };
+
+    private static void AssertRange(RangeCell cell, double lo, double mid, double hi, int digits = 6)
+    {
+        Assert.True(cell.IsKnown, "unknown");
+        Assert.Equal(lo, cell.Lo, digits);
+        Assert.Equal(mid, cell.Mid, digits);
+        Assert.Equal(hi, cell.Hi, digits);
+    }
+
+    private static IReadOnlyList<CompletedStint> StintsOf(RaceHistoryState h, int id)
+    {
+        var e = h.Entries[id];
+        var verdicts = PitAnomaly.Classify(e, PitAnomaly.ClassBaseline(h.Entries, driverChange: false));
+        return StopsModel.CompletedStintsFrom(e, PitAnomaly.StintAnomalyTest(e, verdicts, h.Entries), out _);
+    }
+
+    private static void AssertCheck(DriverChangeStopCheck c, double reference, double sigma, double threshold, double deviation,
+        int baseCount, bool withoutChange, bool confirmed)
+    {
+        Assert.Equal(reference, c.Reference, 6);
+        Assert.Equal(sigma, c.Sigma, 6);
+        Assert.Equal(threshold, c.Threshold, 6);
+        Assert.Equal(deviation, c.Deviation, 6);
+        Assert.Equal(baseCount, c.BaseCount);
+        Assert.Equal(withoutChange, c.BaseWithoutDriverChange);
+        Assert.Equal(confirmed, c.Confirmed);
+    }
+
+    // ================================================================== (а) the user's example
+
+    /// <summary>
+    /// The user's example (DL-069): a team class where the stops with a driver change take ≈ 60 s; A hands over in 35 s
+    /// without a refuel (the service of a rival is never seen, 07 §4.1). 34 laps done, stops (lap: S, all with a change):
+    /// A 10: 60, 15: 35, 20: 60, 30: 60; B 10: 60, 20: 61, 30: 59; C 10: 59, 20: 60, 30: 61.
+    /// <para>07 §4.4 verdict of A #2: a change with S = 35 ≥ 30 s — exempt (07 §12): not an anomaly, no alert, as before.</para>
+    /// <para>П6 (DL-069) for the stints: the other stops with a change in the class — A 60, 60, 60, B 60, 61, 59, C 59, 60,
+    /// 61 (9; the 35 itself excluded) → sorted 59, 59, 60, 60, 60, 60, 60, 61, 61, S̃ 60, |dev| 1, 1, 0, 0, 0, 0, 0, 1, 1
+    /// → sorted 0, 0, 0, 0, 0, 1, 1, 1, 1, MAD 0, σ̂ 0, threshold max(5, 0) = 5; 35 − 60 = −25, |−25| &gt; 5 — not
+    /// confirmed. Every other stop is confirmed: e.g. A #3 (60) against 60, 35, 60, 60, 61, 59, 59, 60, 61 → S̃ 60, MAD 1,
+    /// σ̂ 1.4826, threshold 5, deviation 0.</para>
+    /// <para>Stints of A: 10 (start → #1) full; 5 (#1 → #2, ended by the unconfirmed change) not full; 5 (#2 → #3) begun
+    /// after a stop of unknown purpose — not representative (П11 е); 10 (#3 → #4) full; open 34.5 − 30.06 = 4.44 laps.
+    /// Full stints [10, 10]: capacity 10..10..10, strong (07 §9: ≥ 2 full stints, spread 0). With the 30 s exemption as
+    /// the stint test the 5-lap stints would pass the half-median test (median of 10, 5, 5, 10 is 7.5; 5 ≥ 3.75) and the
+    /// capacity would be 5..7.5..10.</para>
+    /// </summary>
+    [Fact]
+    [Trait("Test", "MATH-02-f4")]
+    public void A_35_s_driver_change_in_a_class_of_60_s_changes_does_not_close_a_full_stint_and_raises_no_alert()
+    {
+        var h = Fx.History(3700,
+            Car(0, 34, S(10, 60, true), S(15, 35, true), S(20, 60, true), S(30, 60, true)),
+            Car(1, 34, S(10, 60, true), S(20, 61, true), S(30, 59, true)),
+            Car(2, 34, S(10, 59, true), S(20, 60, true), S(30, 61, true))) with { OwnEntryId = null };
+        var a = h.Entries[0];
+        var swap35 = a.Visits[1];
+        Assert.Equal(35.0, swap35.StationarySeconds);
+        Assert.True(PitAnomaly.HasDriverChange(swap35));
+
+        // П6 (DL-069): against the other changes of the class, without itself — not confirmed
+        AssertCheck(PitAnomaly.CheckDriverChangeStop(0, swap35, h.Entries), 60, 0, 5, -25, 9, withoutChange: false, confirmed: false);
+        AssertCheck(PitAnomaly.CheckDriverChangeStop(0, a.Visits[2], h.Entries), 60, Sigma1, 5, 0, 9, withoutChange: false, confirmed: true);
+        foreach (var e in h.Entries)
+            foreach (var v in e.Visits)
+                if (!(e.EntryId == 0 && v.VisitNumber == 2))
+                    Assert.True(PitAnomaly.CheckDriverChangeStop(e.EntryId, v, h.Entries).Confirmed, $"entry {e.EntryId} visit {v.VisitNumber}");
+
+        // 07 §4.4: the verdict and the alert are unchanged — exempt, not an anomaly, no alert
+        var r = StrategyCalculator.Compute(h, Live(3700, (0, 34.5, 0), (1, 34.4, 10), (2, 34.3, 20)), StrategySettings.Default, default);
+        var verdict = r.Verdicts[(0, 2)];
+        Assert.Equal(StationaryBasis.DriverChange, verdict.Basis);
+        Assert.False(verdict.IsAnomaly);
+        Assert.False(r.Entries[0]!.StationaryAnomaly);
+        var logged = h with
+        {
+            EventLog = ImmutableList.Create(new ApexHUD.Core.RaceControl.Contracts.EventLogEntry(101, RaceEventKind.PitVisitCompleted, swap35.ExitTime, 0, 2, Guid.Empty)),
+        };
+        Assert.Empty(Alerts.StationaryAnomalies(logged, 0, (e, v) => r.Verdicts.TryGetValue((e, v), out var x) ? x : null, null));
+        // (control: the same event with an anomalous verdict does raise the alert)
+        Assert.Single(Alerts.StationaryAnomalies(logged, 0, (_, _) => new StationaryVerdict { Kind = StationaryDeviation.Shorter }, null));
+
+        // The verdict alone would let the 35 s change close a stint (the old stint test); the stint test does not
+        var byVerdict = StopsModel.CompletedStintsFrom(a, PitAnomaly.AnomalyTest(PitAnomaly.Classify(a, PitAnomaly.ClassBaseline(h.Entries))), out _);
+        Assert.All(byVerdict, s => Assert.Equal(StintEndKind.NormalStop, s.End));
+        var stints = StintsOf(h, 0);
+        Assert.Equal(new[] { (10.0, StintEndKind.NormalStop), (5.0, StintEndKind.AnomalousStop), (5.0, StintEndKind.NormalStop), (10.0, StintEndKind.NormalStop) },
+            stints.Select(s => (s.Laps, s.End)));
+        var analysis = StopsModel.Analyze(stints, true, 4.44);
+        Assert.Equal(new[] { 10.0, 10.0 }, analysis.FullStints);
+        Assert.Equal(new[] { new ExcludedStint(5, StintExclusion.NotFull), new ExcludedStint(5, StintExclusion.AfterUnknownStop) }, analysis.Excluded);
+
+        // The pass: A's capacity from its two full stints only
+        AssertRange(r.Entries[0]!.StintCapacity, 10, 10, 10);
+        Assert.Equal(Strength.Strong, r.Entries[0]!.StintCapacity.Strength);
+        for (int id = 0; id < 3; id++) Assert.True(r.Entries[id]!.NetPosition.IsKnown, $"entry {id}: net position unknown");
+    }
+
+    // ================================================================== (б) base without a driver change
+
+    /// <summary>
+    /// No other stop with a driver change in the class: the base is the class stops without one (without the stop
+    /// itself — it has a change, so it is not there anyway). 24 laps done: A 10: 60, 15: 35с, 20: 60; B 10: 60, 20: 60;
+    /// C 10: 61, 20: 59. Base 60, 60, 60, 60, 61, 59 → sorted 59, 60, 60, 60, 60, 61, S̃ 60, |dev| 1, 0, 0, 0, 0, 1 → MAD 0,
+    /// σ̂ 0, threshold 5: 35 − 60 = −25 — not confirmed; stints of A 10 full, 5 not full, 5 after a stop of unknown
+    /// purpose; full [10] → capacity 10..10..10 medium (one full stint). The same race with a 58 s change: −2, within 5 —
+    /// confirmed, every stint of A ends at a normal stop. The verdict of the 35 s change: exempt, not an anomaly.
+    /// </summary>
+    [Fact]
+    [Trait("Test", "MATH-02-f4")]
+    public void Without_other_driver_changes_the_change_is_compared_with_the_class_stops_without_one()
+    {
+        static RaceHistoryState Race(double swapS) => Fx.History(2700,
+            Car(0, 24, S(10, 60, false), S(15, swapS, true), S(20, 60, false)),
+            Car(1, 24, S(10, 60, false), S(20, 60, false)),
+            Car(2, 24, S(10, 61, false), S(20, 59, false))) with { OwnEntryId = null };
+
+        var h = Race(35);
+        AssertCheck(PitAnomaly.CheckDriverChangeStop(0, h.Entries[0].Visits[1], h.Entries), 60, 0, 5, -25, 6, withoutChange: true, confirmed: false);
+        Assert.Equal(new[] { StintEndKind.NormalStop, StintEndKind.AnomalousStop, StintEndKind.NormalStop }, StintsOf(h, 0).Select(s => s.End));
+        var analysis = StopsModel.Analyze(StintsOf(h, 0), true, 4.44);
+        Assert.Equal(new[] { 10.0 }, analysis.FullStints);
+        Assert.Equal(new[] { new ExcludedStint(5, StintExclusion.NotFull), new ExcludedStint(5, StintExclusion.AfterUnknownStop) }, analysis.Excluded);
+
+        var r = StrategyCalculator.Compute(h, Live(2700, (0, 24.5, 0), (1, 24.4, 10), (2, 24.3, 20)), StrategySettings.Default, default);
+        Assert.Equal(StationaryBasis.DriverChange, r.Verdicts[(0, 2)].Basis);
+        Assert.False(r.Verdicts[(0, 2)].IsAnomaly);
+        AssertRange(r.Entries[0]!.StintCapacity, 10, 10, 10);
+        Assert.Equal(Strength.Medium, r.Entries[0]!.StintCapacity.Strength);
+
+        // Within the threshold: a 58 s change is not different from the comparable stops and closes a stint as usual
+        var near = Race(58);
+        AssertCheck(PitAnomaly.CheckDriverChangeStop(0, near.Entries[0].Visits[1], near.Entries), 60, 0, 5, -2, 6, withoutChange: true, confirmed: true);
+        Assert.All(StintsOf(near, 0), s => Assert.Equal(StintEndKind.NormalStop, s.End));
+    }
+
+    // ================================================================== (в) no base at all
+
+    /// <summary>
+    /// The only stop of the class is a driver change (60 s): no base at all — not confirmed, its stint does not count as
+    /// full (A: one stint of 10 laps ended by it). When a second comparable change (B, 61 s) appears, each is checked
+    /// against the other: A 60 against [61] → deviation −1, B 61 against [60] → +1, σ̂ 0, threshold 5 — both confirmed,
+    /// both stints of 10 laps are full (capacity 10..10..10, medium: one full stint each).
+    /// </summary>
+    [Fact]
+    [Trait("Test", "MATH-02-f4")]
+    public void A_lone_driver_change_is_not_confirmed_until_a_second_comparable_one_appears()
+    {
+        var lone = Fx.History(1500, Car(0, 14, S(10, 60, true)), Car(1, 14)) with { OwnEntryId = null };
+        var check = PitAnomaly.CheckDriverChangeStop(0, lone.Entries[0].Visits[0], lone.Entries);
+        Assert.False(check.Confirmed);
+        Assert.Equal(0, check.BaseCount);
+        Assert.True(double.IsNaN(check.Reference));
+        Assert.Equal(new[] { (10.0, StintEndKind.AnomalousStop) }, StintsOf(lone, 0).Select(s => (s.Laps, s.End)));
+        Assert.Empty(StopsModel.Analyze(StintsOf(lone, 0), true, 3.44).FullStints);
+        // The verdict: exempt as before (07 §12)
+        Assert.Equal(StationaryBasis.DriverChange, PitAnomaly.Classify(lone.Entries[0], StationaryBaseline.None).Single().Basis);
+
+        var two = Fx.History(1500, Car(0, 14, S(10, 60, true)), Car(1, 14, S(10, 61, true))) with { OwnEntryId = null };
+        AssertCheck(PitAnomaly.CheckDriverChangeStop(0, two.Entries[0].Visits[0], two.Entries), 61, 0, 5, -1, 1, withoutChange: false, confirmed: true);
+        AssertCheck(PitAnomaly.CheckDriverChangeStop(1, two.Entries[1].Visits[0], two.Entries), 60, 0, 5, 1, 1, withoutChange: false, confirmed: true);
+        var r = StrategyCalculator.Compute(two, Live(1500, (0, 14.5, 0), (1, 14.4, 10)), StrategySettings.Default, default);
+        foreach (int id in new[] { 0, 1 })
+        {
+            Assert.Equal(new[] { (10.0, StintEndKind.NormalStop) }, StintsOf(two, id).Select(s => (s.Laps, s.End)));
+            AssertRange(r.Entries[id]!.StintCapacity, 10, 10, 10);
+            Assert.Equal(Strength.Medium, r.Entries[id]!.StintCapacity.Strength);
+        }
+    }
+
+    // ================================================================== (г) team race: every stop a driver change
+
+    /// <summary>
+    /// A team race where every stop is a driver change (the unit form of the MATH-02-f3 scenario, 25 laps done): A 10: 40,
+    /// 20: 40; B 10: 36, 20: 44; C 10: 50; D no stop yet. Without regular stops the strategy is not unknown: the changes
+    /// are checked against each other.
+    /// <list type="bullet">
+    /// <item>A 40 (#1) against 40, 36, 44, 50 → sorted 36, 40, 44, 50 → S̃ 42, |dev| 6, 2, 2, 8 → sorted 2, 2, 6, 8 → MAD 4,
+    /// σ̂ 5.9304, threshold 17.7912, deviation −2 — confirmed (A #2 the same);</item>
+    /// <item>B 36 against 40, 40, 44, 50 → S̃ 42, |dev| 2, 2, 2, 8 → MAD 2, σ̂ 2.9652, threshold 8.8956, −6 — confirmed;
+    /// B 44 against 40, 40, 36, 50 → S̃ 40, |dev| 0, 0, 4, 10 → MAD 2, threshold 8.8956, +4 — confirmed;</item>
+    /// <item>C 50 against 40, 40, 36, 44 → S̃ 40, |dev| 0, 0, 4, 4 → MAD 2, σ̂ 2.9652, threshold 8.8956, +10 — not
+    /// confirmed: C has no full stint of its own.</item>
+    /// </list>
+    /// A and B: full stints [10, 10] — capacity strong from their own stints. C: no own representative stint — the
+    /// stints of the same model (П5), weak; its stops, E[L] and the net position stay known, as for every car (no regression
+    /// to an unknown strategy).
+    /// </summary>
+    [Fact]
+    [Trait("Test", "MATH-02-f4")]
+    public void Team_race_with_only_driver_changes_keeps_the_strategy_known()
+    {
+        var h = Fx.History(2700,
+            Car(0, 25, S(10, 40, true), S(20, 40, true)),
+            Car(1, 25, S(10, 36, true), S(20, 44, true)),
+            Car(2, 25, S(10, 50, true)),
+            Car(3, 25)) with { OwnEntryId = null };
+        AssertCheck(PitAnomaly.CheckDriverChangeStop(0, h.Entries[0].Visits[0], h.Entries), 42, 4 * 1.4826, 3 * 4 * 1.4826, -2, 4, false, true);
+        AssertCheck(PitAnomaly.CheckDriverChangeStop(1, h.Entries[1].Visits[0], h.Entries), 42, Sigma2, 3 * Sigma2, -6, 4, false, true);
+        AssertCheck(PitAnomaly.CheckDriverChangeStop(1, h.Entries[1].Visits[1], h.Entries), 40, Sigma2, 3 * Sigma2, 4, 4, false, true);
+        AssertCheck(PitAnomaly.CheckDriverChangeStop(2, h.Entries[2].Visits[0], h.Entries), 40, Sigma2, 3 * Sigma2, 10, 4, false, false);
+
+        var r = StrategyCalculator.Compute(h, Live(2700, (0, 25.5, 0), (1, 25.3, 20), (2, 25.1, 40), (3, 24.9, 60)), StrategySettings.Default, default);
+        Assert.All(r.Verdicts.Values, v => Assert.False(v.IsAnomaly));   // the verdicts: every change ≥ 30 s is exempt
+        foreach (int id in new[] { 0, 1 })
+        {
+            AssertRange(r.Entries[id]!.StintCapacity, 10, 10, 10);
+            Assert.Equal(Strength.Strong, r.Entries[id]!.StintCapacity.Strength);
+        }
+        Assert.Equal(new[] { StintEndKind.AnomalousStop }, StintsOf(h, 2).Select(s => s.End));
+        Assert.True(r.Entries[2]!.StintCapacity.IsKnown);
+        Assert.Equal(Strength.Weak, r.Entries[2]!.StintCapacity.Strength);
+        for (int id = 0; id < 4; id++)
+        {
+            var e = r.Entries[id]!;
+            Assert.True(e.StopsRemaining.IsKnown, $"entry {id}: stops unknown");
+            Assert.True(e.ExpectedStopLoss.IsKnown, $"entry {id}: E[L] unknown");
+            Assert.True(e.NetPosition.IsKnown, $"entry {id}: net position unknown");
+        }
+    }
+
+    // ================================================================== (д) mixed race
+
+    /// <summary>
+    /// The mixed race of <see cref="FutureStopTypeTests.MixedRace"/> (A 20, 22, 45с; B 40с, 24; C 20, 20; D 50с, 46с; E
+    /// none). Stops without a change keep their 07 §4.4 verdict (none is anomalous). Stops with a change against the
+    /// other changes of the class:
+    /// <list type="bullet">
+    /// <item>A 45 against 40, 50, 46 → S̃ 46, |dev| 6, 4, 0 → MAD 4, σ̂ 5.9304, threshold 17.7912, −1 — confirmed;</item>
+    /// <item>B 40 against 45, 50, 46 → S̃ 46, |dev| 1, 4, 0 → MAD 1, σ̂ 1.4826, threshold max(5, 4.4478) = 5, −6 — not
+    /// confirmed;</item>
+    /// <item>D 50 against 45, 40, 46 → S̃ 45, |dev| 0, 5, 1 → MAD 1, threshold 5, +5 — confirmed (not over the threshold);
+    /// D 46 against 45, 40, 50 → S̃ 45, |dev| 0, 5, 5 → MAD 5, σ̂ 7.413, threshold 22.239, +1 — confirmed.</item>
+    /// </list>
+    /// B: stints 8 (ended by the unconfirmed change, not full), 8 (after it, not representative) — no own full stint, the
+    /// same-model stints (П5), weak. D: full [8, 8], strong. E[S | type] and its origin (07 §4.3, DL-069): A class «with»
+    /// n 4, S̃ 45.5, σ̂ 3.7065 — the range of E[L] is the class spread 52.7 ± 3.7065, not narrowed by A's own 45; B class
+    /// «without» n 5, 20, 0; C own n 2, 20, 0; D own «with» n 2, 48, 2.9652; E class «without» n 5. Strength: A, B, E
+    /// strong (n ≥ 3, 9 class visits); C, D at most medium (n 2).
+    /// </summary>
+    [Fact]
+    [Trait("Test", "MATH-02-f4")]
+    public void Mixed_race_checks_driver_changes_against_driver_changes_and_keeps_the_origin_of_E_S()
+    {
+        var h = FutureStopTypeTests.MixedRace();
+        AssertCheck(PitAnomaly.CheckDriverChangeStop(0, h.Entries[0].Visits[2], h.Entries), 46, 4 * 1.4826, 3 * 4 * 1.4826, -1, 3, false, true);
+        AssertCheck(PitAnomaly.CheckDriverChangeStop(1, h.Entries[1].Visits[0], h.Entries), 46, Sigma1, 5, -6, 3, false, false);
+        AssertCheck(PitAnomaly.CheckDriverChangeStop(3, h.Entries[3].Visits[0], h.Entries), 45, Sigma1, 5, 5, 3, false, true);
+        AssertCheck(PitAnomaly.CheckDriverChangeStop(3, h.Entries[3].Visits[1], h.Entries), 45, 5 * 1.4826, 3 * 5 * 1.4826, 1, 3, false, true);
+
+        Assert.Equal(new[] { StintEndKind.AnomalousStop, StintEndKind.NormalStop }, StintsOf(h, 1).Select(s => s.End));
+        Assert.Equal(new[] { StintEndKind.NormalStop, StintEndKind.NormalStop }, StintsOf(h, 3).Select(s => s.End));
+        Assert.Equal(new[] { StintEndKind.NormalStop, StintEndKind.NormalStop, StintEndKind.NormalStop }, StintsOf(h, 0).Select(s => s.End));
+
+        var r = StrategyCalculator.Compute(h, Live(3200, (0, 30.5, 0), (1, 30.4, 10), (2, 30.3, 20), (3, 30.2, 30), (4, 30.1, 40)), StrategySettings.Default, default);
+        Assert.All(r.Verdicts.Values, v => Assert.False(v.IsAnomaly));
+        Assert.Equal(Strength.Weak, r.Entries[1]!.StintCapacity.Strength);
+        Assert.Equal(Strength.Strong, r.Entries[3]!.StintCapacity.Strength);   // its value grows with the age 14.14 (П8)
+
+        var x = r.ExpectedStationary;
+        Assert.Equal((true, ExpectedStationarySource.Class, 4), (x[0].DriverChange, x[0].Source, x[0].StopsOfType));
+        Assert.Equal(45.5, x[0].Median, 9);
+        Assert.Equal(Sigma25, x[0].Sigma, 9);
+        Assert.Equal((false, ExpectedStationarySource.Class, 5), (x[1].DriverChange, x[1].Source, x[1].StopsOfType));
+        Assert.Equal((false, ExpectedStationarySource.Own, 2), (x[2].DriverChange, x[2].Source, x[2].StopsOfType));
+        Assert.Equal((true, ExpectedStationarySource.Own, 2), (x[3].DriverChange, x[3].Source, x[3].StopsOfType));
+        Assert.Equal(48.0, x[3].Median, 9);
+        Assert.Equal(Sigma2, x[3].Sigma, 9);
+        Assert.Equal((false, ExpectedStationarySource.Class, 5), (x[4].DriverChange, x[4].Source, x[4].StopsOfType));
+
+        // The class median keeps the spread between cars: A's own 45 does not narrow it
+        AssertRange(r.Entries[0]!.ExpectedStopLoss, 52.7 - Sigma25, 52.7, 52.7 + Sigma25);
+        Assert.Equal(45.0, r.Entries[0]!.TypicalStationary.Value, 9);
+        var strength = new[] { Strength.Strong, Strength.Strong, Strength.Medium, Strength.Medium, Strength.Strong };
+        for (int id = 0; id < 5; id++)
+        {
+            Assert.Equal(strength[id], r.Entries[id]!.ExpectedStopLoss.Strength);
+            Assert.True(r.Entries[id]!.NetPosition.IsKnown, $"entry {id}: net position unknown");
+        }
+    }
+
+    // ================================================================== (е) the strength of E[L_stop] by n_тип
+
+    [Fact]
+    [Trait("Test", "MATH-02-f4")]
+    public void The_cap_by_the_stops_of_the_type_is_none_weak_medium_strong()
+    {
+        Assert.Equal(Strength.None, StrategyCalculator.TypeSampleLimit(0));
+        Assert.Equal(Strength.Weak, StrategyCalculator.TypeSampleLimit(1));
+        Assert.Equal(Strength.Medium, StrategyCalculator.TypeSampleLimit(2));
+        Assert.Equal(Strength.Strong, StrategyCalculator.TypeSampleLimit(3));
+        Assert.Equal(Strength.Strong, StrategyCalculator.TypeSampleLimit(10));
+    }
+
+    /// <summary>
+    /// One class, 30 laps done, stops (lap: S, «с» = with a driver change):
+    /// P 8: 20, 16: 20, 24: 45с; Q 8: 20, 16: 21, 24: 19; R 8: 20, 16: 22; T 8: 21, 16: 19, 24: 20; U none; then
+    /// <paramref name="extra"/> more cars with one change each (8: 44с, then 8: 46с). Stops without a change: 10 —
+    /// sorted 19, 19, 20, 20, 20, 20, 20, 21, 21, 22, S̃ 20, |dev| sorted 0, 0, 0, 0, 0, 1, 1, 1, 1, 2 → MAD 0.5,
+    /// σ̂ 0.7413. Class visits with a known OH: 11 + extra (≥ 3, strong by 07 §9). No verdict is anomalous.
+    /// </summary>
+    private static RaceHistoryState StrengthRace(int extra = 0, bool cautionChange = false)
+    {
+        var cars = new List<EntryHistory>
+        {
+            Car(0, 30, S(8, 20, false), S(16, 20, false), S(24, 45, true, cautionChange)),
+            Car(1, 30, S(8, 20, false), S(16, 21, false), S(24, 19, false)),
+            Car(2, 30, S(8, 20, false), S(16, 22, false)),
+            Car(3, 30, S(8, 21, false), S(16, 19, false), S(24, 20, false)),
+            Car(4, 30),
+        };
+        if (extra >= 1) cars.Add(Car(5, 30, S(8, 44, true)));
+        if (extra >= 2) cars.Add(Car(6, 30, S(8, 46, true)));
+        return Fx.History(3200, cars.ToArray()) with { OwnEntryId = null };
+    }
+
+    private static StrategyComputation Pass(RaceHistoryState h) => StrategyCalculator.Compute(h,
+        Live(3200, h.Entries.Select(e => (e.EntryId, 30.5 - 0.1 * e.EntryId, 10.0 * e.EntryId)).ToArray()), StrategySettings.Default, default);
+
+    /// <summary>
+    /// The strength of E[L_stop] follows n_тип (DL-069), never the stops of the other type:
+    /// <list type="bullet">
+    /// <item>P, future type «with» (its last stop): own [45] (&lt; 2) → the class stops with a change [45], n 1 → at most
+    /// weak although the class has 10 stops without a change and 11 visits: E[L] 52.2 [52.2..52.2] weak;</item>
+    /// <item>Q, own «without» [20, 21, 19] → S̃ 20, |dev| 0, 1, 1 → MAD 1, σ̂ 1.4826, n 3 → strong: E[L] 27.2 ± 1.4826;</item>
+    /// <item>R, own [20, 22] → S̃ 21, MAD 1, σ̂ 1.4826, n 2 (with 10 in the class) → at most medium: E[L] 28.2 ± 1.4826;</item>
+    /// <item>T, own [21, 19, 20] → S̃ 20, σ̂ 1.4826, n 3 → strong: E[L] 27.2 ± 1.4826;</item>
+    /// <item>U, no stop: class 1 with : 10 without → «without», class n 10 → strong: E[L] 27.2 ± 0.7413.</item>
+    /// </list>
+    /// A second change in the class (44с): P and the new car — class [45, 44] → S̃ 44.5, |dev| 0.5, 0.5 → MAD 0.5,
+    /// σ̂ 0.7413, n 2 → medium: E[L] 51.7 ± 0.7413. A third (46с): [45, 44, 46] → S̃ 45, |dev| 0, 1, 1 → MAD 1,
+    /// σ̂ 1.4826, n 3 → strong: E[L] 52.2 ± 1.4826. P's change under caution: its type stays «with», no green stop of the
+    /// type → n 0, E[S] and E[L] unknown (not borrowed from the 10 stops without a change).
+    /// </summary>
+    [Fact]
+    [Trait("Test", "MATH-02-f4")]
+    public void The_strength_of_E_L_stop_follows_the_stops_of_the_type_and_never_the_other_type()
+    {
+        var r = Pass(StrengthRace());
+        Assert.All(r.Verdicts.Values, v => Assert.False(v.IsAnomaly));
+        RangeCell L(StrategyComputation c, int id) => c.Entries[id]!.ExpectedStopLoss;
+
+        AssertRange(L(r, 0), 52.2, 52.2, 52.2);
+        Assert.Equal(Strength.Weak, L(r, 0).Strength);
+        Assert.Equal((true, ExpectedStationarySource.Class, 1), (r.ExpectedStationary[0].DriverChange, r.ExpectedStationary[0].Source, r.ExpectedStationary[0].StopsOfType));
+        AssertRange(L(r, 1), 27.2 - Sigma1, 27.2, 27.2 + Sigma1);
+        Assert.Equal(Strength.Strong, L(r, 1).Strength);
+        AssertRange(L(r, 2), 28.2 - Sigma1, 28.2, 28.2 + Sigma1);
+        Assert.Equal(Strength.Medium, L(r, 2).Strength);
+        Assert.Equal((ExpectedStationarySource.Own, 2), (r.ExpectedStationary[2].Source, r.ExpectedStationary[2].StopsOfType));
+        AssertRange(L(r, 3), 27.2 - Sigma1, 27.2, 27.2 + Sigma1);
+        Assert.Equal(Strength.Strong, L(r, 3).Strength);
+        AssertRange(L(r, 4), 27.2 - Sigma05, 27.2, 27.2 + Sigma05);
+        Assert.Equal(Strength.Strong, L(r, 4).Strength);
+        Assert.Equal((false, ExpectedStationarySource.Class, 10), (r.ExpectedStationary[4].DriverChange, r.ExpectedStationary[4].Source, r.ExpectedStationary[4].StopsOfType));
+
+        var two = Pass(StrengthRace(extra: 1));
+        foreach (int id in new[] { 0, 5 })
+        {
+            AssertRange(L(two, id), 51.7 - Sigma05, 51.7, 51.7 + Sigma05);
+            Assert.Equal(Strength.Medium, L(two, id).Strength);
+            Assert.Equal(2, two.ExpectedStationary[id].StopsOfType);
+        }
+        Assert.Equal(Strength.Strong, L(two, 4).Strength);
+
+        var three = Pass(StrengthRace(extra: 2));
+        foreach (int id in new[] { 0, 5, 6 })
+        {
+            AssertRange(L(three, id), 52.2 - Sigma1, 52.2, 52.2 + Sigma1);
+            Assert.Equal(Strength.Strong, L(three, id).Strength);
+            Assert.Equal(3, three.ExpectedStationary[id].StopsOfType);
+        }
+
+        var none = Pass(StrengthRace(cautionChange: true));
+        Assert.False(L(none, 0).IsKnown);
+        Assert.Equal((true, ExpectedStationarySource.Unknown, 0), (none.ExpectedStationary[0].DriverChange, none.ExpectedStationary[0].Source, none.ExpectedStationary[0].StopsOfType));
+        Assert.Equal(Strength.Strong, L(none, 1).Strength);
+    }
+}
+
+/// <summary>
 /// MATH-02-f3 (decision of the user DL-067, 07 §4.3) through the whole pipeline: simulator → telemetry → history →
 /// strategy (<see cref="RaceControlRig"/>). Two synthetic team races built here from the public simulator fields (the
 /// simulator code is only used): one where every stop is a driver change, one with stops of both types.

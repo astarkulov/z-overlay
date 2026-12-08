@@ -21,7 +21,10 @@ public enum StationaryBasis : byte
     Entry = 1,
     /// <summary>The class median: fewer own stops, threshold max(5 s, 3·σ̂_c).</summary>
     Class = 2,
-    /// <summary>Stop with a driver change of at least <see cref="PitAnomaly.DriverChangeMinSeconds"/>: never an anomaly (07 §12).</summary>
+    /// <summary>
+    /// Stop with a driver change of at least <see cref="PitAnomaly.DriverChangeMinSeconds"/>: never an anomaly in the
+    /// verdict and the alert (07 §12); for the stint rules see <see cref="PitAnomaly.StintAnomalyTest"/> (П6, DL-069).
+    /// </summary>
     DriverChange = 3,
 }
 
@@ -71,14 +74,44 @@ public readonly record struct StationaryVerdict
 }
 
 /// <summary>
+/// Result of the 07 §13 П6 check of a completed stop with a driver change for the stint rules П6, П7, П10, П11
+/// (decision of the user DL-069): the stop against the other comparable stops with a driver change in the class, else
+/// against the class stops without one, always without the stop itself; threshold max(5 s, 3·σ̂) in both directions.
+/// Not <see cref="Confirmed"/> — outside the threshold, no base, or no known S — the stop counts for those rules as a
+/// stop of unknown purpose (П7). Never used for the 07 §4.4 verdict or the alert.
+/// </summary>
+public readonly record struct DriverChangeStopCheck
+{
+    public DriverChangeStopCheck() { }
+    public int VisitNumber { get; init; }
+    /// <summary>S of the stop, s.</summary>
+    public double Stationary { get; init; } = double.NaN;
+    /// <summary>Median of the base, s; NaN without a base.</summary>
+    public double Reference { get; init; } = double.NaN;
+    /// <summary>σ̂ of the base (0 for a single value), s.</summary>
+    public double Sigma { get; init; } = double.NaN;
+    /// <summary>max(5 s, 3·σ̂), s.</summary>
+    public double Threshold { get; init; } = double.NaN;
+    /// <summary>S − reference, s (signed).</summary>
+    public double Deviation { get; init; } = double.NaN;
+    /// <summary>Stops in the base (the stop itself never is one).</summary>
+    public int BaseCount { get; init; }
+    /// <summary>No other comparable stop with a driver change in the class: the base is the class stops without one.</summary>
+    public bool BaseWithoutDriverChange { get; init; }
+    /// <summary>|deviation| ≤ threshold: the stop is not different from comparable stops — it closes a full stint on the usual П6, П11 (а) terms.</summary>
+    public bool Confirmed { get; init; }
+}
+
+/// <summary>
 /// Stationary-time anomalies of 07 §4.4 with the edge-case rules of 07 §13 (П6): the threshold works in both
 /// directions; anomalous stops do not enter the entry's median S̃_i; a stop with a driver change of at least 30 s is not
-/// an anomaly (07 §12, 03 SDK-10: the swap timer). The verdict is what StopsModel needs to decide that a repair,
-/// penalty or splash-and-dash does not close a full stint (07 §13 cases 9, 14) — pass <see cref="AnomalyTest"/> to
-/// <see cref="StopsModel.CompletedStintsFrom"/>. The type of a future stop and the stops of one type for E[S | type]
-/// (07 §4.3, DL-067) are here too: <see cref="FutureStopHasDriverChange"/>, <see cref="ClassBaseline"/>,
-/// <see cref="TypicalStops"/>. Visit phases and kinds come from PitStateTracker (07 §4.1), not re-derived here. Pure
-/// functions, no state, no IO.
+/// an anomaly in the verdict and the alert (07 §12, 03 SDK-10: the swap timer). What StopsModel needs to decide that a
+/// repair, penalty, splash-and-dash or an unconfirmed driver change does not close a full stint (07 §13 cases 9, 14,
+/// П6 with DL-069) is <see cref="StintAnomalyTest"/> — pass it to <see cref="StopsModel.CompletedStintsFrom"/>; for a
+/// stop with a driver change it does not use the 30 s exemption (<see cref="CheckDriverChangeStop"/>). The type of a
+/// future stop and the stops of one type for E[S | type] (07 §4.3, DL-067) are here too:
+/// <see cref="FutureStopHasDriverChange"/>, <see cref="ClassBaseline"/>, <see cref="TypicalStops"/>. Visit phases and
+/// kinds come from PitStateTracker (07 §4.1), not re-derived here. Pure functions, no state, no IO.
 /// </summary>
 public static class PitAnomaly
 {
@@ -220,9 +253,10 @@ public static class PitAnomaly
     }
 
     /// <summary>
-    /// The 07 §4.4 test as a predicate for <see cref="StopsModel.CompletedStintsFrom"/>: a visit is anomalous when its
-    /// verdict says so. A stop without a verdict (no baseline yet) is not called anomalous here; StopsModel then treats
-    /// it as an ordinary stop, as 07 §5.2 does before any statistics exist.
+    /// The 07 §4.4 verdict as a predicate: a visit is anomalous when its verdict says so. A stop without a verdict (no
+    /// baseline yet) is not called anomalous here; StopsModel then treats it as an ordinary stop, as 07 §5.2 does before
+    /// any statistics exist. A stop with a driver change of at least 30 s is never anomalous here (07 §12) — for the
+    /// stint rules use <see cref="StintAnomalyTest"/>, which does not take that exemption (П6, DL-069).
     /// </summary>
     public static Func<PitVisit, bool> AnomalyTest(IReadOnlyList<StationaryVerdict> verdicts)
     {
@@ -230,6 +264,63 @@ public static class PitAnomaly
         foreach (var v in verdicts)
             if (v.IsAnomaly) anomalous.Add(v.VisitNumber);
         return visit => anomalous.Contains(visit.VisitNumber);
+    }
+
+    /// <summary>
+    /// The stint-end test of 07 §13 П6, П7, П10, П11 as a predicate for <see cref="StopsModel.CompletedStintsFrom"/>
+    /// (decision of the user DL-069). A completed <c>Stop</c> with a driver change (<see cref="HasDriverChange"/>) is
+    /// anomalous unless <see cref="CheckDriverChangeStop"/> confirms it against comparable stops of the class — whatever
+    /// its length: the 30 s exemption of the verdict (07 §12) proves no end of a full fuel stint, and the length of a
+    /// stop by itself proves no refuel. Every other visit — a stop without a driver change, an open visit (П1) — is
+    /// anomalous when its 07 §4.4 verdict is (<see cref="AnomalyTest"/>), as before. The verdicts and alerts of 07 §4.4
+    /// and the samples of E[S | type] are not affected.
+    /// </summary>
+    /// <param name="entry">The entry whose stints are built.</param>
+    /// <param name="verdicts">Its 07 §4.4 verdicts (<see cref="Classify"/>).</param>
+    /// <param name="classEntries">The entries of its class (the entry itself included) — the comparable observations.</param>
+    public static Func<PitVisit, bool> StintAnomalyTest(EntryHistory entry, IReadOnlyList<StationaryVerdict> verdicts,
+        IReadOnlyList<EntryHistory> classEntries)
+    {
+        var verdict = AnomalyTest(verdicts);
+        int entryId = entry.EntryId;
+        return visit => visit.Kind == VisitKind.Stop && visit.End == VisitEnd.Completed && HasDriverChange(visit)
+            ? !CheckDriverChangeStop(entryId, visit, classEntries).Confirmed
+            : verdict(visit);
+    }
+
+    /// <summary>
+    /// 07 §13 П6 (DL-069) for one completed stop with a driver change of entry <paramref name="entryId"/>: the base is
+    /// the median and σ̂ (07 §1) of the other comparable stops with a driver change in the class — green completed
+    /// <c>Stop</c>s with a known S of the other entries and of the other visits of this entry (<see cref="IsComparableStop"/>,
+    /// not under caution), never the stop itself; with none, the class stops without a driver change (also without the
+    /// stop itself). Threshold max(<see cref="ClassFloorSeconds"/>, <see cref="Sigmas"/>·σ̂) in both directions; within it
+    /// — confirmed. No base, or no known S of the stop — not confirmed.
+    /// </summary>
+    public static DriverChangeStopCheck CheckDriverChangeStop(int entryId, PitVisit visit, IEnumerable<EntryHistory> classEntries)
+    {
+        var check = new DriverChangeStopCheck { VisitNumber = visit.VisitNumber, Stationary = visit.StationarySeconds };
+        if (!IsComparableStop(visit)) return check;
+        var with = new List<double>();
+        var without = new List<double>();
+        foreach (var other in classEntries)
+            foreach (var v in other.Visits)
+            {
+                if (!IsComparableStop(v) || v.UnderCaution) continue;
+                if (other.EntryId == entryId && v.VisitNumber == visit.VisitNumber) continue;   // without the stop itself
+                (HasDriverChange(v) ? with : without).Add(v.StationarySeconds);
+            }
+        bool fallback = with.Count == 0;
+        var b = Baseline(fallback ? without : with);
+        check = check with { BaseWithoutDriverChange = fallback, BaseCount = b.Count };
+        if (!b.IsKnown) return check;
+        double sigma = double.IsFinite(b.Sigma) ? b.Sigma : 0;
+        double threshold = Math.Max(ClassFloorSeconds, Sigmas * sigma);
+        double deviation = visit.StationarySeconds - b.Median;
+        return check with
+        {
+            Reference = b.Median, Sigma = sigma, Threshold = threshold, Deviation = deviation,
+            Confirmed = Math.Abs(deviation) <= threshold,
+        };
     }
 
     /// <summary>
