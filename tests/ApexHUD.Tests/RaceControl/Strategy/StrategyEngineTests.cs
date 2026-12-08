@@ -1679,6 +1679,65 @@ public class DriverChangeStintTests
         Assert.Equal((true, ExpectedStationarySource.Unknown, 0), (none.ExpectedStationary[0].DriverChange, none.ExpectedStationary[0].Source, none.ExpectedStationary[0].StopsOfType));
         Assert.Equal(Strength.Strong, L(none, 1).Strength);
     }
+
+    // ================================================================== edge cases of the П6 check (review of MATH-02-f4)
+
+    private static PitVisit V(int number, double s, bool swap, VisitEnd end = VisitEnd.Completed, bool caution = false) => new()
+    {
+        VisitNumber = number, Kind = VisitKind.Stop, End = end, StationarySeconds = s, UnderCaution = caution,
+        DriverBefore = 0, DriverAfter = swap ? 1 : 0,
+    };
+
+    /// <summary>
+    /// Three readings of 07 П6 (DL-069) that the rule text does not spell out, pinned so that a change is visible:
+    /// <list type="bullet">
+    /// <item>A completed stop with a driver change and an unknown S cannot be compared: not confirmed (no base is
+    /// built, BaseCount 0), so for the stint rules it is a stop of unknown purpose (П7) — as "no base" in П6.</item>
+    /// <item>An open visit with a driver change (the car still in the box, П1) is not a completed Stop: it keeps the 07 §4.4
+    /// path (<see cref="PitAnomaly.AnomalyTest"/>) — with no verdict it is not anomalous, as before DL-069.</item>
+    /// <item>A driver change under caution is still checked, against green bases only, and never enters a base. Class:
+    /// A 35с under caution; B 60с, C 61с, D 59с green. A 35 against 59, 60, 61 → S̃ 60, |dev| 1, 0, 1 → MAD 1, σ̂ 1.4826,
+    /// threshold max(5, 4.4478) = 5, −25 — not confirmed (3 in the base). B 60 against 61, 59 (A's caution stop left out)
+    /// → S̃ 60, |dev| 1, 1 → MAD 1, threshold 5, 0 — confirmed (2 in the base). The same A stop at 60 s: 0 — confirmed.</item>
+    /// </list>
+    /// </summary>
+    [Fact]
+    [Trait("Test", "MATH-02-f4")]
+    public void A_change_with_unknown_S_is_not_confirmed_an_open_visit_keeps_its_verdict_and_caution_stops_stay_out_of_the_bases()
+    {
+        var b = Fx.Entry(1) with { Visits = ImmutableList.Create(V(1, 60, true)) };
+        var c = Fx.Entry(2) with { Visits = ImmutableList.Create(V(1, 61, true)) };
+        var d = Fx.Entry(3) with { Visits = ImmutableList.Create(V(1, 59, true)) };
+        var noVerdicts = Array.Empty<StationaryVerdict>();
+
+        // unknown S: not confirmed, no base built, anomalous for the stint rules
+        var unknownS = V(1, double.NaN, true);
+        var a1 = Fx.Entry(0) with { Visits = ImmutableList.Create(unknownS) };
+        var cls1 = new[] { a1, b, c, d };
+        var check = PitAnomaly.CheckDriverChangeStop(0, unknownS, cls1);
+        Assert.False(check.Confirmed);
+        Assert.Equal(0, check.BaseCount);
+        Assert.True(double.IsNaN(check.Reference));
+        Assert.True(PitAnomaly.StintAnomalyTest(a1, noVerdicts, cls1)(unknownS));
+
+        // open visit with a driver change: the 07 §4.4 path — no verdict, not anomalous (the П6 check would say "not confirmed")
+        var open = V(1, double.NaN, true, VisitEnd.Open);
+        var a2 = Fx.Entry(0) with { Visits = ImmutableList.Create(open) };
+        var cls2 = new[] { a2, b, c, d };
+        Assert.False(PitAnomaly.StintAnomalyTest(a2, noVerdicts, cls2)(open));
+        Assert.False(PitAnomaly.CheckDriverChangeStop(0, open, cls2).Confirmed);
+
+        // a change under caution: checked against the green changes, never a base for the others
+        var caution35 = V(1, 35, true, caution: true);
+        var a3 = Fx.Entry(0) with { Visits = ImmutableList.Create(caution35) };
+        var cls3 = new[] { a3, b, c, d };
+        AssertCheck(PitAnomaly.CheckDriverChangeStop(0, caution35, cls3), 60, Sigma1, 5, -25, 3, withoutChange: false, confirmed: false);
+        Assert.True(PitAnomaly.StintAnomalyTest(a3, noVerdicts, cls3)(caution35));
+        AssertCheck(PitAnomaly.CheckDriverChangeStop(1, b.Visits[0], cls3), 60, Sigma1, 5, 0, 2, withoutChange: false, confirmed: true);
+        var caution60 = V(1, 60, true, caution: true);
+        var a4 = Fx.Entry(0) with { Visits = ImmutableList.Create(caution60) };
+        AssertCheck(PitAnomaly.CheckDriverChangeStop(0, caution60, new[] { a4, b, c, d }), 60, Sigma1, 5, 0, 3, withoutChange: false, confirmed: true);
+    }
 }
 
 /// <summary>
