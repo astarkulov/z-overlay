@@ -598,12 +598,15 @@ public partial class RaceControlWindow : Window, IRaceControlWindowHost
         var s = _vm.Sizes;
         var iconEl = LabWorkspaceIcons.Create(icon, active ? LabTheme.Gold : LabWorkspace.TextSecondary, s.IconSize);
         iconEl.HorizontalAlignment = HorizontalAlignment.Center;
+        // The caption is never cut (10 §2.1: no icon without its caption; UI-10M): SemiCondensed (09 §4.1, as the dense
+        // table) and no side padding, so «Настройки» and «Менеджер» fit the rail of every density
         var text = new TextBlock
         {
             Text = caption,
             Margin = new Thickness(0, 3, 0, 0),
             HorizontalAlignment = HorizontalAlignment.Center,
             TextTrimming = TextTrimming.CharacterEllipsis,
+            FontStretch = FontStretches.SemiCondensed,
             Foreground = active ? LabTheme.Text : LabWorkspace.TextSecondary,
             FontWeight = active ? FontWeights.SemiBold : FontWeights.Normal,
         };
@@ -615,7 +618,7 @@ public partial class RaceControlWindow : Window, IRaceControlWindowHost
         {
             Style = (Style)FindResource("RcFlatButton"),
             Content = panel,
-            Padding = new Thickness(1, 0, 1, 0),
+            Padding = new Thickness(0),
             Margin = new Thickness(2, 1, 2, 1),
             Background = active ? LabWorkspace.Selected : Brushes.Transparent,
         };
@@ -781,8 +784,32 @@ public partial class RaceControlWindow : Window, IRaceControlWindowHost
         DockPanel.SetDock(header, Dock.Top);
         root.Children.Add(header);
         if (!collapsed)
-            root.Children.Add(new Border { Child = SectionContent(slot.Key, active), ClipToBounds = true });
+            root.Children.Add(new Border { Child = SlotContent(slot, active, maximized), ClipToBounds = true });
         return root;
+    }
+
+    /// <summary>
+    /// The content of a slot: the view of its active tab; in a slot with a <see cref="SlotDefinition.Companion"/> that is
+    /// not active, the companion's view stays beside it (the Strategist's «Карта» keeps the pace chart, Q5 of UX-01,
+    /// DL-065). A maximized slot shows the active tab alone. The views are the cached ones of the slot, each in its own
+    /// border, so <see cref="RebuildWorkspace"/> detaches them as any other view.
+    /// </summary>
+    private FrameworkElement SlotContent(SlotDefinition slot, SectionId active, bool maximized)
+    {
+        var main = SectionContent(slot.Key, active);
+        if (maximized || slot.Companion is not { } companion || companion == active || !slot.Contains(companion)
+            || !_sectionViewFactories.ContainsKey(companion))
+            return main;
+        var side = SectionContent(slot.Key, companion);
+        var grid = new Grid();
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star), MinWidth = 120 });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(2, GridUnitType.Star), MinWidth = 240 });
+        var left = new Border { Child = main };
+        var right = new Border { Child = side, BorderBrush = LabWorkspace.Line, BorderThickness = new Thickness(1, 0, 0, 0) };
+        Grid.SetColumn(right, 1);
+        grid.Children.Add(left);
+        grid.Children.Add(right);
+        return grid;
     }
 
     private Button IconButton(LabWorkspaceIcon icon, string tooltip, Action click)

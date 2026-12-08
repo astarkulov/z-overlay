@@ -64,11 +64,7 @@ public partial class RecordingStatusView : UserControl
         Action<HistoryRecordingMode>? persist = settings == null ? null : m => settings.HistoryRecordingMode = m;
         shell.Recording.Connect(commands, requested, persist);
 
-        if (window.OverviewStrip.Child is not DockPanel dock) return null;
-        StackPanel? right = null;
-        foreach (UIElement c in dock.Children)
-            if (c is StackPanel sp && DockPanel.GetDock(sp) == Dock.Right) { right = sp; break; }
-        if (right == null) return null;
+        var right = window.StripRight;
         foreach (UIElement c in right.Children)
             if (c is RecordingStatusView existing) return existing;
         var view = new RecordingStatusView(shell) { Margin = new Thickness(0, 0, 12, 0) };

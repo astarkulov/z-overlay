@@ -45,10 +45,13 @@ public sealed class RaceOverviewView : UserControl
         _track = PanelUi.Text(K.LabelFontSize, LabWorkspace.TextSecondary);
         _track.Margin = new Thickness(0, 0, 12, 0);
         Add(strip, _track, 20, "rc-s01-track", "Трасса и тип гонки");
+        // UI-10M (DL-065): the track and the leader trim with «…» before any chip is dropped; full text in the tooltip
+        PriorityPanel.SetMinLength(_track, TrackMinLength);
 
         _leader = PanelUi.Text(K.LabelFontSize, LabWorkspace.TextSecondary);
         _leader.Margin = new Thickness(0, 0, 12, 0);
         Add(strip, _leader, 30, "rc-s01-leader", "Лидер в общем зачёте");
+        PriorityPanel.SetMinLength(_leader, LeaderMinLength);
 
         _flag = PanelUi.Text(K.LabelFontSize, bold: true);
         _flagChip = PanelUi.Chip(_flag);
@@ -69,6 +72,7 @@ public sealed class RaceOverviewView : UserControl
         _historyChip.Cursor = Cursors.Hand;
         _historyChip.ToolTip = "Покрытие истории и разрывы";
         Add(strip, _historyChip, 60, "rc-s01-history", "История");
+        PriorityPanel.SetMinLength(_historyChip, HistoryMinLength); // coverage and gaps stay in its popup
 
         _own = PanelUi.Text(K.TextFontSize, LabTheme.GoldText, bold: true);
         _own.Margin = new Thickness(4, 0, 0, 0);
@@ -102,6 +106,15 @@ public sealed class RaceOverviewView : UserControl
         Render();
     }
 
+    /// <summary>The narrowest the track text may be trimmed to (DIP, margin included) before it is dropped (UI-10M).</summary>
+    public const double TrackMinLength = 120;
+
+    /// <summary>The narrowest the leader text may be trimmed to (DIP, margin included) before it is dropped (UI-10M).</summary>
+    public const double LeaderMinLength = 96;
+
+    /// <summary>The narrowest the history chip may be trimmed to (DIP, margin included) before it is dropped (UI-10M).</summary>
+    public const double HistoryMinLength = 140;
+
     public RaceOverviewViewModel ViewModel => _vm;
 
     public bool IsHistoryOpen => _historyPopup.IsOpen;
@@ -124,12 +137,9 @@ public sealed class RaceOverviewView : UserControl
         strip.Children.Add(e);
     }
 
-    private static Popup PopupWith(UIElement target, UIElement content) => new()
+    private static Popup PopupWith(UIElement target, UIElement content)
     {
-        PlacementTarget = target,
-        Placement = PlacementMode.Bottom,
-        StaysOpen = false,
-        Child = new Border
+        var frame = new Border
         {
             Child = content,
             MaxWidth = 520,
@@ -137,14 +147,19 @@ public sealed class RaceOverviewView : UserControl
             Background = LabWorkspace.Tooltip,
             BorderBrush = LabWorkspace.TooltipBorder,
             BorderThickness = new Thickness(1),
-        },
-    };
+        };
+        // A popup is its own visual tree: the window's tabular digits (UI-10M, 09 §4.2) do not reach it by inheritance
+        System.Windows.Documents.Typography.SetNumeralAlignment(frame, FontNumeralAlignment.Tabular);
+        return new Popup { PlacementTarget = target, Placement = PlacementMode.Bottom, StaysOpen = false, Child = frame };
+    }
 
     private void Render()
     {
         _clock.Text = _vm.Clock;
         _track.Text = _vm.Track;
+        _track.ToolTip = string.IsNullOrEmpty(_vm.Track) ? null : _vm.Track;
         _leader.Text = _vm.Leader;
+        _leader.ToolTip = string.IsNullOrEmpty(_vm.Leader) ? null : _vm.Leader;
         _flag.Text = _vm.Flag;
         Tone(_flagChip, _flag, _vm.FlagTone);
         _source.Text = _vm.Source;

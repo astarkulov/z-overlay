@@ -287,7 +287,7 @@ public static class LabWorkspace
 
 Выводы:
 - **По умолчанию цифры Bahnschrift пропорциональные.** «1» уже «0» на 40 %.
-- **В `TextBlock`** табличные цифры дают только `Typography.NumeralAlignment="Tabular"` (OpenType `tnum`). Свойство ставится на стиль ячейки, а не на отдельные элементы.
+- **В `TextBlock`** табличные цифры дают только `Typography.NumeralAlignment="Tabular"` (OpenType `tnum`). Свойство ставится на стиль ячейки, а не на отдельные элементы. В окне Race Control оно стоит на корне окна и наследуется всеми числами; всплывающие окна (`Popup`) получают его сами, а названия и подписи действий («GT4», «4 шины») — `Normal` (DL-065, UI-10M).
 - **`FormattedText` OpenType-функции не применяет.** Ячейки, которые рисуются в `OnRender`, должны выводить числа через `GlyphRun` с фиксированной шириной цифр или через `TextFormatter` с `TextRunTypographyProperties.NumeralAlignment = Tabular` ([10 §11](10-UI-UX-SPECIFICATION.md)).
 - **Другие шрифты:**
   - у Segoe UI Regular и Bold цифры табличные, у Semibold — пропорциональные;
@@ -528,6 +528,7 @@ public static class LabWorkspace
 - **Клавиатурная подсказка:** 17 px, рамка 1 px + нижняя 2 px `LineStrong`, текст `TextSecondary`.
 - **Сегменты фильтра классов:** полоса класса + название + счётчик `Muted`; активный сегмент — `LineStrong`.
 - **Счётчик «ещё N»:** «Ещё 1 в пит-лейне: #2 … — вне фильтра класса · открыть Пит-уолл Ctrl 3».
+- **Полоса прокрутки окна Race Control:** 10 px, без кнопок-стрелок; дорожка `Panel`, ползунок `LineStrong` (отступ 2 px, скругление 3 px), при наведении — `Dim`, при перетаскивании — `Muted`. Стиль задан в ресурсах окна, а не темы, поэтому оверлеи и Hub фазы 2 его не получают (DL-065, UI-10M).
 
 ## 7. Графики
 

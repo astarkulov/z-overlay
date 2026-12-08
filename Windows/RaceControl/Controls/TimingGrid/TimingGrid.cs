@@ -172,9 +172,11 @@ public sealed class TabularText
     public double DigitAdvanceEm => _digitAdvanceEm;
 
     /// <summary>Text of the table: SemiCondensed (09 §4.1) at a weight; one instance per weight and UI thread.</summary>
-    public static TabularText Get(FontWeight weight)
+    public static TabularText Get(FontWeight weight) => Get(weight, FontStretches.SemiCondensed);
+
+    /// <summary>Tabular text at a weight and a stretch (drawn labels outside the table, UI-10M); one instance per pair and UI thread.</summary>
+    public static TabularText Get(FontWeight weight, FontStretch stretch)
     {
-        var stretch = FontStretches.SemiCondensed;
         var key = ((ushort)weight.ToOpenTypeWeight(), (ushort)stretch.ToOpenTypeStretch());
         var instances = t_instances ??= new();
         if (!instances.TryGetValue(key, out var t))
@@ -349,7 +351,8 @@ public sealed class TimingGrid : Border
         _scroll = (ScrollViewer)VisualTreeHelper.GetChild(_items, 0);
         _scroll.ScrollChanged += OnScrollChanged;
 
-        _hbar = new ScrollBar { Orientation = Orientation.Horizontal, Height = 12, Minimum = 0, SmallChange = 40, Visibility = Visibility.Collapsed };
+        // Height from the window's scroll bar style (09 §6.13, 10 px, UI-10M)
+        _hbar = new ScrollBar { Orientation = Orientation.Horizontal, Minimum = 0, SmallChange = 40, Visibility = Visibility.Collapsed };
         _hbar.ValueChanged += (_, e) => SetHorizontalOffset(e.NewValue);
 
         var layout = new Grid();

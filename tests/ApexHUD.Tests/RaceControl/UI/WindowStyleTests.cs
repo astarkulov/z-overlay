@@ -4,6 +4,7 @@ using System.Text.RegularExpressions;
 using System.Threading;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
@@ -870,6 +871,76 @@ public class WindowStyleTests
         }
         finally { w.Close(); }
     });
+
+    // ---------------- UI-10M: scroll bars of the dark theme (09 §6.13, DL-065) ----------------
+
+    private static Brush? ThumbBrush(ScrollBar bar)
+    {
+        bar.ApplyTemplate();
+        var thumb = bar.Track?.Thumb;
+        if (thumb == null) return null;
+        thumb.ApplyTemplate();
+        return VisualTreeHelper.GetChildrenCount(thumb) > 0 && VisualTreeHelper.GetChild(thumb, 0) is Border b ? b.Background : null;
+    }
+
+    private static IEnumerable<ScrollBar> Bars(DependencyObject root)
+    {
+        if (root is UIElement { IsVisible: false }) yield break;
+        if (root is ScrollBar bar) yield return bar;
+        for (int i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
+            foreach (var b in Bars(VisualTreeHelper.GetChild(root, i))) yield return b;
+    }
+
+    [Fact]
+    public void Scroll_bars_of_the_window_are_dark_and_the_rest_of_the_app_keeps_its_own() => Sta.Run(() =>
+    {
+        // 09 §6.13: 10 px, track Panel, thumb LineStrong, no arrow buttons; in the window's resources only (overlays and
+        // the Hub of phase 2 are not touched)
+        var data = StrategistScenario.Data;
+        string dir = Path.Combine(Path.GetTempPath(), "ApexHUD.Tests", "ui10m-bars-" + Guid.NewGuid().ToString("N"));
+        Style windowStyle;
+        try
+        {
+            using var stage = ApexHUD.Core.Diagnostics.CaptureStage.ForWindow(
+                new ApexHUD.Core.Diagnostics.ViewSpec(new ApexHUD.Core.Diagnostics.CaptureSize(1920, 1080), DensityMode.Comfortable, WorkspaceId.Timing),
+                new RecordingSink(), new ApexHUD.Core.Telemetry.TrackMap.TrackMapStore(dir));
+            stage.Attach(data.Final);
+            windowStyle = Assert.IsType<Style>(stage.Window.Resources[typeof(ScrollBar)]);
+            var bars = Bars(stage.Host).ToList();
+            Assert.True(bars.Count > 0, "no visible scroll bar in «Тайминг» with the rows of SC-14: the check saw nothing");
+            foreach (var bar in bars)
+            {
+                string what = bar.Orientation + " scroll bar " + bar.ActualWidth + " × " + bar.ActualHeight;
+                Assert.True(ReferenceEquals(windowStyle, bar.Style), what + ": not the window's style");
+                Assert.True(ReferenceEquals(LabWorkspace.Panel, bar.Background), what + ": track is not Panel");
+                Assert.True(Math.Abs((bar.Orientation == Orientation.Vertical ? bar.ActualWidth : bar.ActualHeight) - 10) < 0.5, what + ": not 10 px thick");
+                Assert.True(ReferenceEquals(LabWorkspace.LineStrong, ThumbBrush(bar)), what + ": thumb is not LineStrong");
+                Assert.False(Descendants(bar).Any(d => d is RepeatButton { Content: not null }), what + ": has arrow buttons");
+            }
+        }
+        finally
+        {
+            try { Directory.Delete(dir, recursive: true); } catch (IOException) { }
+        }
+
+        // A scroll bar outside the window (an overlay, the Hub) does not get the style of the window
+        var outside = new ScrollBar { Orientation = Orientation.Vertical };
+        var host = new Border { Child = outside, Width = 20, Height = 200 };
+        host.Measure(new Size(20, 200));
+        host.Arrange(new Rect(0, 0, 20, 200));
+        Assert.NotSame(windowStyle, outside.Style);
+        Assert.NotSame(LabWorkspace.Panel, outside.Background);
+    });
+
+    private static IEnumerable<DependencyObject> Descendants(DependencyObject root)
+    {
+        for (int i = 0; i < VisualTreeHelper.GetChildrenCount(root); i++)
+        {
+            var c = VisualTreeHelper.GetChild(root, i);
+            yield return c;
+            foreach (var d in Descendants(c)) yield return d;
+        }
+    }
 }
 
 /// <summary>

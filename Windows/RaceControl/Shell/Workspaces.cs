@@ -56,6 +56,12 @@ public sealed record SlotDefinition(
     bool Collapsible = false,
     bool Maximizable = false)
 {
+    /// <summary>
+    /// A tab of the slot whose view stays beside the active tab when another tab is active (not when maximized): an
+    /// answer of UX-01 that must not disappear behind a tab (DL-065: the Strategist's «Карта» keeps the pace chart, Q5).
+    /// </summary>
+    public SectionId? Companion { get; init; }
+
     public bool Contains(SectionId section) => IndexOf(section) >= 0;
 
     public int IndexOf(SectionId section)
@@ -137,7 +143,8 @@ public static class Workspaces
             Col(1212,
                 Slot("strategist.timing", 578, false, false, T(SectionId.LiveTiming, "Тайминг · стратегия")),
                 Slot("strategist.stints", 211, true, true, T(SectionId.Stints)),
-                Slot("strategist.charts", 211, true, true, T(SectionId.PaceAnalysis), T(SectionId.TrackMap))),
+                // UI-10M, DL-065: in the normal mode «Карта» shows the map beside the pace chart, so Q5 stays visible
+                Slot("strategist.charts", 211, true, true, T(SectionId.PaceAnalysis), T(SectionId.TrackMap)) with { Companion = SectionId.PaceAnalysis }),
             Col(652,
                 Slot("strategist.strategy", 466, false, false, T(SectionId.Strategy)),
                 Slot("strategist.queue", 220, true, false, T(SectionId.PitWall, "Очередь Pit Wall")),
@@ -183,7 +190,8 @@ public static class Workspaces
     /// element, its slot and section. Q7 is Advanced and absent from the MVP — no element, no stub (10 §1). Q1 is
     /// answered by the leader block of S-03 together with the Net table; Q3 by the «Окно ≈» column of the Net table of
     /// S-03 (the timing columns of the Strategy preset run past the visible width of the table at 1920 × 1080, 10 §4.3);
-    /// Q4 by the last visits with marks of S-05; Q5 by the pace chart S-08.
+    /// Q4 by the last visits with marks of S-05; Q5 by the pace chart S-08, which stays beside the map when the tab
+    /// «Карта» of its slot is active (<see cref="SlotDefinition.Companion"/>, DL-065).
     /// </summary>
     public static readonly ImmutableArray<AnswerAnchor> StrategistAnswers =
     [

@@ -1356,6 +1356,12 @@ internal static class WindowScenes
         v.Workspace == WorkspaceId.Strategist && v.Size.PixelWidth == 1920 && v.Size.PixelHeight is 1080 or 1001
         && v.Size.ScalePercent == 100 && v.UiScale == 100 && v.Density is DensityMode.Compact or DensityMode.Comfortable;
 
+    /// <summary>
+    /// UX-01 of a scene with the panel <paramref name="maximizedSlot"/> maximized: never — a chart the user deliberately
+    /// maximized may hide the other panels (DL-065, 10 §12); the window sizes of <see cref="Ux01Applies(ViewSpec)"/> otherwise.
+    /// </summary>
+    public static bool Ux01Applies(ViewSpec v, string? maximizedSlot) => maximizedSlot == null && Ux01Applies(v);
+
     /// <summary>The window checks of a scene (signs, not acceptance; AGENTS.md §5).</summary>
     internal static void Checks(CaptureContext ctx, CaptureStage stage, ViewSpec view, RaceControlFrame? frame)
     {
@@ -1378,7 +1384,9 @@ internal static class WindowScenes
         var answers = CaptureChecks.Answers(stage.Host);
         if (view.Workspace == WorkspaceId.Strategist && frame != null)
         {
-            if (Ux01Applies(view))
+            if (stage.Shell.MaximizedSlot is { } maximized)
+                r.Line("           answers Q1–Q8: not checked — chart deliberately maximized (" + maximized + ", DL-065)");
+            else if (Ux01Applies(view, stage.Shell.MaximizedSlot))
                 Scenes.Report(r, answers, LayoutFindingKind.AnswerHidden, "answers Q1–Q8 visible without scrolling (UX-01; Q7 absent in the MVP)");
             else if (answers.Count > 0)
                 r.Warn("answers Q1–Q8 at this size (UX-01 is measured at 1920 × 1080)", string.Join(" | ", answers.Take(8).Select(f => f.Where + " " + f.Detail)));

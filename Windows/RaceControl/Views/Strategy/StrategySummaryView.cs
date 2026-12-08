@@ -40,7 +40,7 @@ public sealed class StrategySummaryView : UserControl
 
         // Header: «пересчёт 3 с назад · событие «пит #63»» (10 §3)
         _header = PanelUi.Text(K.CaptionFontSize, LabWorkspace.TextSecondary);
-        _header.HorizontalAlignment = HorizontalAlignment.Right;
+        _header.TextAlignment = TextAlignment.Right; // fills the panel width, right-aligned (UI-10M)
         PanelUi.Id(_header, "rc-s03-recalc", "Пересчёт стратегии");
         Put(root, _header, 10);
 
@@ -62,16 +62,18 @@ public sealed class StrategySummaryView : UserControl
         Put(root, leaderBox, 90);
 
         // Q1/Q3: Net table with «Окно ≈»
+        // Column widths are the Compact widths scaled with the cell font of the density (UI-10M, 10 §12): a number never
+        // overlaps the next column and is never cut; only the team name (star column) trims, with a tooltip
         var table = new Grid { Margin = new Thickness(0, 0, 0, 4) };
         double[] widths = [88, -1, 46, 66, 84, 70];
-        foreach (double w in widths)
-            table.ColumnDefinitions.Add(new ColumnDefinition { Width = w < 0 ? new GridLength(1, GridUnitType.Star) : new GridLength(w) });
+        foreach (double _ in widths) table.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         string[] heads = ["NET ≈", "Команда", "Трасса", "Ост. пит ≈", "Окно ≈ (кр)", "Отрыв net ≈"];
         table.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         for (int c = 0; c < heads.Length; c++)
         {
             var h = PanelUi.Text(K.CaptionFontSize, LabWorkspace.TextSecondary, bold: true, text: heads[c]);
-            if (c != 1) h.HorizontalAlignment = HorizontalAlignment.Right;
+            if (c != 1) h.TextAlignment = TextAlignment.Right;
+            h.Margin = new Thickness(c == 1 ? 8 : 0, 0, c == widths.Length - 1 ? 4 : 0, 0);
             Grid.SetColumn(h, c);
             table.Children.Add(h);
         }
@@ -86,7 +88,8 @@ public sealed class StrategySummaryView : UserControl
             for (int c = 0; c < widths.Length; c++)
             {
                 var t = c == 1 ? PanelUi.Text(K.SecondaryFontSize) : PanelUi.Number(K.SecondaryFontSize);
-                if (c != 1) t.HorizontalAlignment = HorizontalAlignment.Right;
+                // The cell fills its column and aligns the text right: its box is the room of the column (UI-10M)
+                if (c != 1) t.TextAlignment = TextAlignment.Right;
                 t.Margin = new Thickness(c == 1 ? 8 : 0, 1, c == widths.Length - 1 ? 4 : 0, 1);
                 Grid.SetRow(t, r + 1);
                 Grid.SetColumn(t, c);
@@ -94,6 +97,8 @@ public sealed class StrategySummaryView : UserControl
                 _cells[r, c] = t;
             }
         }
+        for (int c = 0; c < widths.Length; c++)
+            if (widths[c] > 0) PanelUi.ScaleWidth(table.ColumnDefinitions[c], _cells[0, c], widths[c], CompactCellFontSize);
         PanelUi.Id(table, "rc-q3", "Q1 и Q3 · таблица Net с окнами питов");
         Put(root, table, 80);
 
@@ -108,6 +113,8 @@ public sealed class StrategySummaryView : UserControl
             stack.Children.Add(title);
             var value = PanelUi.Number(K.DataFontSize, LabTheme.Text, bold: true);
             var detail = PanelUi.Text(K.CaptionFontSize, LabWorkspace.TextSecondary);
+            // «до финиша · по измеренному расходу» fits the tile of every density (UI-10M); SemiCondensed as 09 §4.1
+            detail.FontStretch = FontStretches.SemiCondensed;
             stack.Children.Add(value);
             stack.Children.Add(detail);
             var tile = PanelUi.Tile(stack);
@@ -131,12 +138,14 @@ public sealed class StrategySummaryView : UserControl
             var text = PanelUi.Text(K.SecondaryFontSize);
             text.Margin = new Thickness(4, 0, 4, 0);
             var shift = PanelUi.Number(K.SecondaryFontSize, bold: true);
-            shift.HorizontalAlignment = HorizontalAlignment.Right;
+            shift.TextAlignment = TextAlignment.Right;
             Grid.SetRow(time, i); Grid.SetRow(text, i); Grid.SetRow(shift, i);
             Grid.SetColumn(text, 1); Grid.SetColumn(shift, 2);
             list.Children.Add(time); list.Children.Add(text); list.Children.Add(shift);
             _changes[i] = (time, text, shift);
         }
+        PanelUi.ScaleWidth(list.ColumnDefinitions[0], _changes[0].Time, 64, CompactCaptionFontSize);
+        PanelUi.ScaleWidth(list.ColumnDefinitions[2], _changes[0].Shift, 58, CompactCellFontSize);
         _noChanges = PanelUi.Text(K.SecondaryFontSize, LabTheme.Muted, text: "изменений ещё не было");
         Grid.SetColumnSpan(_noChanges, 3);
         list.Children.Add(_noChanges);
@@ -154,6 +163,9 @@ public sealed class StrategySummaryView : UserControl
         }
         Render();
     }
+
+    /// <summary>The Compact sizes of the cell and caption fonts (10 §12) the fixed column widths were drawn for.</summary>
+    private const double CompactCellFontSize = 11.5, CompactCaptionFontSize = 10;
 
     public StrategySummaryViewModel ViewModel => _vm;
 
@@ -187,6 +199,7 @@ public sealed class StrategySummaryView : UserControl
             {
                 var t = _cells[r, c];
                 t.Text = texts[c];
+                if (c == 1) t.ToolTip = string.IsNullOrEmpty(texts[c]) ? null : texts[c];
                 t.Foreground = own ? LabTheme.GoldText : row == null ? LabTheme.Muted : LabTheme.Text;
                 t.FontWeight = leader || own ? FontWeights.SemiBold : FontWeights.Normal;
             }
