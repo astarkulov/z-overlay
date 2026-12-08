@@ -24,11 +24,19 @@
   of conditions.sc14Run) into conditions.systemCpuLoadPercent of that section in racecontrol-perf.json, together with
   the last sample before it. Running ApexHUD, the capture harnesses or iRacing is never part of this script.
 
-  A section may carry "gate": the state of its xunit gate when it is not the plain fail-on->=50 % test (for example
-  B-03 while its gate test is skipped pending the user's decision). The verdict rows still come from the numbers.
+  A section may carry "gate": the state of its xunit gate when it is not the plain fail-on->=50 % test. The verdict
+  rows still come from the numbers.
 
-  Exit code: 0 - all required sections present and every metric in budget; 1 - a metric outside its budget or a
-  required section missing; 2 - the file is missing or unreadable.
+  A section may carry "reportOnly": measured numbers without a budget of their own (class A; for example the B-01
+  addition on frames with events, DL-061). They are listed in a separate table and decide nothing.
+
+  A section with "supersededBy" is history: a budget by a definition that a decision replaced (B-03-original: TryWrite
+  with the wake-up on SC-14, replaced by DL-061). It is listed in its own table, with the verdict by the original
+  budget (FAILED or PASSED, marked as history), and is not counted in the exit code: the exit code follows the budgets
+  in force (11 section 2).
+
+  Exit code: 0 - all required sections present and every metric of the budgets in force in budget; 1 - such a metric
+  outside its budget or a required section missing; 2 - the file is missing or unreadable.
 
   The script is plain ASCII and reads the JSON as UTF-8, so Windows PowerShell 5.1 does not garble it.
 
@@ -51,6 +59,8 @@ $ErrorActionPreference = "Stop"
 $root = Resolve-Path (Join-Path $PSScriptRoot "../..")
 $inv = [System.Globalization.CultureInfo]::InvariantCulture
 $required = @("B-01", "B-02", "B-03", "B-04", "B-07", "B-16")
+# History sections expected next to them (shown as NOT RUN (history) when absent; never counted in the exit code).
+$expectedHistory = @("B-03-original")
 if ($Path -eq "") {
     $Path = Join-Path $root ("tests/ApexHUD.Tests/bin/" + $Configuration + "/net10.0-windows/TestResults/racecontrol-perf.json")
 }
@@ -181,13 +191,15 @@ $lines.Add("|---|---|---|---|---|---|---|---|")
 $outside = 0
 $names = @()
 if ($null -ne $json.budgets) { $names = @($json.budgets.PSObject.Properties | ForEach-Object { $_.Name } | Sort-Object) }
+$current = @($names | Where-Object { $null -eq $json.budgets.$_.supersededBy })
+$history = @($names | Where-Object { $null -ne $json.budgets.$_.supersededBy })
 foreach ($id in $required) {
-    if ($names -notcontains $id) {
+    if ($current -notcontains $id) {
         $lines.Add("| $id | - | - | - | - | - | A | NOT RUN |")
         $outside++
     }
 }
-foreach ($id in $names) {
+foreach ($id in $current) {
     $section = $json.budgets.$id
     foreach ($metric in $section.metrics) {
         $cmp = $metric.comparison
@@ -205,6 +217,45 @@ foreach ($id in $names) {
     }
 }
 $lines.Add("")
+
+# Measured numbers without a budget of their own: context, never a verdict.
+$reportRows = @()
+foreach ($id in $current) {
+    foreach ($r in @($json.budgets.$id.reportOnly)) {
+        if ($null -ne $r) { $reportRows += [pscustomobject]@{ Id = $id; Row = $r } }
+    }
+}
+if ($reportRows.Count -gt 0) {
+    $lines.Add("Report only (no budget of their own; not counted in the exit code):")
+    $lines.Add("")
+    $lines.Add("| Section | Number | Measured | Unit | Class |")
+    $lines.Add("|---|---|---|---|---|")
+    foreach ($x in $reportRows) {
+        $lines.Add("| $($x.Id) | $($x.Row.name) | $(Format-Num $x.Row.value) | $($x.Row.unit) | $($x.Row.class) |")
+    }
+    $lines.Add("")
+}
+
+# History: budgets by a definition a decision replaced. Verdict by the original budget; not counted in the exit code.
+$missingHistory = @($expectedHistory | Where-Object { $history -notcontains $_ })
+if ($history.Count -gt 0 -or $missingHistory.Count -gt 0) {
+    $lines.Add("History (superseded definitions; verdict by the original budget; not counted in the exit code):")
+    $lines.Add("")
+    $lines.Add("| Section | Metric | Measured | Unit | Original budget | Class | Status (history) |")
+    $lines.Add("|---|---|---|---|---|---|---|")
+    foreach ($id in $missingHistory) { $lines.Add("| $id | - | - | - | - | A | NOT RUN (history) |") }
+    foreach ($id in $history) {
+        $section = $json.budgets.$id
+        foreach ($metric in $section.metrics) {
+            $status = if ($metric.inBudget) { "PASSED (history)" } else { "FAILED (history)" }
+            $lines.Add("| $id | $($metric.name) | $(Format-Num $metric.value) | $($metric.unit) | $($metric.comparison) $(Format-Num $metric.budget) | $($metric.class) | $status, superseded by $($section.supersededBy) |")
+        }
+        foreach ($r in @($section.reportOnly)) {
+            if ($null -ne $r) { $lines.Add("| $id | $($r.name) | $(Format-Num $r.value) | $($r.unit) | - | $($r.class) | report only |") }
+        }
+    }
+    $lines.Add("")
+}
 foreach ($id in $names) {
     $c = $json.budgets.$id.conditions
     $sc = $c.sc14Run
