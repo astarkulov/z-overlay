@@ -1,6 +1,6 @@
 # 02. Безопасность аккаунта iRacing и соответствие правилам
 
-Статус: **ПЛАН + аудит кода v1.4.0** (`ca125a4`). Проверено 2026-12-05.
+Статус: **ПЛАН + аудит кода v1.4.0** (`ca125a4`) **+ ревью кода MVP Race Control** (`ca125a4..8af17d5`, COMP-02M, [§4.6](#46-ревью-кода-mvp-race-control-comp-02m)). Проверено 2026-12-05.
 
 Документ задаёт обязательные ограничения для всех остальных документов. Постоянная короткая версия — в [AGENTS.md](../../AGENTS.md).
 
@@ -118,9 +118,10 @@ Shared memory SDK открывается через BCL: `MemoryMappedFile.OpenE
 |---|---|---|
 | `IRacingSdkReader.IsSimProcessRunning` | `Process.GetProcesses()` → `ProcessName` начинается с `iRacingSim`. Имена из системного списка, дескриптор сима не открывается | разрешено |
 | `Win32.cs:255` | то же + `MainWindowHandle` (перечисление окон, без дескриптора процесса) → границы окна | разрешено |
-| `App.xaml.cs:780` | `GetProcessesByName("ApexHUD")` → `MainModule.FileName`, `Kill` — **только другие экземпляры ApexHUD** (single instance) | разрешено; к процессу iRacing не применяется |
+| `App.EnsureSingleInstance`, `App.IsRunningDifferentApexBuild` (`App.xaml.cs`) | `GetProcessesByName("ApexHUD")` → `MainModule.FileName`, `Kill` — **только другие экземпляры ApexHUD** (single instance) | разрешено; к процессу iRacing не применяется |
 | `UpdateService.cs:580-603` | `powershell.exe` с встроенным скриптом обновления; открытие страницы релиза (только `https://github.com`) | разрешено |
-| `HubWindow.Telemetry.cs:648, 791` | `explorer.exe` для своих папок | разрешено |
+| `HubWindow.Telemetry.cs:648, 794` | `explorer.exe` для своих папок | разрешено |
+| `RaceControlCapture.FindSimulatorProcesses` (`Core/Diagnostics/RaceControlCapture.cs`, MVP) | `GetProcessesByName` для `iRacingSim64DX11`, `iRacingSim64`, `iRacingUI` → только число найденных; объекты `Process` сразу освобождаются. Харнесс `--capture-*` отказывается работать, если сим запущен | разрешено: как `IsSimProcessRunning` — имена из системного списка, дескриптор сима не открывается |
 
 ### 4.5. Сеть, установщик, файлы, зависимости
 
@@ -137,10 +138,33 @@ Shared memory SDK открывается через BCL: `MemoryMappedFile.OpenE
 
   Файлы iRacing не затрагиваются.
 - **Файлы.** Приложение пишет только в `%AppData%\ApexHUD\…`, `%TEMP%\ApexHUD-Update\…` и в выбранный пользователем путь (отчёт диагностики, экспорт). Путей iRacing в коде приложения нет. `.ibt` читают только тесты RealData.
+  - Журнал истории Race Control (MVP) — только каталог [06 §2](06-DATA-MODEL-AND-STORAGE.md): `%AppData%\ApexHUD\racecontrol\live\<линия>\` (`race.json`, `events-*.rcj`; файлы, переименованные восстановлением, остаются в той же папке линии). Путь — `RaceDirectory.DefaultLiveRoot`; запись только при включённой записи истории (по умолчанию выключена, [04 §10](04-PRODUCT-REQUIREMENTS.md)) и никогда из потока телеметрии (`RaceDirectory.GuardThread`). Поправка A, согласовано пользователем 2026-12-06.
+  - Харнессы разработчика `--capture-*` (не продукт, запускаются только с разрешения пользователя, [AGENTS.md](../../AGENTS.md) §3) пишут во временную папку `%TEMP%\ApexHUD.VisualTest\…` (удаляется после прогона) и в папку вывода из командной строки. Так было и в v1.4.0 (`ScenarioScreenshots`); харнесс Race Control (`RaceControlCapture`) пишет туда же.
 - **Скриншоты** — `RenderTargetBitmap` собственных визуальных элементов WPF. Экран и кадры игры не захватываются.
 - **Зависимости.** У `ApexHUD.csproj` нет `PackageReference`. У тестов — только `Microsoft.NET.Test.Sdk`, `xunit`, `xunit.runner.visualstudio`.
 
 **Итог аудита:** запрещённых механизмов из [§3](#3-допустимая-архитектура-и-запреты) в коде v1.4.0 не найдено. Как оговорено в [§1](#1-позиция), это необходимое, но не достаточное условие.
+
+### 4.6. Ревью кода MVP Race Control (COMP-02M)
+
+Метод: `git diff ca125a4..8af17d5` без `docs/`; поиск по исходникам без `.claude/`, `bin/`, `obj/`; чтение мест вызова; гейт [§7.1](#71-автоматические-проверки) на `8af17d5`.
+
+| Вопрос [§7.2](#72-ручная-проверка) и [§3](#3-допустимая-архитектура-и-запреты) | Результат |
+|---|---|
+| Команды и любые отправки в iRacing | нет. Новых обращений к SDK нет: единственный читатель — `IRacingSdkReader`, его создаёт только `TelemetryService`. Race Control камеру не переключает, `CamCarIdx` только читается |
+| Новые P/Invoke и системные механизмы | нет: 22 точки §4.1, allowlist не менялся (C-01). Горячая клавиша «Открыть Race Control» — прежний `RegisterHotKey`. События синхронизации Race Control — неименованные, внутри процесса |
+| Сеть | нет: в `Core/RaceControl/**` и `Windows/RaceControl/**` сетевых API ноль (C-08) |
+| Запуск процессов | новых `Process.Start` нет (C-09). Новое чтение списка процессов — только имена, в харнессе (§4.4) |
+| Новые места записи файлов | журнал истории — только каталог [06 §2](06-DATA-MODEL-AND-STORAGE.md) (§4.5, поправка A). Настройки Race Control — секция существующего `settings.json`. Харнесс — прежние места (§4.5) |
+| Выход данных за пределы ПК | нет. Раздел диагностики Race Control — только статусы и счётчики, без имён, ID, ключа гонки и путей. Экспорта в MVP нет; `ExportAnonymize = true` по умолчанию |
+| Показ данных других участников | номера, классы, машины и команды в окне Race Control на ПК пользователя — разрешено по [§5](#5-имена-и-идентификаторы-участников) |
+| DLL injection, хуки, чтение памяти, автоматизация камер и управления, захват кадров | нет (C-02, C-04, ручной просмотр диффа) |
+| Окно Race Control | обычное окно: не topmost, в панели задач, без owner; из горячей клавиши, трея и при старте гонки показывается без активации (C-06 статически и на STA). Что окно не забирает фокус у работающего iRacing, проверяет только пользователь вживую |
+| Файлы iRacing, установщик | не затрагиваются (C-05); установщик не менялся (C-10) |
+
+Расхождения документа с кодом, исправленные этой задачей: §4.4 (место харнесса, ссылки на строки), §4.5 (журнал и харнессы).
+
+**Итог ревью:** запрещённых механизмов [§3](#3-допустимая-архитектура-и-запреты) в коде MVP не найдено. Это необходимое, но не достаточное условие ([§1](#1-позиция)).
 
 ## 5. Имена и идентификаторы участников
 
@@ -187,17 +211,26 @@ S5 запрещает пользователям API-ключей и OAuth по�
 | C-01 | Allowlist P/Invoke | Отражение по `ApexHUD.dll`: все методы с `MethodAttributes.PinvokeImpl` → пары (DLL, `EntryPoint` или имя) сравниваются с `tests/ApexHUD.Tests/Compliance/PInvokeAllowlist.cs` **на равенство**. У каждой записи — назначение и класс из §4.1 | новая или удалённая точка без правки allowlist |
 | C-02 | Запрещённые API в исходниках | Регулярные выражения по `*.cs` вне `tests/`, `.claude/`, `bin/`, `obj/`: `WriteProcessMemory`, `ReadProcessMemory`, `VirtualAllocEx`, `VirtualProtectEx`, `CreateRemoteThread`, `NtCreateThreadEx`, `QueueUserAPC`, `OpenProcess`, `DebugActiveProcess`, `SetWindowsHookEx`, `WINEVENT_INCONTEXT`, `LoadLibrary`, `GetProcAddress`, `NativeLibrary.`, `GetDelegateForFunctionPointer`, `delegate* unmanaged`, `IRSDK_BROADCASTMSG`, `RegisterWindowMessage`, `HWND_BROADCAST`, `BroadcastSystemMessage`, `PostMessage`, `SendMessage`, `SendNotifyMessage`, `SendInput`, `keybd_event`, `mouse_event`, `CopyFromScreen`, `BitBlt`, `PrintWindow`, `Windows.Graphics.Capture`, `IDXGIOutputDuplication` | совпадение |
 | C-03 | Нет runtime-зависимостей | Разбор `ApexHUD.csproj`: нет `PackageReference`, нет ссылок на нативные DLL | появилась зависимость без пересмотра 02 |
-| C-04 | SDK только для чтения | В исходниках: `MemoryMappedFile.OpenExisting` только с `MemoryMappedFileRights.Read`, `CreateViewAccessor` только с `MemoryMappedFileAccess.Read`, нет `CreateNew` / `CreateOrOpen`. `OpenEvent` только с `Synchronize` = 0x00100000. Отражение: у `ISharedMemory` и `MappedSharedMemory` нет методов записи | доступ на запись |
+| C-04 | SDK только для чтения | В исходниках: `MemoryMappedFile.OpenExisting` только с `MemoryMappedFileRights.Read`, `CreateViewAccessor` только с `MemoryMappedFileAccess.Read`, нет `CreateNew` / `CreateOrOpen`. `OpenEvent` только с `Synchronize` = 0x00100000. Событие SDK не открывается через `EventWaitHandle`: ни `OpenExisting` / `TryOpenExisting`, ни конструктором с именем (`new EventWaitHandle(…, "…IRSDK…")`, права `EVENT_ALL_ACCESS`); имя, которое сканер не сводит к литералу, — нарушение. Литералы имён объектов SDK (`IRSDK…`) — только в `IRacingSdkReader.cs`. IL: именованный `EventWaitHandle` (конструктор с именем, `OpenExisting`, `TryOpenExisting`) — только в `ApexHUD.App` (single instance). Отражение: у `ISharedMemory` и `MappedSharedMemory` нет методов записи | доступ на запись |
 | C-05 | Нет путей и конфигов iRacing на запись | В исходниках приложения нет литералов `\iRacing\`, `/iRacing/`, `app.ini`, `core.ini`, `rendererDX11.ini` вне allowlist только для чтения (будущий импорт `.ibt`) | новая запись туда |
-| C-06 | Окно Race Control — обычное и не забирает фокус у iRacing | Исходники `Windows/RaceControl/**`: нет `Topmost = true`, `SetOverlayWindowStyle`, `WS_EX_TRANSPARENT`, `WS_EX_LAYERED`, `WS_EX_NOACTIVATE`, `AllowsTransparency = true`, `SetForegroundWindow` ([10 §7.1](10-UI-UX-SPECIFICATION.md)). Тест WPF (STA): у созданного `RaceControlWindow` `Topmost == false`, `ShowInTaskbar == true`, нет расширенного стиля `TRANSPARENT` | нарушение |
+| C-06 | Окно Race Control — обычное и не забирает фокус у iRacing | Исходники `Windows/RaceControl/**` (`*.cs` без комментариев, `*.xaml` без `<!-- -->`): нет `Topmost = true`, `SetOverlayWindowStyle`, `WS_EX_TRANSPARENT`, `WS_EX_LAYERED`, `WS_EX_NOACTIVATE`, `AllowsTransparency = true`, `SetForegroundWindow` ([10 §7.1](10-UI-UX-SPECIFICATION.md)); строже (COMP-02M): `ShowInTaskbar = false`, `ToolWindow`, `WS_EX_TOPMOST` / `HWND_TOPMOST`, `BringWindowToTop`, `SwitchToThisWindow`, `SetActiveWindow`, `AttachThreadInput`, `(Allow\|Lock)SetForegroundWindow`, `Activate(`, `Owner =`, `MainWindow =`, `Shutdown(`, `SetWindowLong` / `SetWindowPos`, `DllImport` / `LibraryImport`. IL типов `ApexHUD.Windows.RaceControl*` и `ApexHUD.Core.RaceControl*` (там фабрика окна): нет P/Invoke и вызовов `Window.set_Topmost`, `set_AllowsTransparency`, `set_Owner`, `set_ShowInTaskbar`, `Activate`, `Application.set_MainWindow`, `Shutdown`, `set_ShutdownMode`, `Win32.SetOverlayWindowStyle`. Тест WPF (STA): окно, созданное как в App (`RaceControlWindowFactory.Create`), с HWND, но не показанное, — после создания, после подготовки показа без активации, в полноэкранном режиме и после выхода из него: `Topmost == false`, `ShowInTaskbar == true`, `AllowsTransparency == false`, нет owner и `ToolWindow`, в расширенном стиле HWND нет `TRANSPARENT`, `LAYERED`, `NOACTIVATE`, `TOPMOST`, `TOOLWINDOW`; горячая клавиша, трей и старт гонки показывают окно без активации. Живая часть («не забирает фокус у работающего iRacing») — только ручная проверка пользователя | нарушение |
 | C-07 | Чужие окна — только чтение | `SetWindowLong` и `SetWindowPos` вызываются только из `Win32.SetOverlayWindowStyle` и `OverlayWindowBase.EnsureTopmost` | новый вызов |
 | C-08 | Сеть только в обновлениях | `HttpClient`, `Socket`, `TcpClient`, `UdpClient`, `WebSocket`, `HttpListener`, `Dns.` — только в `Core/Updates/*`. В `Core/RaceControl/**` и `Windows/RaceControl/**` — ноль. Хосты = allowlist `UpdateVerifier.AllowedDownloadHosts` + `api.github.com` | новая сеть |
 | C-09 | Процессы | `MainModule`, `.Modules`, `.Handle` у `Process` — только в `App.xaml.cs` (single instance). `Process.Start` — только в allowlist мест §4.4 | новое место |
-| C-10 | Установщик | Разбор `installer/Z-Overlay.iss`: реестр — только `HKCU\…\Run\ApexHUD`; нет путей `{userdocs}\iRacing` | изменение |
+| C-10 | Установщик | Разбор `installer/Z-Overlay.iss`: реестр — только `HKCU\…\Run\ApexHUD`; нет путей `{userdocs}\iRacing`; `[UninstallDelete]` — только `{app}\*.log`, `[InstallDelete]` нет. Секция `[Code]` (Pascal Script, без `//`-комментариев): нет `RegWrite*`, `RegDelete*`, удаления, копирования и записи файлов (`DelTree`, `DeleteFile`, `RemoveDir`, `RenameFile`, `FileCopy`, `SaveStringToFile`…), запуска процессов (`Exec`, `ShellExec`…) | изменение |
 
 Правила гейта:
 - Тест не ослабляется ради прохождения.
 - Новая запись в allowlist — только вместе с правкой §4 этого документа и с согласия пользователя ([AGENTS.md](../../AGENTS.md)).
+- У каждой проверки — отрицательный пример внутри теста: нарушение подаётся проверке и должно быть поймано, затем проверка идёт по реальному коду.
+
+Метод (COMP-01, COMP-02M):
+- **Исходники.** `*.cs` от корня репозитория (найден по `ApexHUD.sln` + `ApexHUD.csproj`; не найден — гейт падает) без `tests/` верхнего уровня и без каталогов `.claude`, `bin`, `obj`, `.git`, `.vs` на любой глубине. Комментарии и строки препроцессора маскируются, строковые литералы остаются: имя в строке (`"IRSDK_BROADCASTMSG"`) считается. Для разбора аргументов вызовов маскируется и содержимое строк. Имена API — точные, с границами слова, с вариантами `A`/`W`/`Ex`/`Ptr`; подстрока «hook» не запрещена.
+- **IL-скан** (C-02 для вызывающих `SetWinEventHook`, C-04 для именованных событий, C-06, C-07, C-09). Для каждого метода и конструктора каждого типа `ApexHUD.dll`, включая вложенные и сгенерированные компилятором, читается IL (`MethodBody.GetILAsByteArray`) и декодируется по всем кодам операций. Операнды-методы (`call`, `callvirt`, `newobj`, `ldftn`, `ldvirtftn`, `jmp`) разрешаются через `Module.ResolveMethod`. Вызов из лямбды, локальной функции, async- или iterator-автомата приписывается методу, где он написан. Нечитаемый IL, неизвестный код операции или неразрешённый токен — падение гейта, а не «ничего не найдено». P/Invoke — по `MethodAttributes.PinvokeImpl`, точка входа — `DllImport.EntryPoint` или имя метода.
+  - C-07: `SetWindowLong`, `SetWindowLongA/W`, `SetWindowLongPtr`, `SetWindowLongPtrA/W`, `SetWindowPos` вызывают только `Win32.SetOverlayWindowStyle` и `OverlayWindowBase.EnsureTopmost`.
+  - C-09: `Process.MainModule`, `Modules`, `Handle`, `SafeHandle`, `Kill` — только в типе `ApexHUD.App`; `Process.Start` — только из `UpdateService.RunDetachedPowerShell`, `UpdateService.OpenReleasesPage`, `HubWindow.RecOpenFolder_Click`, `HubWindow.DiagOpenLog_Click` (§4.4).
+- **Строже таблицы.** C-01 — равенство в обе стороны с числом объявлений каждой точки. C-02 — у каждого вызова `SetWinEventHook` аргументы `hmod = IntPtr.Zero` и `WINEVENT_OUTOFCONTEXT` (0). C-03 — также `Reference`, `ProjectReference`, `COMReference`, `NativeReference`, `HintPath`, элементы с `*.dll` и файлы `Directory.Build.props`, `Directory.Build.targets`, `Directory.Packages.props`. C-04 — также `CreateViewStream`, `EventWaitHandleAcl`. C-05 — также `Path.Combine(…, "iRacing", …)`. C-08 — также `SocketsHttpHandler`, `TcpListener`, `WebClient`, `*WebRequest`, `NetworkStream`, пространства `System.Net.Sockets` / `WebSockets` / `Http`; URL в `Core/Updates` — только https и хосты allowlist.
+- **Тексты** (COMP-03, `ComplianceTextTests`): README и `ComplianceText` без заявлений об одобрении и о защите от бана; детектор проверен положительными и отрицательными примерами, с COMP-02M ловит также «ApexHUD безопасен», «аккаунт в безопасности», «your account is safe», «approved for use in iRacing».
 
 ### 7.2. Ручная проверка
 

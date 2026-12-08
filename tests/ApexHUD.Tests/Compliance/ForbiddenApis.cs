@@ -129,13 +129,45 @@ internal static class ForbiddenApis
     private static readonly Regex OpenEventName = Rx(@"\bOpenEvent[AW]?\b");
     private static readonly Regex EventOpenExisting = Rx(@"\bEventWaitHandle\s*\.\s*(?:Try)?OpenExisting\b");
     private static readonly Regex EventAcl = Rx(@"\bEventWaitHandleAcl\b");
+    // COMP-02M: the constructor opens an existing named event with EVENT_ALL_ACCESS (or creates it) — explicit
+    // "new EventWaitHandle(" and the target-typed form "EventWaitHandle x = new(".
+    private static readonly Regex EventCtor = Rx(@"\bnew\s+(?:global::)?(?:System\s*\.\s*Threading\s*\.\s*)?EventWaitHandle\b");
+    private static readonly Regex EventCtorTargetTyped = Rx(@"\bEventWaitHandle\s*\??\s+\w+\s*=\s*new\b");
+    // An object name: "IRSDK" glued to the rest of a name (IRSDKMemMapFileName, IRSDKDataValidEvent, IRSDK_…), any case
+    // (kernel object names are matched case-insensitively). A label such as "Протокол irsdk" is not a name.
+    private static readonly Regex SdkNameLiteral = Rx(@"""[^""\r\n]*IRSDK[A-Za-z0-9_][^""\r\n]*""", RegexOptions.IgnoreCase);
+
+    /// <summary>
+    /// COMP-02M: the only source that may hold an SDK object name ("…IRSDK…" string literal): the single SDK reader
+    /// (AGENTS.md §6) with its two read-only names. Anywhere else such a literal is a second way into the SDK objects.
+    /// </summary>
+    public static readonly IReadOnlyList<string> SdkNameSources = ["Core/Telemetry/IRacingSdkReader.cs"];
 
     /// <summary>
     /// C-04 (sources): the SDK mapping is opened with MemoryMappedFileRights.Read and viewed with
     /// MemoryMappedFileAccess.Read; no mapping is created; OpenEvent asks for SYNCHRONIZE only; the SDK event is not
-    /// opened through EventWaitHandle (whose rights include EVENT_MODIFY_STATE).
+    /// opened through EventWaitHandle (whose rights include EVENT_MODIFY_STATE) — neither by OpenExisting/TryOpenExisting
+    /// nor by the constructor with a name (COMP-02M); SDK object names live only in <see cref="SdkNameSources"/>.
     /// </summary>
     public static IEnumerable<Finding> CheckSdkReadOnly(SourceFile f)
+    {
+        foreach (Finding finding in CheckSdkReadOnlyCore(f)) yield return finding;
+        foreach (Regex ctor in new[] { EventCtor, EventCtorTargetTyped })
+            foreach (CallSite c in SourceScanner.FindCalls(f, ctor))
+            {
+                if (c.Args.Count < 3) continue; // (initialState, mode): an unnamed event of ApexHUD's own
+                string? name = ConstString(f, c.Args[2]);
+                if (name == null)
+                    yield return new Finding("C-04", f.At(c.Index), "named EventWaitHandle constructor: name not resolvable to a literal: " + c.Args[2]);
+                else if (name.Contains("IRSDK", StringComparison.OrdinalIgnoreCase))
+                    yield return new Finding("C-04", f.At(c.Index), "SDK event opened through the EventWaitHandle constructor (EVENT_ALL_ACCESS): " + name);
+            }
+        if (!SdkNameSources.Contains(f.RelativePath, StringComparer.OrdinalIgnoreCase))
+            foreach (Match m in SdkNameLiteral.Matches(f.Code))
+                yield return new Finding("C-04", f.At(m.Index), "SDK object name outside the SDK reader: " + m.Value);
+    }
+
+    private static IEnumerable<Finding> CheckSdkReadOnlyCore(SourceFile f)
     {
         foreach (Match m in MmfCreate.Matches(f.Structure))
             yield return new Finding("C-04", f.At(m.Index), "creates a memory-mapped file: " + m.Value);
@@ -179,6 +211,29 @@ internal static class ForbiddenApis
         if (Regex.IsMatch(arg, "^" + value + "$", RegexOptions.IgnoreCase)) return true;
         if (!Regex.IsMatch(arg, @"^[A-Za-z_]\w*$")) return false;
         return Regex.IsMatch(f.Code, @"\bconst\s+u?int\s+" + Regex.Escape(arg) + @"\s*=\s*" + value + @"\s*;", RegexOptions.IgnoreCase);
+    }
+
+    /// <summary>
+    /// COMP-02M, C-04 in IL (backstop for names the source check cannot resolve): a named event through
+    /// EventWaitHandle — a constructor with a string parameter, OpenExisting, TryOpenExisting — only in ApexHUD.App
+    /// (its own single-instance events, 02 §4.4). The SDK event is opened only by OpenEvent(SYNCHRONIZE).
+    /// </summary>
+    public static readonly IReadOnlyList<string> NamedEventCallerTypes = ["ApexHUD.App"];
+
+    public static IEnumerable<Finding> CheckNamedEvents(IEnumerable<IlUse> uses)
+    {
+        foreach (IlUse u in uses)
+        {
+            Type? t = u.Callee.DeclaringType;
+            if (t == null || !typeof(System.Threading.EventWaitHandle).IsAssignableFrom(t)) continue;
+            bool named = u.Callee switch
+            {
+                ConstructorInfo ctor => ctor.GetParameters().Any(p => p.ParameterType == typeof(string)),
+                _ => u.Callee.Name is "OpenExisting" or "TryOpenExisting",
+            };
+            if (named && !NamedEventCallerTypes.Contains(u.CallerType))
+                yield return new Finding("C-04", u.Caller, "named EventWaitHandle (" + (u.Callee is ConstructorInfo ? ".ctor" : u.Callee.Name) + ") outside App single-instance logic");
+        }
     }
 
     /// <summary>"No write methods" on the SDK memory types: no method named *Write*, no public property setter.</summary>
@@ -313,8 +368,18 @@ internal static class ForbiddenApis
     private static readonly Regex IRacingInstallPath = Rx(@"\{userdocs\}[\\/]*iRacing|[\\/]iRacing(?:[\\/""]|$)", RegexOptions.IgnoreCase | RegexOptions.Multiline);
 
     /// <summary>
+    /// COMP-02M: Inno Setup [Code] (Pascal Script) support functions that write or delete registry values, delete files
+    /// or folders, or start processes. The registry may change only through the [Registry] section (checked above), so in
+    /// [Code] each of them is a finding. Names follow the Inno Setup 6 support function reference.
+    /// </summary>
+    private static readonly Regex CodeForbiddenCall = Rx(
+        @"\b(?:RegWrite\w*|RegDelete\w*|DelTree|DeleteFile|RemoveDir|DelayDeleteFile|Exec(?:AndCaptureOutput|AsOriginalUser)?|ShellExec(?:AsOriginalUser)?|CreateShellLink|RenameFile|FileCopy|SaveStringToFile|SaveStringsToFile|SaveStringsToUTF8File|SaveStringsToUTF8FileWithoutBOM)\s*\(",
+        RegexOptions.IgnoreCase);
+
+    /// <summary>
     /// C-10 (02 §4.5): registry only HKCU\…\Run\ApexHUD; no iRacing paths ({userdocs}\iRacing); uninstall deletes only
-    /// {app}\*.log; nothing deleted at install time.
+    /// {app}\*.log; nothing deleted at install time. COMP-02M: the [Code] section is parsed too — no registry writes or
+    /// deletes (RegWrite*, RegDelete*), no file or folder deletes, copies or writes, no process starts there.
     /// </summary>
     public static IEnumerable<Finding> CheckInstaller(string iss)
     {
@@ -326,6 +391,17 @@ internal static class ForbiddenApis
         for (int n = 0; n < lines.Length; n++)
         {
             string line = lines[n].Trim();
+            if (section.Equals("Code", StringComparison.OrdinalIgnoreCase))
+            {
+                // Pascal Script: only "//" line comments are dropped; a name inside { } or (* *) still counts (conservative)
+                Match s0 = Section.Match(line);
+                if (s0.Success) { section = s0.Groups[1].Value.Trim(); continue; }
+                int comment = line.IndexOf("//", StringComparison.Ordinal);
+                string code = comment >= 0 ? line[..comment] : line;
+                foreach (Match m in CodeForbiddenCall.Matches(code))
+                    yield return new Finding("C-10", "installer:" + (n + 1), "[Code] calls " + m.Value.TrimEnd('(', ' ') + ": " + line);
+                continue;
+            }
             if (line.Length == 0 || line.StartsWith(';') || line.StartsWith('#')) continue;
             Match s = Section.Match(line);
             if (s.Success) { section = s.Groups[1].Value.Trim(); continue; }
