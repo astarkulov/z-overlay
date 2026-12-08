@@ -1381,7 +1381,7 @@ Race Control работает внутри ApexHUD: хост потоков, н�
 
 - **Входы:** [02 §6](02-IRACING-COMPLIANCE.md), [02 §7](02-IRACING-COMPLIANCE.md)
 - **Создаёт:** `tests/ApexHUD.Tests/Compliance/RaceControlWindowGateTests.cs`
-- **Меняет:** `docs/race-control/02-IRACING-COMPLIANCE.md`
+- **Меняет:** `docs/race-control/02-IRACING-COMPLIANCE.md`, `tests/ApexHUD.Tests/Compliance/ForbiddenApis.cs`, `tests/ApexHUD.Tests/Compliance/ComplianceGateTests.cs`, `tests/ApexHUD.Tests/Compliance/ComplianceTextTests.cs`
 - **Выходы:** C-06: статическая проверка и STA-проверка стилей окна
 - **Тесты:** T-COMP-06, T-COMP-01…10
 - **Критерии приёмки:** AC-M-18, AC-M-19
@@ -1394,6 +1394,7 @@ Race Control работает внутри ApexHUD: хост потоков, н�
 - нет команд в iRacing, сети, новых P/Invoke, новых мест записи файлов
 - 02 меняется, только если найдено расхождение
 - журнал MVP пишет только в каталог 06 §2 (поправка A, согласовано пользователем 2026-12-06); место записи внесено в 02 §4
+- итоги (DL-062, rc/COMP-02M): C-01…C-10 зелёные (163 теста Compliance); C-06 — исходники, IL-скан и STA-проверка окна PASSED, живая проверка фокуса — NOT RUN (пользователь), C-06 не VERIFIED; ревью ca125a4..8af17d5: команд в iRacing, сети, новых P/Invoke, запуска процессов в продукте нет, места записи — только из 02 §4.5
 
 <a id="perf-03"></a>
 
