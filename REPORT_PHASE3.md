@@ -46,7 +46,7 @@
 Другие полные прогоны на `5bb236e`, для сравнения (не этот отчёт):
 - при слиянии — 2407 PASSED / 0 FAILED / 1 SKIPPED;
 - у проверяющего QA-08M — так же, B-02 0 Б;
-- в первом прогоне QA-08M под нагрузкой (4 чужих процесса `dotnet`) — 1 FAILED: B-02 +32 Б на одном тихом кадре.
+- в первом прогоне QA-08M под нагрузкой — 1 FAILED: B-02 +32 Б на одном тихом кадре (по отчёту исполнителя; его `racecontrol-perf.json` перезаписан более поздним прогоном).
 
 ### 4. Сводка по категориям
 
@@ -89,13 +89,13 @@
 
 | ID | Доказательства | Статус |
 |---|---|---|
-| AC-M-15 | Класс A, §7. B-01, B-03 по [DL-061](docs/race-control/DECISION_LOG_RACE_CONTROL.md), B-04, B-16 — PASSED. B-02 — PASSED в этом прогоне, но нестабилен ([DL-062](docs/race-control/DECISION_LOG_RACE_CONTROL.md)). **B-07 — FAILED (нестабилен):** 17,5 мс в этом прогоне, 17–29 мс в прогонах PERF-01 при бюджете 20 мс; решения пользователя нет | **FAILED** |
+| AC-M-15 | Класс A, §7. B-01, B-03 по [DL-061](docs/race-control/DECISION_LOG_RACE_CONTROL.md), B-04, B-16 — PASSED. B-02 — PASSED в этом прогоне, но нестабилен ([PROGRESS](docs/race-control/PROGRESS_RACE_CONTROL.md): «Запуск C16», «Запуск C17», backlog PERF-01-f1; [DL-060](docs/race-control/DECISION_LOG_RACE_CONTROL.md) — кадры с паузой GC или JIT). **B-07 — FAILED (нестабилен):** 17,5 мс в этом прогоне, 17–29 мс в прогонах PERF-01 при бюджете 20 мс; решения пользователя нет | **FAILED** |
 | AC-M-16 | B-09: +383 и +464 мкс при бюджете +1000 мкс, класс A ([results/ui-cost-mvp.md](docs/race-control/results/ui-cost-mvp.md)); рендер-поток, DWM, GPU не входят. Классы B, C — NOT RUN | PASSED (класс A) |
 | AC-M-17 | `HostLifecycleTests.Faults_of_history_strategy_and_composer_are_isolated_and_the_telemetry_keeps_running`, `A_throwing_frame_subscriber_does_not_stop_the_host`; `HostRecordingMvpTests.A_disk_that_refuses_the_journal_leaves_the_race_in_memory_and_the_overlays_keep_running` | PASSED |
 | AC-M-20 | T-STOR-01 (`CBF43926`), T-STOR-02 (300 хвостов), T-STOR-11…15, `HistoryJournalMvpTests` (`Durable` только после подтверждения; ошибка или полный диск → `MemoryOnly`), SC-24 (2); запись выключена по умолчанию (`Recording_is_off_by_default`); «только память» с причиной. Перезапуск настоящего приложения — §12 | PASSED |
 | AC-M-21 | T-CHAN-05…08, SC-23 (4 + 2), SC-16; остатки — backlog TEL-04-f1, QA-04-f2 | PASSED |
 | AC-M-22 | Оракулы E10, E14–E19, E21–E24 литералами; независимый пересчёт `Verify-Oracles.ps1` — 451 проверка (§3); П5 — `UserRulesTests` | PASSED |
-| AC-M-23 | PASSED: SC-25 (2) и SC-26 (варианты 1, 2, Backfilled, третья линия; [DL-058](docs/race-control/DECISION_LOG_RACE_CONTROL.md), [DL-059](docs/race-control/DECISION_LOG_RACE_CONTROL.md)). **NOT RUN:** подпункт «стратегия пересчитана без улучшения позиций за счёт неизвестного» в SC-25 тестом не утверждается: позиция печатается, но не проверяется (backlog PROGRESS: MATH-08-f2, чистая позиция соперников SC-25). Нужно утверждение в SC-25 или решение пользователя считать AC-M-22 достаточным | NOT RUN |
+| AC-M-23 | PASSED: SC-25 (2) и SC-26 (варианты 1, 2, Backfilled, третья линия; [DL-058](docs/race-control/DECISION_LOG_RACE_CONTROL.md), [DL-059](docs/race-control/DECISION_LOG_RACE_CONTROL.md)). **NOT RUN:** подпункт «стратегия пересчитана без улучшения позиций за счёт неизвестного» в SC-25 тестом не утверждается: позиция печатается, но не проверяется (backlog PROGRESS: строки QA-11 и MATH-08-f2 о чистой позиции соперников SC-25). Нужно утверждение в SC-25 или решение пользователя считать AC-M-22 достаточным | NOT RUN |
 
 ### 7. Замеры против бюджетов B-xx
 
@@ -104,7 +104,7 @@
 | Бюджет | Требование | Замер | Класс | Источник | Статус |
 |---|---|---|---|---|---|
 | B-01 | среднее ≤ +3 мкс, p99 ≤ +10 мкс | +1,583 / +5,2 мкс. Только отчёт (DL-061): кадры с событиями (43 257) — среднее 4,82, p99 18,5 мкс | A | этот прогон; PERF-01: +1,5…1,7 / +4,6…5,5 | PASSED |
-| B-02 | 0 Б на тихом кадре; тяжёлый такт ≤ 8 КБ; среднее ≤ 2 КБ | 0 Б; 7392 Б; 1841,9 Б. Нестабилен: в первом прогоне QA-08M под нагрузкой +32 Б на 1 из 3 854 605 кадров; у проверяющего 0 Б | A | этот прогон; [DL-062](docs/race-control/DECISION_LOG_RACE_CONTROL.md) | PASSED в этом прогоне; нестабилен |
+| B-02 | 0 Б на тихом кадре; тяжёлый такт ≤ 8 КБ; среднее ≤ 2 КБ | 0 Б на тихих кадрах без паузы GC и JIT (такие кадры показываются отдельно и бюджет не решают); 7392 Б; 1841,9 Б. Нестабилен: +32 Б на одном тихом кадре без паузы GC и JIT в полном прогоне PERF-01-f1 и в первом прогоне QA-08M, оба под нагрузкой; у проверяющих 0 Б | A | этот прогон; [PROGRESS](docs/race-control/PROGRESS_RACE_CONTROL.md): «Запуск C16», «Запуск C17», backlog PERF-01-f1; [DL-060](docs/race-control/DECISION_LOG_RACE_CONTROL.md) — кадры с паузой GC или JIT | PASSED в этом прогоне; нестабилен |
 | B-03 (по DL-061) | запись в кольцо ≤ 200 нс p99 | 17,188 нс; в полное кольцо 12,5 нс | A | этот прогон; PERF-01-f1: 17–22 нс | PASSED |
 | B-03, исходное определение | `TryWrite` с пробуждением читателя на SC-14 ≤ 200 нс p99 | 5200 нс; в PERF-01 и PERF-01-f1 — 5,2–7,7 мкс | A | этот прогон, `B-03-original` | **FAILED** — бюджет изменён решением пользователя [DL-061](docs/race-control/DECISION_LOG_RACE_CONTROL.md): запись в кольцо и пробуждение потока истории — разные операции; пробуждение (`AutoResetEvent.Set`) учитывается в B-01 |
 | B-04 | ≤ 50 мкс p99; ≥ 20 000 событий/с | 11,2 мкс; 84 914 событий/с с журналом | A | этот прогон | PASSED |
@@ -132,7 +132,7 @@ PERF-04 (отдельный STA-поток окна) по классу A не н
 
 | Проверка | Доказательства | Статус |
 |---|---|---|
-| AC-M-18 | гейт `tests/ApexHUD.Tests/Compliance/` (161 имя) прошёл в полном прогоне §3 | PASSED |
+| AC-M-18 | гейт `tests/ApexHUD.Tests/Compliance/` прошёл в полном прогоне §3 (161 имя теста по `--list-tests`; в PROGRESS C16 — 163 теста, расхождение счёта не разобрано, упавших нет) | PASSED |
 | AC-M-19 | C-02, C-08; ревью COMP-02M ([02 §4.6](docs/race-control/02-IRACING-COMPLIANCE.md)): новых обращений к SDK нет, камера не переключается, `CamCarIdx` только читается | PASSED |
 | C-01 | allowlist P/Invoke — 22 точки, равенство в обе стороны | PASSED |
 | C-02 | запрещённые API в исходниках и IL | PASSED |
@@ -146,7 +146,7 @@ PERF-04 (отдельный STA-поток окна) по классу A не н
 | C-09 | процессы — только места 02 §4.4 | PASSED |
 | C-10 | установщик не менялся | PASSED |
 
-Ревью COMP-02M (`ca125a4..8af17d5`) запрещённых механизмов 02 §3 не нашло. Запись файлов — только журнал истории в каталоге 06 §2, по согласию пользователя ([DL-003](docs/race-control/DECISION_LOG_RACE_CONTROL.md)). Данные с компьютера не уходят. Мутации проверяющего роняют гейт ([DL-062](docs/race-control/DECISION_LOG_RACE_CONTROL.md)).
+Ревью COMP-02M (`ca125a4..8af17d5`) запрещённых механизмов 02 §3 не нашло. Новое место записи файлов — только журнал истории в каталоге 06 §2, по согласию пользователя; кроме него — раздел Race Control в существующем `settings.json` и прежние места харнессов (02 §4.5) ([DL-003](docs/race-control/DECISION_LOG_RACE_CONTROL.md)). Данные с компьютера не уходят. Мутации проверяющего роняют гейт ([DL-062](docs/race-control/DECISION_LOG_RACE_CONTROL.md)).
 
 Гейт проверяет только исходники, IL и окно на STA. Он не проверяет:
 - поведение на машине с iRacing;
@@ -182,8 +182,11 @@ PERF-04 (отдельный STA-поток окна) по классу A не н
 
 Автоматические признаки — не приёмка ([12 §8](docs/race-control/12-TEST-PLAN.md)):
 - **Окно**, в каждом прогоне: 528 OK, 37 FAIL, 42 WARN, 0 сцен NOT RUN; по сценам прогоны совпадают. FAIL: 33 — UX-10, табличные цифры; 4 — UX-01.
-- **Разделы**: 278 OK, 0 FAIL, 30 WARN, 3 сцены NOT RUN — `mark-failed`, `recording-status`, `strategy`. Причины NOT RUN в файле устарели: UI-09, INT-01 и MATH-02 уже подключены. Эти виды есть в харнессе окна (backlog QA-13).
-- **WARN**: текст, обрезанный «…» по замыслу («Настройки», «Менеджер»). В окне ещё `rc-s01-track` — название трассы шириной 0 DIP; решает пользователь.
+- **Разделы**: 278 OK, 0 FAIL, 30 WARN, 3 сцены NOT RUN — `mark-failed`, `recording-status`, `strategy`. Причины NOT RUN в файле устарели: статус записи (UI-09), стратегия (INT-01, MATH-02) и отметка `Failed` (HIST-06, `DurabilityState.Failed`) уже есть в коде; эти виды показаны в харнессе окна (backlog QA-13).
+- **WARN** — обрезанный текст. Харнесс помечает его «по замыслу», но не всё здесь безобидно; решает пользователь:
+  - подписи «Настройки», «Менеджер», «до финиша · по измеренному расходу»;
+  - **число «+254.4» в панели стратегии обрезано** (нужно 41,4 DIP, есть 40) в 18 сценах окна: все `strategist-*`, `strategist-map`, `engineer`. Обрезанное число касается AC-M-05 и AC-UX-07;
+  - `rc-s01-track` (название трассы) и `rc-s01-leader` (лидер, 5 сцен: late-join, late-join-timing, mark-failed, recording-memory-only, strategist-1920x1080-large) шириной 0 DIP.
 
 Статус всех 117 PNG — **ждёт пользователя** (в счёте §4 — NOT RUN). В таблице — число строк FAIL / WARN по сценам, у FAIL указан признак.
 
@@ -246,7 +249,7 @@ PERF-04 (отдельный STA-поток окна) по классу A не н
 | B-16 / SC-14 24 ч в реальном времени, soak ≥ 8 ч | NOT RUN | класс B | разрешение пользователя, ПК на 8–24 ч без заезда |
 | B-09 классы B и C, FPS, CPU/GPU | NOT RUN | класс C — только пользователь с живым iRacing | замер пользователя с Race Control и без |
 | B-11 частота перерисовки | NOT RUN | харнесс не замеряет | замер в харнессе |
-| B-05, B-06, B-08, B-12, B-13, B-14, B-15 | NOT RUN | бюджеты Advanced и Hardening; B-05 нет в отчёте PERF-01 | задачи PERF Advanced и Hardening |
+| B-05, B-06, B-08, B-12, B-13, B-14, B-15 | NOT RUN | B-06, B-08, B-13, B-15 — бюджеты Advanced и Hardening; B-12, B-14 замерены частично (§7); B-05 (пакет журнала) не входит в AC-M-15 и не замерялся в PERF-01 | задачи PERF Advanced и Hardening |
 | LV-01…LV-17 | NOT RUN | живой iRacing | сессии пользователя по [03 §4](docs/race-control/03-SDK-CAPABILITY-MATRIX.md) |
 
 BLOCKED в отчёте нет. Живые проверки и классы B, C агенту недоступны; по [12 §1](docs/race-control/12-TEST-PLAN.md) их можно было бы назвать BLOCKED. Здесь они NOT RUN, как в PROGRESS, [DL-062](docs/race-control/DECISION_LOG_RACE_CONTROL.md) и [DL-063](docs/race-control/DECISION_LOG_RACE_CONTROL.md). Пользователь может их выполнить или согласовать как BLOCKED для ACC-M.
@@ -279,8 +282,9 @@ BLOCKED в отчёте нет. Живые проверки и классы B, C
 | B-07: p99 17–29 мс при бюджете 20 мс | инкрементальная стратегия или изменение бюджета | [DL-060](docs/race-control/DECISION_LOG_RACE_CONTROL.md), [DL-061](docs/race-control/DECISION_LOG_RACE_CONTROL.md) |
 | UX-01: ответы скрыты в развёрнутом графике; Q5 нет во вкладке «Карта» | замысел или дефект | §9, §10 |
 | UX-10: 33 признака пропорциональных цифр вне рендерера ячеек | доработка UI или допустимо | §9, §10 |
+| Обрезанное число «+254.4» в панели стратегии (18 сцен) и поля S-01 шириной 0 DIP | доработка UI или допустимо | §10 |
 | PERF-04 | пересмотреть после класса B или C | [ui-cost-mvp.md](docs/race-control/results/ui-cost-mvp.md) |
-| B-02: +32 Б на тихом кадре изредка под нагрузкой | разбор причины; тест не ослабляется | [DL-062](docs/race-control/DECISION_LOG_RACE_CONTROL.md) |
+| B-02: +32 Б на тихом кадре изредка под нагрузкой | разбор причины; тест не ослабляется | [PROGRESS](docs/race-control/PROGRESS_RACE_CONTROL.md): «Запуск C16», «Запуск C17», backlog PERF-01-f1; [DL-060](docs/race-control/DECISION_LOG_RACE_CONTROL.md) — кадры с паузой GC или JIT |
 | B-10: `ApplyFrame` p99 3,1–5,6 мс при 4 мс | нарезка UI-работы | ui-cost-mvp.md |
 | Тесты фазы 2 с реальным временем падают под нагрузкой (`Saver_debounces…` в этом отчёте) | как считать DOD-02 для ACC-M; исправление — по backlog | §3, PROGRESS |
 | Живые проверки, классы B и C | выполнить или согласовать как BLOCKED | §11 |
