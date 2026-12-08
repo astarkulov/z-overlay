@@ -1047,7 +1047,7 @@ PitStateTracker пишет переходы визита в буфер кадр�
 - **Входы:** [07 §7](07-STRATEGY-MATHEMATICS.md), [07 §9](07-STRATEGY-MATHEMATICS.md), [07 §10](07-STRATEGY-MATHEMATICS.md), [04 §7.3](04-PRODUCT-REQUIREMENTS.md), [04 §7.4](04-PRODUCT-REQUIREMENTS.md), [05 §8](05-SYSTEM-ARCHITECTURE.md), [07 §13](07-STRATEGY-MATHEMATICS.md)
 - **Создаёт:** `Core/RaceControl/Strategy/NetPositionModel.cs`, `Core/RaceControl/Strategy/Alerts.cs`, `Core/RaceControl/Strategy/Explanations.cs`, `Core/RaceControl/Strategy/StrategyEngine.cs`, `tests/ApexHUD.Tests/RaceControl/Strategy/NetPositionTests.cs`, `tests/ApexHUD.Tests/RaceControl/Strategy/AlertsTests.cs`, `tests/ApexHUD.Tests/RaceControl/Strategy/StrategyEngineTests.cs`
 - **Меняет:** —
-- **Чужие файлы:** `tests/ApexHUD.Tests/RaceControl/Scenarios/MvpScenarioTests.cs` (владелец QA-04: DL-048: снять Skip с SC04 после исправления перевода круга визита; ожидание не меняется)
+- **Чужие файлы:** `tests/ApexHUD.Tests/RaceControl/Scenarios/MvpScenarioTests.cs` (владелец QA-04: DL-048: снять Skip с SC04 после исправления перевода круга визита; ожидание не меняется); `Core/RaceControl/Strategy/PitAnomaly.cs` (владелец PIT: DL-067: базовая стоянка и типичные стоянки по типу будущей остановки (со сменой пилота или без), 07 §4.3)
 - **Выходы:** StrategyEngine : IStrategyView, StrategySnapshot (MVP)
 - **Тесты:** T-MATH-11…14, E4 литералами, StrategyEngineTests: частота, отмена, ошибка, T-MATH-25, T-MATH-26
 - **Критерии приёмки:** AC-M-08, AC-M-11, AC-M-17, AC-M-22
