@@ -370,6 +370,25 @@ public sealed class PersistenceScenarioTests(ITestOutputHelper output) : IDispos
             Assert.True(current.Coverage.HasFlag(CoverageFlags.PartialStart) && current.StartTime >= from,
                 $"car {c.Idx}: current stint from {current.StartTime:0.000} ({current.Coverage}), gap from {from:0.000}");
         }
+
+        // AC-M-23, QA-11-f3 (DL-065 p.4): the net position after the gap is never an improved number from the unknown.
+        // Here every stop is a driver change, so E[S | тип] without one (07 §4.3) has no visit and E[L] may be "?"; then the
+        // net position is "?" — no number, nothing improved. Whatever is shown is a valid range in the class, and a rival whose
+        // current stint start was not seen is never Strong in it (DL-058). The relation against the full facts (a position
+        // with the unknown is never better than the facts allow) is checked where E[L] is known:
+        // UnknownDataNetPositionTests (the same 4 h + 7 h situation, watched with and without the gap).
+        int classSize = comp.Entries.Count(e => e is not null), netKnown = 0;
+        foreach (var es in comp.Entries.Where(e => e is not null))
+        {
+            var p = es!.NetPosition;
+            output.WriteLine($"entry {es.EntryId}: net position {(p.IsKnown ? $"P{p.Lo}…P{p.Mid}…P{p.Hi} ({p.Strength})" : "?")}, " +
+                             $"E[L] {(es.ExpectedStopLoss.IsKnown ? es.ExpectedStopLoss.Mid.ToString("0.000", CultureInfo.InvariantCulture) : "?")}");
+            if (!p.IsKnown) continue;
+            netKnown++;
+            Assert.True(1 <= p.Lo && p.Lo <= p.Mid && p.Mid <= p.Hi && p.Hi <= classSize, $"entry {es.EntryId}: net position P{p.Lo}…P{p.Mid}…P{p.Hi} of {classSize}");
+            if (es.EntryId != own) Assert.NotEqual(Strength.Strong, p.Strength);
+        }
+        output.WriteLine($"net positions shown: {netKnown} of {classSize}");
         output.WriteLine($"rivals with known remaining stops: {rivalsKnown} of {sim.Cars.Count - 1}; live sample {(rig2.Service.LiveSample is { } ls ? ls.Session + " at " + ls.SessionTime.ToString("0.0", CultureInfo.InvariantCulture) : "null")}; " +
             $"entries with a strategy: {comp.Entries.Count(e => e is not null)}; " + string.Join(", ", comp.Entries.Where(e => e is not null).Select(e => $"{e!.EntryId}: stops {e.StopsRemaining.Origin}, capacity {e.StintCapacity.Origin}")));
         // DL-059: the checks above are not vacuous. With live results the strategy knows the remaining stops of every
