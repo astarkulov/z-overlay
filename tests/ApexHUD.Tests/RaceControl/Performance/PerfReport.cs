@@ -37,6 +37,32 @@ internal sealed record PerfMetric(string Name, double Value, string Unit, Budget
 }
 
 /// <summary>
+/// A measured number shown in the report without a budget of its own (class A): context for a budget, never a verdict
+/// (for example the B-01 addition on frames with events, DL-061). Summarize-Perf.ps1 lists these rows apart.
+/// </summary>
+internal sealed record ReportRow(string Name, double Value, string Unit, string? Note = null)
+{
+    public JsonObject ToJson() => new()
+    {
+        ["name"] = Name,
+        ["value"] = PerfReport.Num(Value),
+        ["unit"] = Unit,
+        ["class"] = PerfReport.MeasurementClass,
+        ["note"] = Note,
+    };
+
+    /// <summary>Count, mean, p50, p99 and max of <paramref name="s"/> as rows named "<paramref name="what"/>: …".</summary>
+    public static IEnumerable<ReportRow> Of(string what, Stats s, string unit, string? note = null) =>
+    [
+        new(what + ": count", s.Count, "frames", note),
+        new(what + ": mean", s.Mean, unit),
+        new(what + ": p50", s.P50, unit),
+        new(what + ": p99", s.P99, unit),
+        new(what + ": max", s.Max, unit),
+    ];
+}
+
+/// <summary>
 /// Order statistics of a sample of measured values (nearest-rank percentiles: the value at rank ⌈p·n⌉ of the sorted
 /// sample). The sample is sorted in place.
 /// </summary>
@@ -133,15 +159,28 @@ internal static class PerfReport
 
     public static string FilePath { get; } = Path.Combine(AppContext.BaseDirectory, "TestResults", "racecontrol-perf.json");
 
+    /// <summary>
+    /// Sections no test writes any more, removed from the file on the next write so a summary never shows a stale number
+    /// of an earlier build: "B-03/micro" (before DL-061 the parts of a write; now section B-03 itself and B-03/wake-up).
+    /// </summary>
+    private static readonly string[] s_retiredSections = ["B-03/micro"];
+
+    /// <summary>Section of B-03 by its original definition (TryWrite with the wake-up, SC-14), kept as history (DL-061).</summary>
+    public const string OriginalB03Section = "B-03-original";
+
     /// <summary>A JSON number rounded to <paramref name="digits"/>, or null when the value is not finite (JSON has no NaN).</summary>
     public static JsonNode? Num(double value, int digits = 4) => double.IsFinite(value) ? JsonValue.Create(Math.Round(value, digits)) : null;
 
     /// <summary>
     /// Writes (replaces) the section of <paramref name="budgetId"/>: its metrics with budget, hard limit and verdicts,
-    /// the conditions, extra measured details and notes. Values are rounded to 4 decimals.
+    /// the conditions, extra measured details and notes. Values are rounded to 4 decimals. <paramref name="reportRows"/>:
+    /// numbers shown without a budget (<see cref="ReportRow"/>). <paramref name="supersededBy"/>: the decision that
+    /// replaced this definition of the budget — the section is history, asserted nowhere, and Summarize-Perf.ps1 shows it
+    /// apart without counting it in its exit code.
     /// </summary>
     public static void Write(string budgetId, string testId, string title, IReadOnlyList<PerfMetric> metrics, JsonObject conditions,
-        JsonObject? details = null, IEnumerable<string>? notes = null, string? gate = null)
+        JsonObject? details = null, IEnumerable<string>? notes = null, string? gate = null,
+        IEnumerable<ReportRow>? reportRows = null, string? supersededBy = null)
     {
         details ??= new JsonObject();
         details["class"] ??= MeasurementClass; // every number under details is a class A measurement of this run
@@ -164,7 +203,9 @@ internal static class PerfReport
                 ["class"] = MeasurementClass,
                 ["note"] = m.Note,
             }).ToArray()),
+            ["reportOnly"] = new JsonArray((reportRows ?? Array.Empty<ReportRow>()).Select(r => (JsonNode)r.ToJson()).ToArray()),
             ["gate"] = gate,
+            ["supersededBy"] = supersededBy,
             ["conditions"] = conditions,
             ["details"] = details,
             ["notes"] = new JsonArray((notes ?? Array.Empty<string>()).Select(n => (JsonNode)JsonValue.Create(n)!).ToArray()),
@@ -193,6 +234,7 @@ internal static class PerfReport
                 budgets = new JsonObject();
                 root["budgets"] = budgets;
             }
+            foreach (var retired in s_retiredSections) budgets.Remove(retired);
             budgets[budgetId] = section;
             File.WriteAllText(FilePath, root.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
         }

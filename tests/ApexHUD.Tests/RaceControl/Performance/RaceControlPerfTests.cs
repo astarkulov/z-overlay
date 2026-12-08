@@ -49,9 +49,11 @@ public class RaceControlPerfTests
     // ------------------------------------------------------------------ T-PERF-01: B-01, B-02
 
     /// <summary>
-    /// B-01: the cost added to the telemetry thread per frame by extraction and the channel write — the same SC-14 frames
-    /// built by two <see cref="SnapshotBuilder"/>s in one session, <see cref="BuildOptions.EmitRaceEvents"/> false and
-    /// true, alternating which goes first, with the history thread running and waiting on the channel as in the app.
+    /// B-01: the cost added to the telemetry thread per frame by extraction and the full publication into the channel,
+    /// wake-up of the history thread included (11 §2 after DL-061) — the same SC-14 frames built by two
+    /// <see cref="SnapshotBuilder"/>s in one session, <see cref="BuildOptions.EmitRaceEvents"/> false and true, alternating
+    /// which goes first, with the history thread running and waiting on the channel as in the app. Report only (DL-061, no
+    /// budget of its own): the paired addition (on − off of the same frame) on the frames with events, where the wake-up is.
     /// </summary>
     [Fact]
     [Trait("Category", "Performance")]
@@ -67,6 +69,13 @@ public class RaceControlPerfTests
             new("mean added per frame (on − off)", on.Mean - off.Mean, "µs", BudgetKind.AtMost, 3),
             new("p99 added per frame (p99 on − p99 off)", on.P99 - off.P99, "µs", BudgetKind.AtMost, 10),
         };
+        const string Paired = "added per frame, paired (on − off of the same frame)";
+        var rows = new List<ReportRow>();
+        rows.AddRange(ReportRow.Of(Paired + ", frames with events", run.AddedOnFramesWithEvents, "µs",
+            "report only (DL-061): no budget of its own; the wake-up of the history thread is on these frames"));
+        rows.AddRange(ReportRow.Of(Paired + ", frames with events and a write into the drained ring (wake-up signalled)", run.AddedOnFramesWithWakeup, "µs",
+            "a write found the ring empty, so RaceEventChannel.Publish called AutoResetEvent.Set"));
+        rows.AddRange(ReportRow.Of(Paired + ", frames without events", run.AddedOnFramesWithoutEvents, "µs"));
         var details = new JsonObject
         {
             ["frames"] = run.Frames,
@@ -76,14 +85,36 @@ public class RaceControlPerfTests
             ["cpuPercentOfOneCoreAt60HzWith"] = PerfReport.Num(cpuOn, 4),
             ["eventsOffered"] = run.EventsOffered,
             ["framesWithEvents"] = run.FramesWithEvents,
+            ["pairedAddedPerFrame"] = new JsonObject
+            {
+                ["what"] = "on − off of the same frame (both builders built it in this frame, order alternating); report only, DL-061",
+                ["framesWithEvents"] = run.AddedOnFramesWithEvents.ToJson("µs"),
+                ["framesWithEventsAndWakeupSignalled"] = run.AddedOnFramesWithWakeup.ToJson("µs"),
+                ["framesWithEventsWithoutWriteIntoDrainedRing"] = run.AddedOnFramesWithEventsNoWakeup.ToJson("µs"),
+                ["framesWithoutEvents"] = run.AddedOnFramesWithoutEvents.ToJson("µs"),
+                ["allFrames"] = run.AddedOnAllFrames.ToJson("µs"),
+                ["class"] = "A",
+            },
+            ["wakeupInTheMeasurement"] = new JsonObject
+            {
+                ["historyEngineStarted"] = true,
+                ["channel"] = nameof(RaceEventChannel) + " (the product channel, behind the timing probe of the original B-03)",
+                ["writesIntoDrainedRing"] = run.WritesIntoDrainedRing,
+                ["framesWithAWriteIntoDrainedRing"] = run.FramesWithWakeup,
+                ["note"] = "a write that finds the ring empty (count 0 before it) certainly calls AutoResetEvent.Set in Publish (head ≥ old tail); a write into a non-empty ring may also signal when the reader drains in between, so these counts are lower bounds of the wake-ups",
+                ["class"] = "A",
+            },
         };
-        Finish("B-01", "T-PERF-01", "Добавка к Build на кадр (извлечение событий + запись в канал)", metrics, env, run, details,
+        Finish("B-01", "T-PERF-01", "Добавка к Build на кадр (извлечение событий + полная публикация в канал, включая пробуждение потока истории)",
+            metrics, env, run, details,
         [
             "Timed per frame: UpdateSessionInfo + Build (+ WriteFrameEvents into the channel when on), as TelemetryService does on the telemetry thread.",
+            "The wake-up is inside the timed 'on' step (DL-061): TelemetryService.WriteFrameEvents → RaceEventChannel.TryWrite → RaceEventChannel.Publish → AutoResetEvent.Set (DataAvailable), with the HistoryEngine started on its own thread and waiting on DataAvailable as in the app.",
+            "Frames with events are < 1 % of SC-14, so the p99 over all frames hardly sees them; the paired addition on those frames is reported apart (reportOnly, pairedAddedPerFrame) without a budget of its own (DL-061).",
             "Both builders get the same frame of one simulator; the order alternates every frame; GC pauses of the history thread fall on both.",
-            "The 'on' path includes the TryWrite timing probe of B-03 (two Stopwatch timestamps per offered event).",
+            "The 'on' path includes the TryWrite timing probe of the original B-03 (two Stopwatch timestamps and a ring-count read per offered event).",
             "SC-14 has 60 cars; the budget conditions of 11 §2 say 64.",
-        ]);
+        ], rows);
     }
 
     /// <summary>
@@ -146,92 +177,134 @@ public class RaceControlPerfTests
     }
 
     // ------------------------------------------------------------------ T-PERF-02: B-03, B-16
-
     /// <summary>
-    /// The gate of B-03 on SC-14 is skipped while the user decides B-03; its honest status is FAILED (12 §1).
-    /// </summary>
-    internal const string B03SkipReason =
-        "B-03 VIOLATED, honest status FAILED (12 §1): TryWrite p99 on SC-14 measured 5.2–5.5 µs per event (class A, PERF-01) " +
-        "against 200 ns — the AutoResetEvent.Set inside TryWrite that wakes the waiting history thread (05 §7.1). " +
-        "Skipped as in DL-045 until the user decides B-03 (budget wording, or the channel wake-up: TEL). " +
-        "The measurement still runs and is written to racecontrol-perf.json (section B-03) by T_PERF_02_B16_SC14_no_channel_losses.";
-
-    /// <summary>
-    /// B-03 on SC-14: every <see cref="RaceEventChannel.TryWrite"/> of 24 hours timed where the service calls it (inside
-    /// <c>WriteFrameEvents</c>), with the history thread draining and waiting on <see cref="RaceEventChannel.DataAvailable"/>
-    /// as in the app — so the wake-up signal of a write into a drained ring is included. The gate (fail on ≥ 50 %) is
-    /// skipped until the user decides B-03 (<see cref="B03SkipReason"/>); the section is written by the B-16 test.
-    /// </summary>
-    [Fact(Skip = B03SkipReason)]
-    [Trait("Category", "Performance")]
-    public void T_PERF_02_B03_channel_TryWrite_on_SC14()
-    {
-        var metrics = RecordB03OnSc14(Sc14PerfRun.Data, writtenBy: "T_PERF_02_B03_channel_TryWrite_on_SC14");
-        PerfReport.AssertHardLimits("B-03", metrics);
-    }
-
-    /// <summary>Writes section B-03 (every TryWrite of the SC-14 run) and returns its metrics; asserts nothing.</summary>
-    private List<PerfMetric> RecordB03OnSc14(Sc14PerfRun run, string writtenBy)
-    {
-        var env = new PerfEnvironment();
-        var all = run.TryWriteAll;
-        var metrics = new List<PerfMetric>
-        {
-            new("TryWrite p99 per event (SC-14 stream, reader waiting as in the app)", all.P99, "ns", BudgetKind.AtMost, 200,
-                $"timer resolution {1e9 / Stopwatch.Frequency:0.#} ns"),
-        };
-        var details = new JsonObject
-        {
-            ["allWrites"] = all.ToJson("ns"),
-            ["writesIntoDrainedRing"] = run.TryWriteIntoEmpty.ToJson("ns"),
-            ["writesIntoNonEmptyRing"] = run.TryWriteIntoNonEmpty.ToJson("ns"),
-            ["timerResolutionNs"] = PerfReport.Num(1e9 / Stopwatch.Frequency, 1),
-            ["emptyTimestampPairNs"] = run.EmptyTimestampPair.ToJson("ns"),
-            ["writtenBy"] = writtenBy,
-        };
-        Record("B-03", "T-PERF-02", "TryWrite в канал", metrics, env, run, details,
-        [
-            "Each call is timed with two Stopwatch timestamps (resolution in details); a write into a drained ring signals the waiting reader (AutoResetEvent, 05 §7.1) inside TryWrite.",
-            "The microbenchmark of the channel (section B-03/micro) separates the ring write, the wake-up signal and the full-ring path.",
-        ], gate: "xunit gate T_PERF_02_B03_channel_TryWrite_on_SC14 is SKIPPED until the user decides B-03 (DL-045 practice); honest status of B-03: by inBudget / overHardLimit below, FAILED while overHardLimit is true");
-        return metrics;
-    }
-
-    /// <summary>
-    /// B-03 microbenchmark of the channel alone (T-PERF-02): the ring write into a non-empty ring (batches of 64), a write
-    /// that wakes a reader blocked on <see cref="RaceEventChannel.DataAvailable"/>, and a write into a full ring (dropped,
-    /// never waits).
+    /// B-03 (11 §2 after DL-061): the write of one event into the ring of <see cref="RaceEventChannel"/> without waking the
+    /// reader — ≤ 200 ns p99, never waits. The xunit gate (fails on a violation of ≥ 50 %, 12 §7; the exact comparison is in
+    /// the report) on a microbenchmark of the channel alone: writes into a non-empty ring with no reader (the wake-up signal
+    /// is not part of B-03: it is in B-01, DL-061), and writes into a full ring (dropped and counted, never wait). That no
+    /// timed write signalled the reader is checked: <see cref="RaceEventChannel.DataAvailable"/> is consumed before and
+    /// polled after each timed batch, outside the timed part. The original definition (every TryWrite of SC-14, wake-up
+    /// included) stays in the report as history, section <see cref="PerfReport.OriginalB03Section"/>, written by
+    /// <see cref="T_PERF_02_B16_SC14_no_channel_losses"/>.
     /// </summary>
     [Fact]
     [Trait("Category", "Performance")]
-    public void T_PERF_02_B03_channel_microbenchmark()
+    public void T_PERF_02_B03_ring_write_never_waits()
     {
         var env = new PerfEnvironment();
-        var draft = RaceEventDraft.Create(RaceEventKind.RaceFlagChanged, 1.0, 2, -1, -1, ValueOrigin.Measured,
-            EventQuality.None, new RaceFlagChangedPayload { NewFlags = 1 },
-            source: new RaceEventSource(1, 1, 0, HistorySpace.Live, ReplayMode.NotReplay));
+        var draft = MicroDraft();
         double ns = 1e9 / Stopwatch.Frequency;
         var buf = new RaceEventDraft[RaceEventChannel.DefaultCapacity];
+        const int Batches = 20_000, Batch = 64, Singles = 1_000_000;
 
-        // 1. ring write, ring not empty (no wake-up): per-event mean of 64 consecutive writes
-        const int Batches = 20_000, Batch = 64;
+        // 1. ring write, ring not empty, no reader: the per-event mean of 64 consecutive writes, and single writes timed per
+        //    call (the timestamp pair included)
         var steady = new float[Batches];
+        var single = new float[Singles];
+        int signalledSteady = 0, signalledSingle = 0;
         using (var ch = new RaceEventChannel())
         {
             ch.BeginGeneration(1);
             for (int i = 0; i < 2_000; i++) { ch.TryWrite(in draft); ch.Drain(buf); } // warm-up (JIT)
             for (int b = 0; b < Batches; b++)
             {
-                ch.TryWrite(in draft); // the ring is not empty for the timed writes
+                ch.TryWrite(in draft); // the ring is not empty for the timed writes; this write signals (consumed next)
+                ch.DataAvailable.WaitOne(0);
                 long t0 = Stopwatch.GetTimestamp();
                 for (int k = 0; k < Batch; k++) ch.TryWrite(in draft);
                 steady[b] = (float)((Stopwatch.GetTimestamp() - t0) * ns / Batch);
+                if (ch.DataAvailable.WaitOne(0)) signalledSteady++;
+                ch.Drain(buf);
+            }
+            for (int s = 0; s < Singles;)
+            {
+                ch.TryWrite(in draft);
+                ch.DataAvailable.WaitOne(0);
+                for (int k = 0; k < Batch && s < Singles; k++, s++)
+                {
+                    long t0 = Stopwatch.GetTimestamp();
+                    ch.TryWrite(in draft);
+                    single[s] = (float)((Stopwatch.GetTimestamp() - t0) * ns);
+                }
+                if (ch.DataAvailable.WaitOne(0)) signalledSingle++;
                 ch.Drain(buf);
             }
             Assert.Equal(0UL, ch.DroppedTotal);
         }
 
-        // 2. a write that wakes the reader: the reader drains and waits on DataAvailable (≤ 250 ms) as the history thread
+        // 2. a write into a full ring: dropped and counted, never waits
+        var full = new float[Batches];
+        int signalledFull = 0;
+        using (var ch = new RaceEventChannel())
+        {
+            ch.BeginGeneration(1);
+            while (ch.TryWrite(in draft)) { }
+            ch.DataAvailable.WaitOne(0);
+            for (int b = 0; b < Batches; b++)
+            {
+                long t0 = Stopwatch.GetTimestamp();
+                for (int k = 0; k < Batch; k++) ch.TryWrite(in draft);
+                full[b] = (float)((Stopwatch.GetTimestamp() - t0) * ns / Batch);
+                if (ch.DataAvailable.WaitOne(0)) signalledFull++;
+            }
+            Assert.Equal((ulong)(1 + Batches * Batch), ch.DroppedTotal);
+        }
+
+        var steadyStats = Stats.Of(steady, steady.Length);
+        var singleStats = Stats.Of(single, single.Length);
+        var fullStats = Stats.Of(full, full.Length);
+        var pair = Sc14PerfRun.TimestampPair();
+        var metrics = new List<PerfMetric>
+        {
+            new("ring write, ring not empty, no wake-up: p99 of per-event means of 64 writes", steadyStats.P99, "ns", BudgetKind.AtMost, 200),
+            new("write into a full ring (dropped, never waits): p99 of per-event means of 64 writes", fullStats.P99, "ns", BudgetKind.AtMost, 200),
+        };
+        var rows = new List<ReportRow>
+        {
+            new("ring write, ring not empty: single writes timed per call (timestamp pair included): p50", singleStats.P50, "ns",
+                $"timer resolution {ns:0.#} ns; an empty timestamp pair alone: p50 {pair.P50:0.#} ns, p99 {pair.P99:0.#} ns"),
+            new("ring write, ring not empty: single writes timed per call (timestamp pair included): p99", singleStats.P99, "ns"),
+            new("ring write, ring not empty: single writes timed per call (timestamp pair included): max", singleStats.Max, "ns"),
+            new("write into a full ring: max of per-event means of 64 writes", fullStats.Max, "ns"),
+        };
+        var details = new JsonObject
+        {
+            ["definition"] = "11 §2 after DL-061: the write of an event into the ring buffer of the channel (TryWrite without waking the reader), ≤ 200 ns p99 per event, never waits; the wake-up is in B-01",
+            ["ringWriteNonEmpty"] = steadyStats.ToJson("ns"),
+            ["ringWriteNonEmptySingleWritesTimedPerCall"] = singleStats.ToJson("ns"),
+            ["writeIntoFullRing"] = fullStats.ToJson("ns"),
+            ["emptyTimestampPairNs"] = pair.ToJson("ns"),
+            ["timedBatchesThatSignalledTheReader"] = new JsonObject
+            {
+                ["ringNotEmpty"] = signalledSteady, ["ringNotEmptySingleWrites"] = signalledSingle, ["fullRing"] = signalledFull, ["class"] = "A",
+            },
+            ["timerResolutionNs"] = PerfReport.Num(ns, 1),
+        };
+        _out.WriteLine($"single ring writes timed per call: p50 {singleStats.P50:0} ns, p99 {singleStats.P99:0} ns, max {singleStats.Max:0} ns");
+        Finish("B-03", "T-PERF-02", "Запись события в кольцевой буфер канала (TryWrite без пробуждения читателя; DL-061)", metrics, env, null, details,
+        [
+            "Definition of 11 §2 after DL-061 (user decision, variant 1): the ring write alone. The full publication with the wake-up of the history thread is counted in B-01; its cost alone is reported in section B-03/wake-up.",
+            "Channel alone, no reader thread: the ring stays non-empty during the timed writes, so RaceEventChannel.Publish does not signal; checked per batch (timedBatchesThatSignalledTheReader must be 0).",
+            "A batch time is divided by 64: the timer resolution (details) is coarser than one write. Single writes timed per call are reported too (they include the timestamp pair).",
+            "The original definition (TryWrite on SC-14 with the wake-up) and its honest FAILED status stay in section " + PerfReport.OriginalB03Section + " (history, asserted nowhere).",
+        ], rows, gate: "xunit gate T_PERF_02_B03_ring_write_never_waits: definition of DL-061, fails on a violation of >= 50 %");
+        Assert.Equal(0, signalledSteady);
+        Assert.Equal(0, signalledSingle);
+        Assert.Equal(0, signalledFull);
+    }
+
+    /// <summary>
+    /// Report only (DL-061: the wake-up belongs to B-01, it has no budget of its own): a write that wakes a reader blocked
+    /// on <see cref="RaceEventChannel.DataAvailable"/>, as the history thread waits (≤ 250 ms), timed per call — the cost of
+    /// <c>AutoResetEvent.Set</c> inside <see cref="RaceEventChannel.TryWrite"/> when the reader has drained the ring.
+    /// </summary>
+    [Fact]
+    [Trait("Category", "Performance")]
+    public void T_PERF_02_B03_wakeup_write_report_only()
+    {
+        var env = new PerfEnvironment();
+        var draft = MicroDraft();
+        double ns = 1e9 / Stopwatch.Frequency;
         const int Wakes = 10_000;
         var wake = new float[Wakes];
         using (var ch = new RaceEventChannel())
@@ -267,54 +340,81 @@ public class RaceControlPerfTests
             Assert.Equal(500 + Wakes, Interlocked.Read(ref received));
         }
 
-        // 3. a write into a full ring: dropped and counted, never waits
-        var full = new float[Batches];
-        using (var ch = new RaceEventChannel())
-        {
-            ch.BeginGeneration(1);
-            while (ch.TryWrite(in draft)) { }
-            for (int b = 0; b < Batches; b++)
-            {
-                long t0 = Stopwatch.GetTimestamp();
-                for (int k = 0; k < Batch; k++) ch.TryWrite(in draft);
-                full[b] = (float)((Stopwatch.GetTimestamp() - t0) * ns / Batch);
-            }
-            Assert.Equal((ulong)(1 + Batches * Batch), ch.DroppedTotal);
-        }
-
-        var steadyStats = Stats.Of(steady, steady.Length);
         var wakeStats = Stats.Of(wake, wake.Length);
-        var fullStats = Stats.Of(full, full.Length);
-        var metrics = new List<PerfMetric>
+        var rows = new List<ReportRow>
         {
-            new("ring write, ring not empty: p99 of per-event means of 64 writes", steadyStats.P99, "ns", BudgetKind.AtMost, 200),
-            new("write into a full ring (dropped, never waits): p99 of per-event means of 64 writes", fullStats.P99, "ns", BudgetKind.AtMost, 200),
+            new("write waking a blocked reader, timed per call: p50", wakeStats.P50, "ns", "report only (DL-061): part of B-01, no budget of its own"),
+            new("write waking a blocked reader, timed per call: p99", wakeStats.P99, "ns"),
+            new("write waking a blocked reader, timed per call: max", wakeStats.Max, "ns"),
         };
         var details = new JsonObject
         {
-            ["ringWriteNonEmpty"] = steadyStats.ToJson("ns"),
             ["writeWakingBlockedReader"] = wakeStats.ToJson("ns"),
-            ["writeIntoFullRing"] = fullStats.ToJson("ns"),
             ["timerResolutionNs"] = PerfReport.Num(ns, 1),
         };
         _out.WriteLine($"wake-up write: p50 {wakeStats.P50:0} ns, p99 {wakeStats.P99:0} ns, max {wakeStats.Max:0} ns");
-        Finish("B-03/micro", "T-PERF-02", "TryWrite в канал: микробенчмарк (части)", metrics, env, null, details,
+        Finish("B-03/wake-up", "T-PERF-02", "Запись с пробуждением читателя: микробенчмарк, только отчёт (входит в B-01 по DL-061)", [], env, null, details,
         [
-            "Not the budget verdict of B-03 (that is section B-03, every write of SC-14): the parts of one write, measured apart.",
-            "writeWakingBlockedReader has no budget of its own: it is the wake-up signal (AutoResetEvent.Set) included in TryWrite when the ring was drained; timed per call.",
-        ]);
+            "Not a budget (DL-061): the wake-up signal (AutoResetEvent.Set in RaceEventChannel.Publish) is part of the full publication counted in B-01. Shown so that the split of the original B-03 is visible: ring write (section B-03) + wake-up (this section).",
+            "The reader drains and waits on DataAvailable as the history thread; the writer waits until the reader took each draft and 100 µs more, so every timed write finds the ring drained and the reader blocked.",
+        ], rows);
+    }
+
+    private static RaceEventDraft MicroDraft() => RaceEventDraft.Create(RaceEventKind.RaceFlagChanged, 1.0, 2, -1, -1, ValueOrigin.Measured,
+        EventQuality.None, new RaceFlagChangedPayload { NewFlags = 1 },
+        source: new RaceEventSource(1, 1, 0, HistorySpace.Live, ReplayMode.NotReplay));
+
+    /// <summary>
+    /// B-03 by its original definition (11 §2 before DL-061: <c>TryWrite</c> ≤ 200 ns p99 per event, never waits) on
+    /// SC-14: every <see cref="RaceEventChannel.TryWrite"/> of 24 hours timed where the service calls it (inside
+    /// <c>WriteFrameEvents</c>), with the history thread draining and waiting on <see cref="RaceEventChannel.DataAvailable"/>
+    /// as in the app — so the wake-up signal of a write into a drained ring is included. History (DL-061): written with its
+    /// honest status by the original budget, asserted nowhere.
+    /// </summary>
+    private void RecordOriginalB03OnSc14(Sc14PerfRun run, string writtenBy)
+    {
+        var env = new PerfEnvironment();
+        var all = run.TryWriteAll;
+        var metric = new PerfMetric("TryWrite p99 per event (SC-14 stream, reader waiting as in the app; original definition)", all.P99, "ns",
+            BudgetKind.AtMost, 200, $"timer resolution {1e9 / Stopwatch.Frequency:0.#} ns");
+        string status = metric.InBudget ? "PASSED" : "FAILED";
+        var rows = new List<ReportRow>
+        {
+            new("TryWrite into the drained ring (wake-up signalled): p99", run.TryWriteIntoEmpty.P99, "ns", $"{run.TryWriteIntoEmpty.Count} writes"),
+            new("TryWrite into a non-empty ring: p99", run.TryWriteIntoNonEmpty.P99, "ns", $"{run.TryWriteIntoNonEmpty.Count} writes"),
+        };
+        var details = new JsonObject
+        {
+            ["originalDefinition"] = "11 §2 before DL-061: TryWrite into the channel, ≤ 200 ns p99 per event, never waits (the wake-up of the reader included)",
+            ["originalStatus"] = status,
+            ["decision"] = "DL-061 (user, variant 1): B-03 is the ring write alone; the full publication with the wake-up is counted in B-01. This section is history: the original result is kept, not asserted.",
+            ["allWrites"] = all.ToJson("ns"),
+            ["writesIntoDrainedRing"] = run.TryWriteIntoEmpty.ToJson("ns"),
+            ["writesIntoNonEmptyRing"] = run.TryWriteIntoNonEmpty.ToJson("ns"),
+            ["timerResolutionNs"] = PerfReport.Num(1e9 / Stopwatch.Frequency, 1),
+            ["emptyTimestampPairNs"] = run.EmptyTimestampPair.ToJson("ns"),
+            ["writtenBy"] = writtenBy,
+        };
+        Record(PerfReport.OriginalB03Section, "T-PERF-02", "B-03 (исходное определение, до DL-061): TryWrite с пробуждением на SC-14", [metric], env, run, details,
+        [
+            "History (DL-061): the original definition of B-03, measured as before; its honest status by the original budget is originalStatus. It decides no test and is not counted in the exit code of Summarize-Perf.ps1.",
+            "Each call is timed with two Stopwatch timestamps (resolution in details); a write into a drained ring signals the waiting reader (AutoResetEvent.Set in RaceEventChannel.Publish, 05 §7.1) inside TryWrite.",
+            "The split of DL-061: the ring write is section B-03, the wake-up alone section B-03/wake-up, and the full publication per frame is in B-01.",
+        ], rows, gate: "not asserted in xunit: superseded by DL-061 (user decision, variant 1); honest status by the original budget: " + status,
+            supersededBy: "DL-061");
+        _out.WriteLine($"{PerfReport.OriginalB03Section}: original definition, honest status {status}");
     }
 
     /// <summary>
     /// B-16: no channel loss in the 24 h of SC-14 at 8192 slots; how full the ring got. The same channel run also gives
-    /// B-03 on SC-14: its section is written here (not asserted) while its own gate test is skipped.
+    /// original B-03 on SC-14 (before DL-061): its history section is written here, asserted nowhere.
     /// </summary>
     [Fact]
     [Trait("Category", "Performance")]
     public void T_PERF_02_B16_SC14_no_channel_losses()
     {
         var run = Sc14PerfRun.Data;
-        RecordB03OnSc14(run, writtenBy: "T_PERF_02_B16_SC14_no_channel_losses (B-03 gate skipped: " + nameof(B03SkipReason) + ")");
+        RecordOriginalB03OnSc14(run, writtenBy: nameof(T_PERF_02_B16_SC14_no_channel_losses) + " (history section, DL-061)");
         var env = new PerfEnvironment();
         var metrics = new List<PerfMetric>
         {
@@ -508,21 +608,23 @@ public class RaceControlPerfTests
     // ------------------------------------------------------------------ shared
 
     private void Finish(string budgetId, string testId, string title, List<PerfMetric> metrics, PerfEnvironment env, Sc14PerfRun? run,
-        JsonObject details, IEnumerable<string> notes)
+        JsonObject details, IEnumerable<string> notes, IEnumerable<ReportRow>? reportRows = null, string? gate = null)
     {
-        Record(budgetId, testId, title, metrics, env, run, details, notes);
+        Record(budgetId, testId, title, metrics, env, run, details, notes, reportRows, gate);
         PerfReport.AssertHardLimits(budgetId, metrics);
     }
 
     /// <summary>Writes the section and prints it; asserts nothing.</summary>
     private void Record(string budgetId, string testId, string title, List<PerfMetric> metrics, PerfEnvironment env, Sc14PerfRun? run,
-        JsonObject details, IEnumerable<string> notes, string? gate = null)
+        JsonObject details, IEnumerable<string> notes, IEnumerable<ReportRow>? reportRows = null, string? gate = null, string? supersededBy = null)
     {
         var conditions = env.Close();
         conditions["scenario"] = run is null ? "channel alone (no scenario)" : Scenario;
         if (run is not null) conditions["sc14Run"] = run.Conditions.DeepClone();
-        PerfReport.Write(budgetId, testId, title, metrics, conditions, details, notes, gate);
+        var rows = reportRows?.ToList() ?? [];
+        PerfReport.Write(budgetId, testId, title, metrics, conditions, details, notes, gate, rows, supersededBy);
         foreach (var m in metrics) _out.WriteLine(budgetId + ": " + m.Describe() + (m.InBudget ? " — in budget" : m.OverHardLimit ? " — VIOLATION ≥ 50 %" : " — over budget (< 50 %)"));
+        foreach (var r in rows) _out.WriteLine(budgetId + " (report only): " + r.Name + " = " + r.Value.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture) + " " + r.Unit + ", class A");
         if (gate is not null) _out.WriteLine(budgetId + ": " + gate);
         _out.WriteLine(details.ToJsonString());
     }
@@ -662,6 +764,7 @@ internal sealed class Sc14PerfRun
     public const double RaceSeconds = 24 * 3600;
     public const int StrategyPoints = 100, PassesPerPoint = 3;
     private const int MaxTimedWrites = 1 << 18;
+    private const byte FrameNoEvents = 0, FrameEvents = 1, FrameEventsWakeup = 2;
 
     private static readonly Lazy<Sc14PerfRun> s_data = new(() => new Sc14PerfRun(), LazyThreadSafetyMode.ExecutionAndPublication);
 
@@ -687,6 +790,17 @@ internal sealed class Sc14PerfRun
     private const int MaxListedQuietFrames = 64;
     /// <summary>The first quiet frames (no events, no SessionInfo change, no new sample) whose extra bytes were not 0.</summary>
     public List<QuietFrameRecord> QuietFramesWithExtraBytes { get; } = new(MaxListedQuietFrames);
+    /// <summary>Paired addition per frame (on − off of the same frame, µs) on the frames with events (DL-061, report only).</summary>
+    public Stats AddedOnFramesWithEvents { get; }
+    /// <summary>The same on the frames with events where a write found the ring drained (the wake-up was signalled).</summary>
+    public Stats AddedOnFramesWithWakeup { get; }
+    /// <summary>The same on the frames with events where no write found the ring drained.</summary>
+    public Stats AddedOnFramesWithEventsNoWakeup { get; }
+    public Stats AddedOnFramesWithoutEvents { get; }
+    public Stats AddedOnAllFrames { get; }
+    /// <summary>Writes that found the ring empty (count 0 before them): each signalled the reader (a lower bound of the wake-ups).</summary>
+    public long WritesIntoDrainedRing { get; }
+    public long FramesWithWakeup { get; }
     public Stats TryWriteAll { get; }
     public Stats TryWriteIntoEmpty { get; }
     public Stats TryWriteIntoNonEmpty { get; }
@@ -742,6 +856,7 @@ internal sealed class Sc14PerfRun
 
         var offTimes = new float[total];
         var onTimes = new float[total];
+        var frameKind = new byte[total]; // FrameNoEvents, FrameEvents, FrameEventsWakeup (B-01 paired addition, DL-061)
         var window = new int[60];
         int sum15 = 0, sum60 = 0, outages = 0, lastVersion = int.MinValue;
         LiveRaceSample? lastSample = null;
@@ -766,6 +881,7 @@ internal sealed class Sc14PerfRun
             // different machine code of the same method on this frame (B-02 counts such frames apart).
             long jitAll0 = JitInfo.GetCompiledMethodCount(currentThread: false);
             long jitOwn0 = JitInfo.GetCompiledMethodCount(currentThread: true);
+            long drained0 = timed.WritesIntoDrainedRing;
             if ((f & 1) == 0)
             {
                 (offTicks, offAlloc, offPaused) = BuildOff();
@@ -798,6 +914,7 @@ internal sealed class Sc14PerfRun
                 QuietFramesWithExtraBytes.Add(new QuietFrameRecord(f, Math.Round(sim.Time, 3), (f & 1) == 1, offAlloc, onAlloc,
                     offPaused, onPaused, jitAll, jitOwn));
 
+            frameKind[f] = n == 0 ? FrameNoEvents : timed.WritesIntoDrainedRing != drained0 ? FrameEventsWakeup : FrameEvents;
             if (n > 0) FramesWithEvents++;
             if (n > MaxPerFrame) MaxPerFrame = n;
             int slot = (int)(f % 60);
@@ -820,6 +937,14 @@ internal sealed class Sc14PerfRun
             if (historyFaults.Count > 0) throw new InvalidOperationException("history faults: " + string.Join("; ", historyFaults));
 
         Frames = total;
+        // Paired additions first: Stats.Of sorts the arrays in place.
+        AddedOnFramesWithEvents = Paired(k => k != FrameNoEvents);
+        AddedOnFramesWithWakeup = Paired(k => k == FrameEventsWakeup);
+        AddedOnFramesWithEventsNoWakeup = Paired(k => k == FrameEvents);
+        AddedOnFramesWithoutEvents = Paired(k => k == FrameNoEvents);
+        AddedOnAllFrames = Paired(_ => true);
+        FramesWithWakeup = AddedOnFramesWithWakeup.Count;
+        WritesIntoDrainedRing = timed.WritesIntoDrainedRing;
         OffMicros = Stats.Of(offTimes, offTimes.Length);
         OnMicros = Stats.Of(onTimes, onTimes.Length);
         EventsOffered = timed.Offered;
@@ -851,6 +976,15 @@ internal sealed class Sc14PerfRun
         Conditions["gcLatencyMode"] = System.Runtime.GCSettings.LatencyMode.ToString();
         Conditions["historyThread"] = "started (BelowNormal), woken by the channel as in the app";
         Conditions["note"] = "Class A: accelerated, unpaced. Not the 24-hour real-time run (class B).";
+
+        // on − off of the same frame (µs), over the frames whose kind matches.
+        Stats Paired(Func<byte, bool> match)
+        {
+            var d = new List<float>();
+            for (long i = 0; i < total; i++)
+                if (match(frameKind[i])) d.Add(onTimes[i] - offTimes[i]);
+            return Stats.Of(d);
+        }
 
         // The GC pause total is read outside the allocation reads, which are outside the timed part: a pause anywhere in
         // the allocation window moves it (B-02 counts such frames apart).
@@ -946,7 +1080,8 @@ internal sealed class Sc14PerfRun
         }
     }
 
-    private static Stats TimestampPair()
+    /// <summary>Two consecutive Stopwatch timestamps with nothing between them (ns): the floor of a per-call timing.</summary>
+    internal static Stats TimestampPair()
     {
         var a = new float[100_000];
         double ns = 1e9 / Stopwatch.Frequency;
@@ -977,11 +1112,14 @@ internal sealed class Sc14PerfRun
         public long Offered { get; private set; }
         public long Delivered { get; private set; }
         public int PeakCount { get; private set; }
+        /// <summary>Writes that found the ring empty: each of them signalled the reader in <c>Publish</c> (head ≥ old tail).</summary>
+        public long WritesIntoDrainedRing { get; private set; }
 
         public bool TryWrite(in RaceEventDraft draft)
         {
             int count = inner.Count;
             if (count > PeakCount) PeakCount = count;
+            if (count == 0) WritesIntoDrainedRing++;
             long t0 = Stopwatch.GetTimestamp();
             bool ok = inner.TryWrite(in draft);
             long t1 = Stopwatch.GetTimestamp();
