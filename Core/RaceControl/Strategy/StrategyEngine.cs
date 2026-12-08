@@ -83,6 +83,10 @@ public delegate StrategyComputation StrategyCompute(RaceHistoryState history, Li
 /// Both limits set — whichever comes first, an assumption of the model (07 §13 П3).</item>
 /// <item>A fuel stint whose start was not observed (late join, a process restart, 06 §14.4) has an age known only
 /// from below: <see cref="NetPositionModel.WithUnknownUpperAge"/> — a range, never "0 stops"; unknown capacity → "?".</item>
+/// <item>E[S | type] of a future stop (07 §4.3, DL-067): the type is that of the entry's last comparable stop, else
+/// the prevailing type of the class (<see cref="PitAnomaly.FutureStopHasDriverChange"/>); stops with and without a
+/// driver change never mix. A driver change by itself neither drops a stop or a stint from the samples nor changes the
+/// stints, the stint capacity or the stops (07 §5.2, П6, П11 unchanged): it only chooses the stationary times.</item>
 /// <item>G: the live same-point gap; the class leader by progress has 0; when the live gap is unknown (e.g. out of the
 /// world) — (P_leader − P)·P̂_leader, an estimate (07 §3.1), with the car's freshness.</item>
 /// </list>
@@ -100,6 +104,10 @@ public static class StrategyCalculator
         public PaceEstimate Pace;
         public double PaceCenter = double.NaN;
         public IReadOnlyList<StationaryVerdict> Verdicts = Array.Empty<StationaryVerdict>();
+        /// <summary>Type of the future stop (07 §4.3, DL-067): with a driver change.</summary>
+        public bool FutureDriverChange;
+        /// <summary>The entry's typical stops of that type (07 §4.3 E[S_i | type]).</summary>
+        public IReadOnlyList<double> TypicalStops = Array.Empty<double>();
         public List<CompletedStint> Stints = new();
         public bool FirstStintStartKnown = true;
         public PitVisit? OpenVisit;
@@ -115,7 +123,10 @@ public static class StrategyCalculator
     private sealed class ClassData
     {
         public List<Car> Cars = new();
+        /// <summary>S̃_c, σ̂_c of the stops without a driver change: the 07 §4.4 class baseline and E[S | without].</summary>
         public StationaryBaseline Baseline = StationaryBaseline.None;
+        /// <summary>S̃_c, σ̂_c of the stops with a driver change: E[S | with] (07 §4.3, DL-067).</summary>
+        public StationaryBaseline SwapBaseline = StationaryBaseline.None;
         public double MinLane = double.NaN;
         public double MedianExitPct = double.NaN;
         public double ReferencePass = double.NaN;
@@ -174,7 +185,10 @@ public static class StrategyCalculator
             cancellation.ThrowIfCancellationRequested();
             var classEntries = new List<EntryHistory>(cd.Cars.Count);
             foreach (var c in cd.Cars) classEntries.Add(c.Entry);
+            // 07 §4.4: the class baseline of the anomaly test is the stops without a driver change (a change of at least
+            // 30 s is never an anomaly); 07 §4.3, DL-067: each type has its own class baseline for E[S | type].
             cd.Baseline = PitAnomaly.ClassBaseline(classEntries, driverChange: false);
+            cd.SwapBaseline = PitAnomaly.ClassBaseline(classEntries, driverChange: true);
             var lanes = new List<double>();
             var exits = new List<double>();
             var refs = new List<double>();
@@ -209,6 +223,9 @@ public static class StrategyCalculator
                 if (!double.IsFinite(c.PaceCenter) && c.HasLive && c.Live.LastLapTime > 0) c.PaceCenter = c.Live.LastLapTime;
                 c.Verdicts = PitAnomaly.Classify(c.Entry, cd.Baseline);
                 foreach (var v in c.Verdicts) verdicts[(c.Entry.EntryId, v.VisitNumber)] = v;
+                // 07 §4.3, DL-067: the type of the future stop and the entry's typical stops of that type only.
+                c.FutureDriverChange = PitAnomaly.FutureStopHasDriverChange(c.Entry, classEntries);
+                c.TypicalStops = PitAnomaly.TypicalStops(c.Entry, c.Verdicts, c.FutureDriverChange);
                 PrepareStints(c, history, live.SessionTime);
                 var analysis = StopsModel.Analyze(RivalInput(c, cd, double.NaN, Array.Empty<double>(), Array.Empty<double>()), settings.Stops);
                 c.FullStints = analysis.FullStints;
@@ -249,9 +266,10 @@ public static class StrategyCalculator
                 var e = c.Entry;
                 bool finished = afterCheckered || e.Status == EntryStatus.Finished;
 
-                // E[S], E[L_stop], E[LL] (07 §4.3)
-                var typical = PitAnomaly.TypicalStops(e, c.Verdicts, driverChange: false);
-                var expS = PitLossModel.ExpectedStationary(typical, cd.Baseline);
+                // E[S | type], E[L_stop], E[LL] (07 §4.3, DL-067): the entry's median of its typical stops of the type of
+                // its future stop, with < 2 of them the class median of that type; the types never mix, and no stop of
+                // the type in the entry or the class leaves E[S] — and E[L_stop] — unknown.
+                var expS = PitLossModel.ExpectedStationary(c.TypicalStops, c.FutureDriverChange ? cd.SwapBaseline : cd.Baseline);
                 var loss = PitLossModel.ExpectedStopLoss(cd.Breakdowns, expS, c.Freshness);
                 lossOf[e.EntryId] = loss;
 
@@ -324,8 +342,7 @@ public static class StrategyCalculator
             var lastLoss = new PitLossBreakdown();
             var lastStop = LastCompletedStop(e);
             if (lastStop is not null && classes[e.Identity.ClassId].BreakdownOf.TryGetValue((e.EntryId, lastStop.VisitNumber), out var b)) lastLoss = b;
-            var typical = PitAnomaly.TypicalStops(e, car.Verdicts, driverChange: false);
-            double typicalMedian = PaceModel.Median(typical);
+            double typicalMedian = PaceModel.Median(car.TypicalStops);   // of the type of the future stop (07 §4.3)
             StationaryVerdict? lastVerdict = car.Verdicts.Count > 0 ? car.Verdicts[^1] : null;
             entries[e.EntryId] = new EntryStrategy
             {

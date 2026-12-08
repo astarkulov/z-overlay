@@ -75,8 +75,10 @@ public readonly record struct StationaryVerdict
 /// directions; anomalous stops do not enter the entry's median S̃_i; a stop with a driver change of at least 30 s is not
 /// an anomaly (07 §12, 03 SDK-10: the swap timer). The verdict is what StopsModel needs to decide that a repair,
 /// penalty or splash-and-dash does not close a full stint (07 §13 cases 9, 14) — pass <see cref="AnomalyTest"/> to
-/// <see cref="StopsModel.CompletedStintsFrom"/>. Visit phases and kinds come from PitStateTracker (07 §4.1), not
-/// re-derived here. Pure functions, no state, no IO.
+/// <see cref="StopsModel.CompletedStintsFrom"/>. The type of a future stop and the stops of one type for E[S | type]
+/// (07 §4.3, DL-067) are here too: <see cref="FutureStopHasDriverChange"/>, <see cref="ClassBaseline"/>,
+/// <see cref="TypicalStops"/>. Visit phases and kinds come from PitStateTracker (07 §4.1), not re-derived here. Pure
+/// functions, no state, no IO.
 /// </summary>
 public static class PitAnomaly
 {
@@ -114,6 +116,32 @@ public static class PitAnomaly
     /// <summary>A driver change is attached to the visit (driver before and after known and different, 05 §4.2 <c>DriverChanged</c>).</summary>
     public static bool HasDriverChange(PitVisit visit) =>
         visit.DriverBefore >= 0 && visit.DriverAfter >= 0 && visit.DriverBefore != visit.DriverAfter;
+
+    /// <summary>
+    /// Type of the entry's future stop (07 §4.3, decision of the user DL-067): true — with a driver change, false —
+    /// without. The type of the entry's last comparable stop (<see cref="IsComparableStop"/>, by visit number); an entry
+    /// without one takes the type that has more comparable stops in <paramref name="classEntries"/>; a tie or no stops in
+    /// the class — without a driver change. A driver change is only what <see cref="HasDriverChange"/> sees (both drivers
+    /// known and different). The type only chooses which stationary times E[S | type] uses: it says nothing about fuel,
+    /// tyres or the end of a fuel stint (07 §4.3: a fuel stint and a driver stint are different quantities).
+    /// </summary>
+    public static bool FutureStopHasDriverChange(EntryHistory entry, IEnumerable<EntryHistory> classEntries)
+    {
+        PitVisit? last = null;
+        foreach (var v in entry.Visits)
+            if (IsComparableStop(v) && (last is null || v.VisitNumber > last.VisitNumber)) last = v;
+        if (last is not null) return HasDriverChange(last);
+
+        int with = 0, without = 0;
+        foreach (var other in classEntries)
+            foreach (var v in other.Visits)
+            {
+                if (!IsComparableStop(v)) continue;
+                if (HasDriverChange(v)) with++;
+                else without++;
+            }
+        return with > without;
+    }
 
     /// <summary>
     /// Class baseline S̃_c, σ̂_c: green comparable stops of the class entries, with or without a driver change as asked
