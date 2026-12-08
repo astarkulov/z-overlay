@@ -87,8 +87,7 @@ public partial class StrategistWorkspace : ResourceDictionary
     /// </summary>
     public static RaceOverviewView? InstallOverview(RaceControlWindow window, Func<TimeSpan>? uiClock = null)
     {
-        if (window.OverviewStrip.Child is not DockPanel dock || dock.Children.Count == 0) return null;
-        if (dock.Children[^1] is not Border host) return null;
+        var host = window.OverviewHost;
         if (host.Child is RaceOverviewView existing) return existing;
         var view = new RaceOverviewView(window.Shell, uiClock);
         host.Child = view;

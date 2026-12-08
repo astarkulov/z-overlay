@@ -102,6 +102,8 @@
         </Style>
         <Style x:Key="HeaderCell" TargetType="TextBlock" BasedOn="{StaticResource Caption}">
             <Setter Property="FontWeight" Value="Bold"/>
+            <!-- Table headers SemiCondensed as the table (09 §4.1): «В ПИТ-ЛЕЙНЕ» fits its column in Large (UI-10M) -->
+            <Setter Property="FontStretch" Value="SemiCondensed"/>
             <Setter Property="Margin" Value="0,0,8,0"/>
             <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
         </Style>
@@ -118,6 +120,8 @@
 
         <!-- Mark button (09 §6.7): 26 px, Manual colours; pressed = Manual fill with ✓; never takes the keyboard focus -->
         <Style TargetType="local:MarkButton">
+            <!-- Action labels («4 шины», «2 шины») are words, not numbers: proportional digits (UI-10M; numbers of the window are tabular) -->
+            <Setter Property="Typography.NumeralAlignment" Value="Normal"/>
             <Setter Property="Focusable" Value="False"/>
             <Setter Property="Cursor" Value="Hand"/>
             <Setter Property="MinHeight" Value="26"/>

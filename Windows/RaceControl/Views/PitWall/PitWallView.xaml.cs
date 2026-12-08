@@ -10,6 +10,7 @@ using System.Windows.Media;
 using System.Windows.Threading;
 using ApexHUD.Core.RaceControl.Contracts;
 using ApexHUD.Core.Theme;
+using ApexHUD.Windows.RaceControl.Controls;
 using ApexHUD.Windows.RaceControl.Shell;
 
 namespace ApexHUD.Windows.RaceControl.Views.PitWall;
@@ -566,17 +567,21 @@ public sealed class PitLaneSchematic : FrameworkElement
 
     private static void DrawMarker(DrawingContext dc, MonitorMarker m, double cx, double top, double dip)
     {
-        var ft = Format(m.CarText, LabTheme.Text, 11, dip, bold: true);
-        double width = Math.Max(36, ft.Width + 14);
+        // Car numbers in tabular digits (09 §4.2, UX-10, UI-10M): drawn with TabularText, as the table
+        var font = TabularText.Get(FontWeights.Bold, FontStretches.Normal);
+        var number = font.Prepare(m.CarText, MarkerFontSize, (float)dip);
+        double width = Math.Max(36, number.Width + 14);
         var rect = new Rect(cx - width / 2, top, width, MarkerHeight);
         // Phase not only by colour: БОКС — Gold fill, ПИТ — Gold outline, ВЫЕЗД — Blue outline (09 §6.3)
         Brush fill = m.Phase == LivePitPhase.InStall ? LabTheme.Gold : LabWorkspace.Row;
         Brush edge = m.Phase == LivePitPhase.PitExit ? LabTheme.Blue : LabTheme.Gold;
         dc.DrawRoundedRectangle(fill, new Pen(edge, 1.5), rect, 3, 3);
         dc.DrawRectangle(PitWallViewModel.ClassBrush(m.ClassColorRgb), null, new Rect(rect.X + 3, rect.Y + 3, 3, rect.Height - 6));
-        var text = Format(m.CarText, m.Phase == LivePitPhase.InStall ? LabTheme.PlayerCellText : LabTheme.Text, 11, dip, bold: true);
-        dc.DrawText(text, new Point(rect.X + 9, rect.Y + (MarkerHeight - text.Height) / 2));
+        var brush = m.Phase == LivePitPhase.InStall ? LabTheme.PlayerCellText : LabTheme.Text;
+        TabularText.Draw(dc, number, brush, rect.X + 9, rect.Y + MarkerHeight / 2 + font.CenterToBaseline(MarkerFontSize));
     }
+
+    private const double MarkerFontSize = 11;
 
     private static void Text(DrawingContext dc, string s, double x, double y, Brush brush, double size, double dip, bool bold) =>
         dc.DrawText(Format(s, brush, size, dip, bold), new Point(x, y));

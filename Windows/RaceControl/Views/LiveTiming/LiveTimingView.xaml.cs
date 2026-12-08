@@ -188,7 +188,10 @@ public partial class LiveTimingView : UserControl
                 };
                 content.Children.Add(stripe);
             }
-            content.Children.Add(Label(seg.Name, active ? LabTheme.Text : LabWorkspace.TextSecondary, bold: active));
+            // The class name is a name, not a number: proportional digits («GT4»); the counter after it is tabular (UI-10M)
+            var name = Label(seg.Name, active ? LabTheme.Text : LabWorkspace.TextSecondary, bold: active);
+            System.Windows.Documents.Typography.SetNumeralAlignment(name, FontNumeralAlignment.Normal);
+            content.Children.Add(name);
             content.Children.Add(Label(" " + seg.Count.ToString(CultureInfo.InvariantCulture), active ? LabWorkspace.TextSecondary : LabTheme.Muted));
             var b = FlatButton(content, active);
             var classId = seg.ClassId;

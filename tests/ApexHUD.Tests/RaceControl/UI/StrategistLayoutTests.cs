@@ -24,6 +24,7 @@ using ApexHUD.Windows.RaceControl.Views.Pace;
 using ApexHUD.Windows.RaceControl.Views.Stints;
 using ApexHUD.Windows.RaceControl.Views.Strategy;
 using ApexHUD.Windows.RaceControl.Views.Teams;
+using ApexHUD.Windows.RaceControl.Views.TrackMap;
 using Xunit.Abstractions;
 using LT = ApexHUD.Tests.RaceControl.UI.LiveTimingViewModelTests;
 
@@ -333,9 +334,10 @@ public class StrategistPanelRuleTests
         Assert.Equal(PlanTone.Action, last.Tone);
 
         // the phase-2 SaveNeededPerLap is not the answer: 0.12 without a strategy alert is «✓ не экономить», not «экономить 0.12»
+        // (last stint, usable fuel data with tank and F_now: the alert had a reliable D = L_rem and was not raised)
         var phase2Only = StrategySummaryViewModel.FuelTile(Fuel(new OwnFuelSample
         {
-            Available = true, Confidence = FuelConfidence.Good, BurnPerLap = 2.62, PitStopsRemaining = 0,
+            Available = true, Confidence = FuelConfidence.Good, BurnPerLap = 2.62, PitStopsRemaining = 0, TankLiters = 80, FuelLevelLiters = 30.1,
             SaveNeededPerLap = 0.12, RaceLapsRemaining = 12, LapsOnFuel = 11.5,
         }), hasOwn: true, hasStrategy: true, FuelSaveFocus.None);
         Assert.Equal("✓ не экономить", phase2Only.Value);
@@ -344,17 +346,50 @@ public class StrategistPanelRuleTests
 
         var enough = StrategySummaryViewModel.FuelTile(Fuel(new OwnFuelSample
         {
-            Available = true, Confidence = FuelConfidence.Good, BurnPerLap = 2.62, PitStopsRemaining = 0, SaveNeededPerLap = 0, RaceLapsRemaining = 12,
+            Available = true, Confidence = FuelConfidence.Good, BurnPerLap = 2.62, PitStopsRemaining = 0, TankLiters = 80, FuelLevelLiters = 40,
+            SaveNeededPerLap = 0, RaceLapsRemaining = 12,
         }), hasOwn: true, hasStrategy: true, FuelSaveFocus.None);
         Assert.Equal("✓ не экономить", enough.Value);
         Assert.Equal("до финиша хватает", enough.Detail);
+        Assert.Equal(PlanTone.Good, enough.Tone);
 
+        // UI-10M (DL-065, 10 §2.2 Q6): no alert is not «✓» where the alert could not be raised — neutral «—», no conclusion.
+        // Stops still ahead: D needs the planned stop K_next, unknown to the tile (DL-044 is not changed)
         var beforePit = StrategySummaryViewModel.FuelTile(Fuel(new OwnFuelSample
         {
-            Available = true, Confidence = FuelConfidence.Good, BurnPerLap = 2.62, PitStopsRemaining = 2, SaveNeededPerLap = 1.3, LapsOnFuel = 14.0,
+            Available = true, Confidence = FuelConfidence.Good, BurnPerLap = 2.62, PitStopsRemaining = 2, TankLiters = 80, FuelLevelLiters = 36.7,
+            SaveNeededPerLap = 1.3, RaceLapsRemaining = 40, LapsOnFuel = 14.0,
         }), hasOwn: true, hasStrategy: true, FuelSaveFocus.None);
-        Assert.Equal("✓ не экономить", beforePit.Value);
-        Assert.Equal("до пита · топлива на 14.0 кр", beforePit.Detail);
+        Assert.Equal(StrategyText.Dash, beforePit.Value);
+        Assert.Equal("нет данных о плановом пите", beforePit.Detail);
+        Assert.Equal(PlanTone.Unknown, beforePit.Tone);
+
+        // fuel data not usable (07 §5.1 StopsModel.IsUsable): unknown tank, unknown race end, unknown F_now
+        foreach (var poor in new[]
+        {
+            new OwnFuelSample { Available = true, Confidence = FuelConfidence.Good, BurnPerLap = 2.62, PitStopsRemaining = 0, FuelLevelLiters = 40, RaceLapsRemaining = 12 },
+            new OwnFuelSample { Available = true, Confidence = FuelConfidence.Good, BurnPerLap = 2.62, PitStopsRemaining = 0, TankLiters = 80, FuelLevelLiters = 40 },
+            new OwnFuelSample { Available = true, Confidence = FuelConfidence.Good, BurnPerLap = 2.62, PitStopsRemaining = 0, TankLiters = 80, RaceLapsRemaining = 12 },
+        })
+        {
+            var tile = StrategySummaryViewModel.FuelTile(Fuel(poor), hasOwn: true, hasStrategy: true, FuelSaveFocus.None);
+            Assert.Equal(StrategyText.Dash, tile.Value);
+            Assert.Equal("мало данных для вывода", tile.Detail);
+            Assert.Equal(PlanTone.Unknown, tile.Tone);
+        }
+
+        // our car on pit road: the stop being made is the planned one, its fuel is changing (07 §5.1): no conclusion
+        var cars = Enumerable.Range(0, LiveRaceSample.MaxCars).Select(i => new LiveCarSample { OnPitRoad = i == 3 }).ToImmutableArray();
+        var inPits = StrategySummaryViewModel.FuelTile(new LiveRaceSample
+        {
+            PlayerCarIdx = 3, Cars = cars,
+            OwnFuel = new OwnFuelSample
+            {
+                Available = true, Confidence = FuelConfidence.Good, BurnPerLap = 2.62, PitStopsRemaining = 0, TankLiters = 80, FuelLevelLiters = 40, RaceLapsRemaining = 12,
+            },
+        }, hasOwn: true, hasStrategy: true, FuelSaveFocus.None);
+        Assert.Equal(StrategyText.Dash, inPits.Value);
+        Assert.Equal(PlanTone.Unknown, inPits.Tone);
 
         // an alert that no longer matches the plan: unknown «—», never «✓» (the episode may still be on)
         var outdated = StrategySummaryViewModel.FuelTile(Fuel(E7bFuel(stopsLeft: 1)), hasOwn: true, hasStrategy: true,
@@ -464,7 +499,9 @@ public class StrategistPanelRuleTests
             FrameSeq = 2, HistoryVersion = 2,
             History = OwnHistory(new PitVisit { VisitNumber = 1, EntryTime = 1300 }),
         });
-        Assert.Equal("✓ не экономить", vm.Fuel.Value);
+        // … and, with a stop still ahead, no alert is no conclusion either (UI-10M, DL-065): neutral «—», not «✓»
+        Assert.Equal(StrategyText.Dash, vm.Fuel.Value);
+        Assert.Equal(PlanTone.Unknown, vm.Fuel.Tone);
         vm.Detach();
     }
 
@@ -949,5 +986,313 @@ public class StrategistLayoutTests
             Assert.True(feed.ViewModel.Items.Single(i => i.IsAtPinned).Key == pit.Key);
             Assert.Empty(stage.Inner.Find<TeamCardView>());   // no S-05 in «Пит-уолл»; the card follows in the Strategist
         });
+    }
+
+    // ---------------- UI-10M: local UX fixes of the User Preview (DL-065) ----------------
+    // The whole window as the host builds it (CaptureStage.ForWindow, INT-01), hidden, at the scene size in DIP (DL-024).
+
+    /// <summary>The late join of the window harness: SC-09 at 15 min, OwnEntryId assigned by the live sample (DL-042).</summary>
+    private static readonly Lazy<RaceControlFrame> s_lateJoin = new(() =>
+    {
+        using var p = new RaceControlPipeline("SC-09", new PipelineOptions { Strategy = true, AutoOwnEntry = true }) { PickOwnEntry = false };
+        p.RunTo(900);
+        return p.Frame();
+    });
+
+    private sealed class Whole : IDisposable
+    {
+        private readonly string _dir = TempDir("ui10m");
+
+        public Whole(ViewSpec view, RaceControlFrame frame, Action<CaptureStage>? before = null)
+        {
+            Stage = CaptureStage.ForWindow(view, new RecordingSink(), new TrackMapStore(_dir));
+            Stage.Attach(frame);
+            if (before == null) return;
+            before(Stage);
+            Stage.Settle();
+        }
+
+        public CaptureStage Stage { get; }
+
+        public void Dispose()
+        {
+            Stage.Dispose();
+            try { Directory.Delete(_dir, recursive: true); } catch (IOException) { }
+        }
+    }
+
+    private static IEnumerable<T> Visible<T>(DependencyObject root) where T : FrameworkElement
+    {
+        if (root is UIElement { IsVisible: false }) yield break;
+        if (root is T t) yield return t;
+        int n = VisualTreeHelper.GetChildrenCount(root);
+        for (int i = 0; i < n; i++)
+            foreach (var x in Visible<T>(VisualTreeHelper.GetChild(root, i))) yield return x;
+    }
+
+    /// <summary>
+    /// The room a text block really has (its box, cut by the layout clip) against its natural width measured two ways,
+    /// independently of the view code: <see cref="FormattedText"/> (the harness measure, proportional digits) and a fresh
+    /// text block with the same font and numeral alignment measured without limit (tabular digits as drawn).
+    /// </summary>
+    private static (double Need, double Has) TextRoom(TextBlock tb)
+    {
+        var ft = new FormattedText(tb.Text, System.Globalization.CultureInfo.CurrentUICulture, tb.FlowDirection,
+            new Typeface(tb.FontFamily, tb.FontStyle, tb.FontWeight, tb.FontStretch), tb.FontSize, Brushes.Black,
+            VisualTreeHelper.GetDpi(tb).PixelsPerDip);
+        var clone = new TextBlock
+        {
+            Text = tb.Text, FontFamily = tb.FontFamily, FontSize = tb.FontSize, FontWeight = tb.FontWeight,
+            FontStretch = tb.FontStretch, FontStyle = tb.FontStyle,
+        };
+        System.Windows.Documents.Typography.SetNumeralAlignment(clone, System.Windows.Documents.Typography.GetNumeralAlignment(tb));
+        clone.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+        double has = tb.ActualWidth - tb.Padding.Left - tb.Padding.Right;
+        if (System.Windows.Controls.Primitives.LayoutInformation.GetLayoutClip(tb) is { Bounds.IsEmpty: false } clip)
+            has = Math.Min(has, Math.Max(0, clip.Bounds.Right) - tb.Padding.Left - tb.Padding.Right);
+        return (Math.Max(ft.WidthIncludingTrailingWhitespace, clone.DesiredSize.Width), has);
+    }
+
+    private static bool IsNumber(string text) =>
+        CaptureChecks.LooksNumeric(text.Count(char.IsAsciiDigit), text.Count(c => !char.IsWhiteSpace(c)));
+
+    public static IEnumerable<object[]> Densities() =>
+        [[DensityMode.Compact], [DensityMode.Comfortable], [DensityMode.Large]];
+
+    [Theory]
+    [MemberData(nameof(Densities))]
+    public void Numbers_are_tabular_and_never_cut_in_every_workspace(DensityMode density)
+    {
+        // 09 §4.2 (UX-10): every number of the window has one advance for 0–9; 09 §6.1, AC-M-05: a number is never cut,
+        // only secondary text trims with «…» (09 §4.4). DL-065: «+254.4» of S-03 was cut at 1920 × 1080.
+        var data = StrategistScenario.Data;
+        Sta.Run(() =>
+        {
+            foreach (var ws in new[] { WorkspaceId.Strategist, WorkspaceId.Engineer, WorkspaceId.PitWall, WorkspaceId.Manager, WorkspaceId.Timing, WorkspaceId.Analysis })
+            {
+                using var whole = new Whole(new ViewSpec(Scenes.FullHd, density, ws), data.Final);
+                var host = whole.Stage.Host;
+                string label = $"{ws} 1920×1080 {density}";
+                var digits = CaptureChecks.InspectText(host, out var stats).Where(f => f.Kind == LayoutFindingKind.ProportionalDigits).ToList();
+                Assert.True(digits.Count == 0, label + ": " + string.Join("\n", digits));
+                Assert.True(stats.DecidedRuns > 0, label + ": no number with two different digits was drawn — the check saw nothing");
+                var bad = LayoutChecks.Inspect(host)
+                    .Where(f => f.Kind is LayoutFindingKind.ClippedText or LayoutFindingKind.OutsideWindow or LayoutFindingKind.OutsideSection).ToList();
+                Assert.True(bad.Count == 0, label + ": " + string.Join("\n", bad));
+                int numbers = 0;
+                foreach (var tb in Visible<TextBlock>(host).Where(t => t.ActualWidth > 0 && IsNumber(t.Text)))
+                {
+                    numbers++;
+                    var (need, has) = TextRoom(tb);
+                    Assert.True(need <= has + LayoutChecks.Tolerance, $"{label}: number «{tb.Text}» needs {need:0.#} DIP, has {has:0.#}");
+                }
+                _out.WriteLine($"{label}: {stats.DecidedRuns} numeric runs checked for tabular digits, {numbers} numeric text blocks not cut");
+            }
+        });
+    }
+
+    [Theory]
+    [MemberData(nameof(Densities))]
+    public void The_net_table_of_S03_holds_its_numbers_and_the_tiles_their_labels(DensityMode density)
+    {
+        // 10 §3 S-03 columns NET ≈ … Отрыв net ≈; 09 §6.1: numbers whole; DL-065: important labels are not cut
+        var data = StrategistScenario.Data;
+        Sta.Run(() =>
+        {
+            using var whole = new Whole(new ViewSpec(Scenes.FullHd, density, WorkspaceId.Strategist), data.Final);
+            var s03 = Assert.Single(whole.Stage.Find<StrategySummaryView>());
+            var table = Assert.IsType<Grid>(ById(s03, "rc-q3"));
+            int cells = 0;
+            foreach (var tb in Visible<TextBlock>(table).Where(t => t.Text.Length > 0 && Grid.GetColumn(t) != 1))
+            {
+                cells++;
+                var (need, has) = TextRoom(tb);
+                Assert.True(need <= has + LayoutChecks.Tolerance, $"{density}: S-03 cell «{tb.Text}» (column {Grid.GetColumn(tb)}) needs {need:0.#} DIP, has {has:0.#}");
+                // a cell stays in its column: it never reaches into the next one
+                var b = Bounds(tb, table);
+                double right = table.ColumnDefinitions.Take(Grid.GetColumn(tb) + 1).Sum(c => c.ActualWidth);
+                Assert.True(b.Right <= right + LayoutChecks.Tolerance, $"{density}: «{tb.Text}» ends at {b.Right:0.#}, its column at {right:0.#}");
+            }
+            Assert.True(cells >= 6, $"{density}: only {cells} cells of the Net table have text");
+            foreach (string id in new[] { "rc-q2", "rc-s03-next-pit", "rc-q6" })
+                foreach (var tb in Visible<TextBlock>(ById(s03, id)!).Where(t => t.Text.Length > 0))
+                {
+                    var (need, has) = TextRoom(tb);
+                    Assert.True(need <= has + LayoutChecks.Tolerance, $"{density}: tile {id} «{tb.Text}» needs {need:0.#} DIP, has {has:0.#}");
+                }
+        });
+    }
+
+    [Theory]
+    [MemberData(nameof(Densities))]
+    public void Rail_captions_are_never_cut(DensityMode density)
+    {
+        // 10 §2.1: a rail icon always has its caption; DL-065: «Настройки» and «Менеджер» were cut
+        Sta.Run(() =>
+        {
+            using var whole = new Whole(new ViewSpec(Scenes.FullHd, density, WorkspaceId.Strategist), StrategistScenario.Data.Final);
+            var captions = Visible<TextBlock>(whole.Stage.Window.RailTop).Concat(Visible<TextBlock>(whole.Stage.Window.RailBottom))
+                .Where(t => t.Text.Length > 0).ToList();
+            Assert.Contains(captions, t => t.Text == "Настройки");
+            Assert.Contains(captions, t => t.Text == "Менеджер");
+            foreach (var tb in captions)
+            {
+                var (need, has) = TextRoom(tb);
+                Assert.True(need <= has + LayoutChecks.Tolerance, $"{density}: rail «{tb.Text}» needs {need:0.#} DIP, has {has:0.#}");
+            }
+        });
+    }
+
+    public static IEnumerable<object[]> StripScenes() =>
+    [
+        ["late-join", DensityMode.Comfortable], ["late-join", DensityMode.Large],
+        ["sc14", DensityMode.Comfortable], ["sc14", DensityMode.Large],
+    ];
+
+    [Theory]
+    [MemberData(nameof(StripScenes))]
+    public void S01_track_and_leader_are_never_zero_wide_and_the_hints_give_way_first(string scene, DensityMode density)
+    {
+        // DL-065: rc-s01-track and rc-s01-leader were 0 DIP wide (late-join, 1920 × 1080 Large). 10 §3: the hints give way
+        // first, then the track, the leader and the history chip trim with «…» (full text in the tooltip)
+        var frame = scene == "late-join" ? s_lateJoin.Value : StrategistScenario.Data.Final;
+        Sta.Run(() =>
+        {
+            foreach (var ws in new[] { WorkspaceId.Strategist, WorkspaceId.PitWall })
+            {
+                using var whole = new Whole(new ViewSpec(Scenes.FullHd, density, ws), frame);
+                string label = $"{scene} {ws} {density}";
+                var overview = Assert.IsType<RaceOverviewView>(whole.Stage.Focus?.Overview);
+                var strip = Assert.IsType<PriorityPanel>(overview.Content);
+                foreach (string id in new[] { "rc-s01-track", "rc-s01-leader" })
+                {
+                    var tb = Assert.IsType<TextBlock>(ById(overview, id));
+                    Assert.False(string.IsNullOrEmpty(tb.Text), $"{label}: {id} has no text");
+                    Assert.DoesNotContain((UIElement)tb, strip.Dropped);
+                    Assert.True(tb.IsVisible, $"{label}: {id} is not visible");
+                    var (need, has) = TextRoom(tb);
+                    Assert.True(has >= 40, $"{label}: {id} «{tb.Text}» has {has:0.#} DIP");
+                    if (need > has + LayoutChecks.Tolerance)
+                    {
+                        Assert.Equal(TextTrimming.CharacterEllipsis, tb.TextTrimming);
+                        Assert.Equal(tb.Text, tb.ToolTip);
+                    }
+                }
+                // Whatever S-01 gave up, the hints gave up first
+                var hints = whole.Stage.Window.StripHints;
+                if (strip.Shrunk.Count > 0 || strip.Dropped.Count > 0)
+                    Assert.True(hints.ActualWidth == 0 && hints.Children.Cast<UIElement>().All(c => !c.IsVisible),
+                        $"{label}: S-01 shrank or dropped items while a hint is shown");
+                var findings = LayoutChecks.Inspect(whole.Stage.Window.OverviewStrip)
+                    .Where(f => f.Kind is LayoutFindingKind.ClippedText or LayoutFindingKind.OutsideWindow).ToList();
+                Assert.True(findings.Count == 0, label + ": " + string.Join("\n", findings));
+                _out.WriteLine($"{label}: shrunk {strip.Shrunk.Count}, dropped {strip.Dropped.Count}, hints {hints.ActualWidth:0} DIP");
+            }
+        });
+    }
+
+    [Fact]
+    public void Strip_gives_way_in_the_order_of_10_3_on_fixed_widths() => Sta.Run(() =>
+    {
+        // Layer 1 of DL-024, literal widths in DIP. Strip 1000: left 100; S-01 (yield 2): track 300 (min 120, priority 20),
+        // leader 150 (min 96, 30), history 250 (min 140, 60), clock 200 (100); right: recording 200, hints (yield 1)
+        // 80 (20) + 100 (30), menu 50. Natural 1430, excess 430: the hints (180) go → excess 250 → S-01 gets 650:
+        // track 300 → 120 (−180), leader 150 → 96 (−54), history 250 → 234 (−16); nothing is dropped.
+        static Border Box(double w) => new() { Child = new System.Windows.Shapes.Rectangle { Width = w, Height = 10 } };
+        var track = Box(300); var leader = Box(150); var history = Box(250); var clock = Box(200);
+        PriorityPanel.SetPriority(track, 20); PriorityPanel.SetMinLength(track, 120);
+        PriorityPanel.SetPriority(leader, 30); PriorityPanel.SetMinLength(leader, 96);
+        PriorityPanel.SetPriority(history, 60); PriorityPanel.SetMinLength(history, 140);
+        PriorityPanel.SetPriority(clock, 100);
+        var s01 = new PriorityPanel { Children = { clock, track, leader, history } };
+        var h1 = Box(80); var h2 = Box(100);
+        PriorityPanel.SetPriority(h1, 20); PriorityPanel.SetPriority(h2, 30);
+        var hints = new PriorityPanel { Children = { h1, h2 } };
+        var left = Box(100); var recording = Box(200); var menu = Box(50);
+        StripPanel.SetYield(s01, 2);
+        StripPanel.SetSide(recording, Dock.Right); StripPanel.SetSide(hints, Dock.Right); StripPanel.SetSide(menu, Dock.Right);
+        StripPanel.SetYield(hints, 1);
+        var panel = new StripPanel { Children = { left, s01, recording, hints, menu } };
+
+        void Lay(double width)
+        {
+            panel.Measure(new Size(width, 30));
+            panel.Arrange(new Rect(0, 0, width, 30));
+        }
+
+        Lay(1000);
+        Assert.Equal(new UIElement[] { h1, h2 }, hints.Dropped.OrderBy(PriorityPanel.GetPriority));
+        Assert.Equal(0, hints.DesiredSize.Width, 6);
+        Assert.Equal(Visibility.Hidden, h1.Visibility);   // dropped: not drawn, not a box past the strip
+        Assert.Equal(Visibility.Hidden, h2.Visibility);
+        Assert.Empty(s01.Dropped);
+        Assert.Equal(new UIElement[] { track, leader, history }, s01.Shrunk.OrderBy(PriorityPanel.GetPriority));
+        Assert.Equal(120, track.DesiredSize.Width, 6);
+        Assert.Equal(96, leader.DesiredSize.Width, 6);
+        Assert.Equal(234, history.DesiredSize.Width, 6);
+        Assert.Equal(200, clock.DesiredSize.Width, 6);
+        Assert.Equal(650, s01.DesiredSize.Width, 6);
+        Assert.Equal(100, s01.TransformToAncestor(panel).Transform(new Point()).X, 6);
+        Assert.Equal(750, recording.TransformToAncestor(panel).Transform(new Point()).X, 6);
+        Assert.Equal(950, menu.TransformToAncestor(panel).Transform(new Point()).X, 6);
+
+        // Strip 700: S-01 gets 350; all three shrink to their minimum (120 + 96 + 140 + 200 = 556), still 206 over:
+        // the track (20) and then the leader (30) are dropped (340 ≤ 350); the history stays at 140
+        Lay(700);
+        Assert.Equal(new UIElement[] { track, leader }, s01.Dropped.OrderBy(PriorityPanel.GetPriority));
+        Assert.Equal(Visibility.Hidden, track.Visibility);
+        Assert.Equal(140, history.DesiredSize.Width, 6);
+        Assert.Equal(340, s01.DesiredSize.Width, 6);
+
+        // Wide again (1500): nothing gives way, every child is shown at its natural width
+        Lay(1500);
+        Assert.Empty(s01.Dropped);
+        Assert.Empty(s01.Shrunk);
+        Assert.Empty(hints.Dropped);
+        Assert.Equal(Visibility.Visible, track.Visibility);
+        Assert.Equal(Visibility.Visible, h1.Visibility);
+        Assert.Equal(300, track.DesiredSize.Width, 6);
+    });
+
+    public static IEnumerable<object[]> MapLayouts() =>
+        [[1080, DensityMode.Comfortable], [1080, DensityMode.Compact], [1001, DensityMode.Comfortable], [1001, DensityMode.Compact]];
+
+    [Theory]
+    [MemberData(nameof(MapLayouts))]
+    public void The_map_tab_keeps_the_pace_chart_and_every_answer_visible(int height, DensityMode density)
+    {
+        // 10 §3 S-09 (DL-065): in the Strategist the tab «Карта» shows the map beside the pace chart, so Q1–Q8 stay
+        // visible (UX-01); a maximized map is alone and UX-01 does not apply to it
+        Sta.Run(() =>
+        {
+            var view = new ViewSpec(new CaptureSize(1920, height), density, WorkspaceId.Strategist);
+            using var whole = new Whole(view, StrategistScenario.Data.Final,
+                s => s.Shell.ActivateTab("strategist.charts", SectionId.TrackMap));
+            var stage = whole.Stage;
+            string label = $"map tab 1920×{height} {density}";
+            Assert.Single(Visible<RaceTrackMapView>(stage.Host));
+            Assert.True(ById(stage.Host, StrategistWorkspace.PaceAnswerId) is PaceView, label + ": no visible pace chart with rc-q5");
+            var answers = CaptureChecks.Answers(stage.Host);
+            Assert.True(answers.Count == 0, label + ": " + string.Join("\n", answers));
+            Assert.True(WindowScenes.Ux01Applies(view, stage.Shell.MaximizedSlot));
+
+            stage.Shell.ToggleMaximize("strategist.charts");
+            stage.Settle();
+            Assert.Equal("strategist.charts", stage.Shell.MaximizedSlot);
+            Assert.Single(Visible<RaceTrackMapView>(stage.Host));
+            Assert.Empty(Visible<PaceView>(stage.Host));
+            Assert.False(WindowScenes.Ux01Applies(view, stage.Shell.MaximizedSlot));
+        });
+    }
+
+    [Fact]
+    public void UX01_does_not_apply_to_a_deliberately_maximized_chart()
+    {
+        // DL-065: hiding the other panels in a maximized chart is allowed; the sizes of UX-01 are unchanged otherwise
+        var fullHd = new ViewSpec(Scenes.FullHd, DensityMode.Comfortable, WorkspaceId.Strategist);
+        Assert.True(WindowScenes.Ux01Applies(fullHd, null));
+        foreach (string slot in new[] { "strategist.charts", "strategist.stints" })
+            Assert.False(WindowScenes.Ux01Applies(fullHd, slot));
+        Assert.False(WindowScenes.Ux01Applies(new ViewSpec(Scenes.FullHd, DensityMode.Large, WorkspaceId.Strategist), null));
     }
 }

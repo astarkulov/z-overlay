@@ -1,5 +1,6 @@
 using System.Collections.Immutable;
 using ApexHUD.Core.RaceControl.Contracts;
+using ApexHUD.Core.RaceControl.Strategy;
 using ApexHUD.Core.Telemetry;
 using ApexHUD.Windows.RaceControl.Controls.Charts;
 using ApexHUD.Windows.RaceControl.Views.Stints;
@@ -350,7 +351,9 @@ public sealed class StrategySummaryViewModel
     /// needed saving s of 07 §5.1 (DL-044, DL-046) — the value of the strategy's FuelSaveNeeded alert
     /// (<see cref="CurrentFuelSave"/>), never the phase-2 <c>SaveNeededPerLap</c>: the tile and the alert show one number.
     /// It is an estimate of what is needed, not a promise that it can be achieved. The fuel itself is measured on our car
-    /// only (FuelTracker, 01 §3), so a crew member or a spectator sees «—» with the reason (L-05).
+    /// only (FuelTracker, 01 §3), so a crew member or a spectator sees «—» with the reason (L-05). «✓ не экономить» is
+    /// shown only when the alert had a reliable D and was not raised: off pit road, usable fuel data with F_now, last
+    /// stint (n_own = 0); otherwise the tile is the neutral «—» without a conclusion (10 §2.2 Q6, DL-065).
     /// </summary>
     public static PlanTile FuelTile(LiveRaceSample? live, bool hasOwn, bool hasStrategy, FuelSaveFocus save)
     {
@@ -375,12 +378,18 @@ public sealed class StrategySummaryViewModel
             return new(title, StrategyText.Dash, "план изменился после алерта экономии", PlanTone.Unknown);
         // The saving comes from the strategy only: before its first computation there is no answer to Q6.
         if (!hasStrategy) return new(title, StrategyText.Dash, "стратегия ещё не посчитана", PlanTone.Unknown);
+        // «✓ не экономить» only where the alert could have been raised and was not (UI-10M, DL-065; DL-044 unchanged):
+        // the needed saving has a reliable D only off pit road, with usable fuel data and F_now
+        // (Alerts.FuelSave). Anywhere else the absence of the alert says nothing: neutral «—», no conclusion.
+        if (live.CarAt(live.PlayerCarIdx).OnPitRoad)
+            return new(title, StrategyText.Dash, "на пит-лейне · расчёт после выезда", PlanTone.Unknown);
+        if (!StopsModel.IsUsable(fuel) || !double.IsFinite(fuel.FuelLevelLiters) || fuel.FuelLevelLiters < 0)
+            return new(title, StrategyText.Dash, "мало данных для вывода", PlanTone.Unknown);
         if (fuel.PitStopsRemaining == 0)
             return new(title, "✓ не экономить", "до финиша хватает", PlanTone.Good);
-        string laps = double.IsFinite(fuel.LapsOnFuel)
-            ? "до пита · топлива на " + fuel.LapsOnFuel.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + " кр"
-            : "до пита";
-        return new(title, "✓ не экономить", laps, PlanTone.Good);
+        // n_own ≥ 1: D needs the planned stop K_next, which the strategy has only from our own stints, never next to
+        // usable fuel data (StopsModel.ForOwnCar), and which the snapshot does not carry: no basis for a «✓»
+        return new(title, StrategyText.Dash, "нет данных о плановом пите", PlanTone.Unknown);
     }
 
     /// <summary>
