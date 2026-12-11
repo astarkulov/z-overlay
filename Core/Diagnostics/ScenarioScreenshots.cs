@@ -565,6 +565,7 @@ public static class ScenarioScreenshots
             ("inputs", new InputsWindow(settings)),
             ("radar", new RadarWindow(settings)),
             ("trackmap", new TrackMapWindow(settings)),
+            ("ffbclip", new FfbClipWindow(settings)),
         };
 
         var stage = new StackPanel { Orientation = Orientation.Horizontal, Background = FormatHelpers.GetFrozenBrush("#FF0F1218") };
@@ -844,6 +845,7 @@ public static class ScenarioScreenshots
             case InputsWindow i: if (OverlayFeed.FeedsInputs(s)) i.UpdateData(s); break;
             case RadarWindow rd: rd.UpdateData(OverlayFeed.ForRadar(s)); break;
             case TrackMapWindow tm: tm.UpdateData(OverlayFeed.ForTrackMap(s)); break;
+            case FfbClipWindow fc: fc.UpdateData(s); break;
         }
     }
 }

@@ -26,6 +26,7 @@ public enum HotkeyAction
     ToggleInputs,
     ToggleRadar,
     ToggleTrackMap,
+    ToggleFfbClip,
 }
 
 /// <summary>A key combination for RegisterHotKey: MOD_* flags and a virtual-key code.</summary>
@@ -124,6 +125,7 @@ public static class HotkeyMap
         HotkeyAction.ToggleInputs => "Виджет Inputs",
         HotkeyAction.ToggleRadar => "Виджет Radar",
         HotkeyAction.ToggleTrackMap => "Виджет Track Map",
+        HotkeyAction.ToggleFfbClip => "Виджет FFB Clip",
         HotkeyAction.OpenRaceControl => "Открыть Race Control",
         _ => a.ToString()
     };
@@ -137,6 +139,7 @@ public static class HotkeyMap
         HotkeyAction.ToggleInputs => "Inputs",
         HotkeyAction.ToggleRadar => "Radar",
         HotkeyAction.ToggleTrackMap => "TrackMap",
+        HotkeyAction.ToggleFfbClip => "FfbClip",
         _ => null
     };
 

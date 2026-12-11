@@ -36,6 +36,7 @@ public partial class App : Application
     private FuelWindow _fuelWin = null!;
     private RadarWindow _radarWin = null!;
     private TrackMapWindow _trackMapWin = null!;
+    private FfbClipWindow _ffbClipWin = null!;
     private List<OverlayWindowBase> _overlays = new();
 
     private Forms.NotifyIcon? _trayIcon;
@@ -144,6 +145,7 @@ public partial class App : Application
         _fuelWin = new FuelWindow(_settings);
         _radarWin = new RadarWindow(_settings);
         _trackMapWin = new TrackMapWindow(_settings);
+        _ffbClipWin = new FfbClipWindow(_settings);
 
         _overlays = new List<OverlayWindowBase>
         {
@@ -152,7 +154,8 @@ public partial class App : Application
             _inputsWin,
             _fuelWin,
             _radarWin,
-            _trackMapWin
+            _trackMapWin,
+            _ffbClipWin
         };
 
         foreach (var ov in _overlays)
@@ -470,6 +473,7 @@ public partial class App : Application
                 SafeUpdate(_standingsWin, () => _standingsWin.UpdateData(snap));
                 // Car dots are the present moment: stale data keeps the outline but shows no cars
                 SafeUpdate(_trackMapWin, () => _trackMapWin.UpdateData(OverlayFeed.ForTrackMap(snap)));
+                SafeUpdate(_ffbClipWin, () => _ffbClipWin.UpdateData(snap));
                 Guarded("Hub", () => _hub.UpdateConnectionStatus(snap));
             }
         }

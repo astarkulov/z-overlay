@@ -488,6 +488,8 @@ public sealed class TelemetrySnapshot
 
     public SessionHeaderTelemetry Session { get; set; } = new();
     public InputTelemetry Inputs { get; set; } = new();
+    /// <summary>Force-feedback clipping of the player's car: last complete lap and the lap in progress.</summary>
+    public FfbClipTelemetry FfbClip { get; set; } = new();
     public FuelTelemetry Fuel { get; set; } = new();
     public List<RelativeEntry> Relative { get; set; } = new();
     public List<StandingsClassGroup> Standings { get; set; } = new();

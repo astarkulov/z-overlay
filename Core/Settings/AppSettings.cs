@@ -259,6 +259,16 @@ public sealed class AppSettings
                 Top = Math.Max(24, screenH - 260 * gs - 36),
                 Scale = 1.0,
                 Opacity = 1.0
+            },
+            // Off by default, like TrackMap: existing layouts are not covered by a widget nobody placed
+            ["FfbClip"] = new()
+            {
+                Enabled = false,
+                HideWhenNotDriving = true,
+                Left = Math.Max(24, (screenW - 480 * gs) / 2.0 - 200 * gs),
+                Top = Math.Max(24, screenH - 110 * gs - 36),
+                Scale = 1.0,
+                Opacity = 1.0
             }
         };
     }

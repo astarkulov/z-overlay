@@ -285,6 +285,17 @@ public sealed class DemoTelemetryProvider
                     new() { Label = "C6", PlayerMinMs = 61f / 3.6f, Comparable = false, RefMinMs = 70f / 3.6f, HasRef = true }
                 }
             },
+            // DEMO only: invented clipping (a 102.4 s lap; the lap in progress gains clipping in the fast corners)
+            FfbClip = new FfbClipTelemetry
+            {
+                HasData = true,
+                HighRate = true,
+                HasLastLap = true,
+                LastLapClipSeconds = 1.3,
+                LastLapSeconds = 102.4,
+                CurrentLapSeconds = _simTime % 102.4,
+                CurrentLapClipSeconds = (_simTime % 102.4) * 0.008
+            },
             Fuel = new FuelTelemetry
             {
                 Mode = FuelMode.Race,

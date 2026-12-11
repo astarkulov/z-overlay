@@ -47,7 +47,8 @@ public partial class HubWindow : Window
         ("Inputs",    "Inputs",        "60Hz график педалей + ABS, руль, передача и RPM"),
         ("Fuel",      "Fuel Strategy", "Расход/круг, запас кругов, точный расчёт долива"),
         ("Radar",     "Radar",         "Боковые дуги приближения, автоскрытие на чистой трассе"),
-        ("TrackMap",  "Track Map",     "Контур из ваших чистых кругов в live iRacing, машины по позиции на круге")
+        ("TrackMap",  "Track Map",     "Контур из ваших чистых кругов в live iRacing, машины по позиции на круге"),
+        ("FfbClip",   "FFB Clip",      "Сколько руль был в клиппинге FFB за прошлый круг: зелёный / жёлтый / красный")
     };
 
     public HubWindow(

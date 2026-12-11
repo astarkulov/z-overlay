@@ -64,6 +64,9 @@ public sealed class SnapshotBuilder
     /// <summary>Refuel rates per car (null = none stored or learned).</summary>
     public RefuelRateStore? RefuelRates { get; set; }
     private readonly CornerSpeedTracker _cornerTracker = new();
+    private readonly FfbClipTracker _ffbClip = new();
+    /// <summary>SteeringWheelTorque_ST: six 360 Hz samples per 60 Hz tick.</summary>
+    private readonly float[] _ffbTorque = new float[6];
     private readonly RaceTimingTracker _timing = new();
     private readonly RelativeGapModel _gapModel;
 
@@ -299,6 +302,7 @@ public sealed class SnapshotBuilder
     {
         _paces.Reset();
         _radar.Reset();
+        _ffbClip.Reset();
         _timing.Reset();
         _gapModel.Reset();
         _pits.Reset();
@@ -489,6 +493,15 @@ public sealed class SnapshotBuilder
             RecentCorners = recentCorners
         };
 
+        // FFB clipping (read-only SDK channels): 360 Hz shaft torque against the user's max force, else the 60 Hz percent
+        float ffbFrac = f.ReadFloatArray("SteeringWheelTorque_ST", _ffbTorque, float.NaN)
+            ? FfbClipTracker.ClippedFraction(_ffbTorque, f.ReadFloat("SteeringWheelMaxForceNm", float.NaN))
+            : float.NaN;
+        bool ffbHighRate = !float.IsNaN(ffbFrac);
+        if (!ffbHighRate && f.Has("SteeringWheelPctTorqueSign"))
+            ffbFrac = FfbClipTracker.ClippedFraction(f.ReadFloat("SteeringWheelPctTorqueSign", float.NaN));
+        var ffbClip = _ffbClip.Update(sessionTime, lapDistPct, isDriving, ffbFrac, ffbHighRate);
+
         string sessionType = _meta.SessionTypesByNum.TryGetValue(sessionNum, out var st) ? st : "SESSION";
         bool isRaceSession = sessionType.Contains("RACE", StringComparison.OrdinalIgnoreCase);
         int sessionState = f.ReadInt("SessionState");
@@ -608,6 +621,7 @@ public sealed class SnapshotBuilder
                 Flags = flags
             },
             Inputs = inputs,
+            FfbClip = ffbClip,
             Fuel = fuel,
             Relative = _relative,
             Standings = _standings,
